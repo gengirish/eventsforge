@@ -1,0 +1,481 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Plus, Ticket } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "@/components/api-client";
+import {
+  formatPaise,
+  isoToZonedInput,
+  paiseToRupeeInput,
+  rupeesToPaise,
+  zonedInputToIso,
+} from "@/components/format";
+import { Field, FormError, SubmitButton, fieldA11y } from "@/components/dashboard/form-parts";
+import { EmptyState } from "@/components/dashboard/states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import type { EventDto, TierDto } from "@/app/api/_dto";
+import { tierCreateSchema, tierUpdateSchema } from "@/lib/validations";
+
+/**
+ * Ticket types, edited inline on the event page.
+ *
+ * Two things this component exists to get right:
+ *
+ *   1. **Rupees in, paise out.** The price field is rupees because that is what a human types.
+ *      `rupeesToPaise` is the only conversion, it refuses more than two decimals, and it
+ *      rounds — a float never reaches `pricePaise`.
+ *   2. **The capacity 409 is shown verbatim.** Reducing `quantityTotal` below
+ *      `quantitySold + quantityHeld` comes back as "Capacity cannot go below 35 — 30 sold and
+ *      5 currently held". Those numbers are the entire value of the message, so it is rendered
+ *      as-is rather than replaced with "Could not save".
+ *
+ * `quantityHeld` / `quantitySold` are read-only everywhere here. Only `src/lib/inventory.ts`
+ * (phase 3) writes them, and `tierUpdateSchema` does not even accept them.
+ */
+
+// ─────────────────────────────────────────────────────────────────────────────
+// One tier's form
+// ─────────────────────────────────────────────────────────────────────────────
+
+type TierDraft = {
+  name: string;
+  description: string;
+  priceRupees: string;
+  quantityTotal: string;
+  minPerOrder: string;
+  maxPerOrder: string;
+  salesStartAt: string;
+  salesEndAt: string;
+};
+
+type TierFieldErrors = Partial<Record<keyof TierDraft, string>>;
+
+function draftFrom(tier: TierDto | undefined, timezone: string): TierDraft {
+  return {
+    name: tier?.name ?? "",
+    description: tier?.description ?? "",
+    priceRupees: tier ? paiseToRupeeInput(tier.pricePaise) : "0",
+    quantityTotal: tier ? String(tier.quantityTotal) : "100",
+    minPerOrder: String(tier?.minPerOrder ?? 1),
+    maxPerOrder: String(tier?.maxPerOrder ?? 10),
+    salesStartAt: tier?.salesStartAt ? isoToZonedInput(tier.salesStartAt, timezone) : "",
+    salesEndAt: tier?.salesEndAt ? isoToZonedInput(tier.salesEndAt, timezone) : "",
+  };
+}
+
+function wholeNumber(value: string): number | null {
+  if (!/^\d+$/.test(value.trim())) return null;
+  return Number(value.trim());
+}
+
+function TierForm({
+  eventId,
+  timezone,
+  tier,
+  onDone,
+  onCancel,
+}: {
+  eventId: string;
+  timezone: string;
+  tier?: TierDto;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const router = useRouter();
+  const isEdit = Boolean(tier);
+  const uid = tier ? `tier-${tier.id}` : "tier-new";
+  const [draft, setDraft] = useState<TierDraft>(() => draftFrom(tier, timezone));
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<TierFieldErrors>({});
+
+  function set<K extends keyof TierDraft>(key: K, value: TierDraft[K]) {
+    setDraft((d) => ({ ...d, [key]: value }));
+  }
+
+  async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (pending) return;
+    setError(null);
+    setFieldErrors({});
+
+    const next: TierFieldErrors = {};
+
+    const price = rupeesToPaise(draft.priceRupees);
+    if (!price.ok) next.priceRupees = price.error;
+
+    const quantityTotal = wholeNumber(draft.quantityTotal);
+    if (quantityTotal === null) next.quantityTotal = "Enter a whole number of tickets";
+
+    const minPerOrder = wholeNumber(draft.minPerOrder);
+    if (minPerOrder === null) next.minPerOrder = "Enter a whole number";
+
+    const maxPerOrder = wholeNumber(draft.maxPerOrder);
+    if (maxPerOrder === null) next.maxPerOrder = "Enter a whole number";
+
+    const salesStartAt = draft.salesStartAt
+      ? zonedInputToIso(draft.salesStartAt, timezone)
+      : null;
+    const salesEndAt = draft.salesEndAt ? zonedInputToIso(draft.salesEndAt, timezone) : null;
+    if (draft.salesStartAt && !salesStartAt) next.salesStartAt = "That date could not be read";
+    if (draft.salesEndAt && !salesEndAt) next.salesEndAt = "That date could not be read";
+
+    if (Object.keys(next).length > 0) {
+      setFieldErrors(next);
+      return;
+    }
+
+    const payload = {
+      ...(isEdit ? { id: tier!.id } : {}),
+      name: draft.name.trim(),
+      description: draft.description.trim(),
+      pricePaise: price.ok ? price.paise : 0,
+      quantityTotal: quantityTotal!,
+      minPerOrder: minPerOrder!,
+      maxPerOrder: maxPerOrder!,
+      salesStartAt,
+      salesEndAt,
+    };
+
+    const parsed = (isEdit ? tierUpdateSchema : tierCreateSchema).safeParse(payload);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const path = String(issue?.path?.[0] ?? "");
+      const map: Record<string, keyof TierDraft> = {
+        name: "name",
+        description: "description",
+        pricePaise: "priceRupees",
+        quantityTotal: "quantityTotal",
+        minPerOrder: "minPerOrder",
+        maxPerOrder: "maxPerOrder",
+        salesStartAt: "salesStartAt",
+        salesEndAt: "salesEndAt",
+      };
+      const key = map[path];
+      if (key && issue) setFieldErrors({ [key]: issue.message });
+      else setError(issue?.message ?? "Check the highlighted fields");
+      return;
+    }
+
+    setPending(true);
+    const res = isEdit
+      ? await api.patch<TierDto>(`/api/events/${eventId}/tiers`, parsed.data)
+      : await api.post<TierDto>(`/api/events/${eventId}/tiers`, parsed.data);
+
+    setPending(false);
+    if (!res.ok) {
+      if (res.status === 401) {
+        router.push("/sign-in?redirect_url=/dashboard");
+        return;
+      }
+      // The capacity conflict lands here. Its text carries the sold and held counts, so it is
+      // shown exactly as the API wrote it.
+      setError(res.error);
+      return;
+    }
+
+    toast.success(isEdit ? "Ticket type saved" : "Ticket type added");
+    onDone();
+    router.refresh();
+  }
+
+  const floor = tier ? tier.quantitySold + tier.quantityHeld : 0;
+
+  return (
+    <form
+      onSubmit={onSubmit}
+      noValidate
+      // Named so the two forms on this page — the event's and each tier's — are separately
+      // addressable to a screen reader and to a test. "Description" appears in both.
+      aria-label={isEdit ? `Edit ticket type ${tier!.name}` : "New ticket type"}
+      className="space-y-4 rounded-lg border border-border p-4"
+    >
+      <FormError message={error} />
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field id={`${uid}-name`} label="Name" required error={fieldErrors.name}>
+          <Input
+            {...fieldA11y(`${uid}-name`, false, fieldErrors.name)}
+            value={draft.name}
+            onChange={(e) => set("name", e.target.value)}
+            placeholder="Early Bird"
+            disabled={pending}
+          />
+        </Field>
+
+        <Field
+          id={`${uid}-price`}
+          label="Price (₹)"
+          required
+          hint="In rupees. Use 0 for a free ticket."
+          error={fieldErrors.priceRupees}
+        >
+          <Input
+            {...fieldA11y(`${uid}-price`, true, fieldErrors.priceRupees)}
+            inputMode="decimal"
+            value={draft.priceRupees}
+            onChange={(e) => set("priceRupees", e.target.value)}
+            disabled={pending}
+          />
+        </Field>
+      </div>
+
+      <Field id={`${uid}-description`} label="Description" error={fieldErrors.description}>
+        <Input
+          {...fieldA11y(`${uid}-description`, false, fieldErrors.description)}
+          value={draft.description}
+          onChange={(e) => set("description", e.target.value)}
+          placeholder="Includes race kit and finisher medal"
+          disabled={pending}
+        />
+      </Field>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field
+          id={`${uid}-quantity`}
+          label="Capacity"
+          required
+          hint={
+            tier && floor > 0
+              ? `Cannot go below ${floor} — ${tier.quantitySold} sold, ${tier.quantityHeld} held`
+              : "Total tickets in this tier."
+          }
+          error={fieldErrors.quantityTotal}
+        >
+          <Input
+            {...fieldA11y(`${uid}-quantity`, true, fieldErrors.quantityTotal)}
+            inputMode="numeric"
+            value={draft.quantityTotal}
+            onChange={(e) => set("quantityTotal", e.target.value)}
+            disabled={pending}
+          />
+        </Field>
+
+        <Field id={`${uid}-min`} label="Min per order" error={fieldErrors.minPerOrder}>
+          <Input
+            {...fieldA11y(`${uid}-min`, false, fieldErrors.minPerOrder)}
+            inputMode="numeric"
+            value={draft.minPerOrder}
+            onChange={(e) => set("minPerOrder", e.target.value)}
+            disabled={pending}
+          />
+        </Field>
+
+        <Field id={`${uid}-max`} label="Max per order" error={fieldErrors.maxPerOrder}>
+          <Input
+            {...fieldA11y(`${uid}-max`, false, fieldErrors.maxPerOrder)}
+            inputMode="numeric"
+            value={draft.maxPerOrder}
+            onChange={(e) => set("maxPerOrder", e.target.value)}
+            disabled={pending}
+          />
+        </Field>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field
+          id={`${uid}-sales-start`}
+          label="Sales start"
+          hint={`Optional. Local time in ${timezone}.`}
+          error={fieldErrors.salesStartAt}
+        >
+          <Input
+            {...fieldA11y(`${uid}-sales-start`, true, fieldErrors.salesStartAt)}
+            type="datetime-local"
+            value={draft.salesStartAt}
+            onChange={(e) => set("salesStartAt", e.target.value)}
+            disabled={pending}
+          />
+        </Field>
+
+        <Field
+          id={`${uid}-sales-end`}
+          label="Sales end"
+          hint={`Optional. Local time in ${timezone}.`}
+          error={fieldErrors.salesEndAt}
+        >
+          <Input
+            {...fieldA11y(`${uid}-sales-end`, true, fieldErrors.salesEndAt)}
+            type="datetime-local"
+            value={draft.salesEndAt}
+            onChange={(e) => set("salesEndAt", e.target.value)}
+            disabled={pending}
+          />
+        </Field>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <SubmitButton pending={pending}>
+          {isEdit ? "Save ticket type" : "Add ticket type"}
+        </SubmitButton>
+        <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The list
+// ─────────────────────────────────────────────────────────────────────────────
+
+function TierRow({
+  tier,
+  onEdit,
+  onArchiveToggle,
+  busy,
+}: {
+  tier: TierDto;
+  onEdit: () => void;
+  onArchiveToggle: () => void;
+  busy: boolean;
+}) {
+  const archived = tier.archivedAt !== null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-4 py-3">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="font-medium">{tier.name}</p>
+          {archived ? <Badge variant="outline">Archived</Badge> : null}
+          {tier.hidden ? <Badge variant="outline">Hidden</Badge> : null}
+        </div>
+        <p className="mt-0.5 text-sm text-muted-foreground">
+          {formatPaise(tier.pricePaise)} · {tier.quantitySold} sold · {tier.quantityHeld} held ·{" "}
+          {tier.quantityAvailable} of {tier.quantityTotal} available
+        </p>
+      </div>
+      <div className="flex gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={onEdit} disabled={busy}>
+          Edit
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onArchiveToggle}
+          disabled={busy}
+        >
+          {archived ? "Restore" : "Archive"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function TierEditor({ event }: { event: EventDto }) {
+  const router = useRouter();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+
+  const active = event.tiers.filter((t) => t.archivedAt === null);
+
+  async function toggleArchive(tier: TierDto) {
+    if (busyId) return;
+    setListError(null);
+    setBusyId(tier.id);
+    const res = await api.patch<TierDto>(`/api/events/${event.id}/tiers`, {
+      id: tier.id,
+      archived: tier.archivedAt === null,
+    });
+    setBusyId(null);
+    if (!res.ok) {
+      setListError(res.error);
+      return;
+    }
+    toast.success(tier.archivedAt === null ? "Ticket type archived" : "Ticket type restored");
+    router.refresh();
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Ticket aria-hidden="true" className="size-4" />
+          Ticket types
+        </CardTitle>
+        <CardDescription>
+          An event needs at least one ticket type before it can be published.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <FormError message={listError} />
+
+        {event.tiers.length === 0 && !adding ? (
+          <EmptyState
+            title="No ticket types yet"
+            description="Add the first tier — a name, a price in rupees, and how many seats it holds."
+            action={
+              <Button type="button" onClick={() => setAdding(true)}>
+                <Plus aria-hidden="true" className="size-4" />
+                Add ticket type
+              </Button>
+            }
+          />
+        ) : null}
+
+        {event.tiers.map((tier) =>
+          editingId === tier.id ? (
+            <TierForm
+              key={tier.id}
+              eventId={event.id}
+              timezone={event.timezone}
+              tier={tier}
+              onDone={() => setEditingId(null)}
+              onCancel={() => setEditingId(null)}
+            />
+          ) : (
+            <TierRow
+              key={tier.id}
+              tier={tier}
+              busy={busyId === tier.id}
+              onEdit={() => {
+                setAdding(false);
+                setEditingId(tier.id);
+              }}
+              onArchiveToggle={() => void toggleArchive(tier)}
+            />
+          )
+        )}
+
+        {adding ? (
+          <>
+            <Separator />
+            <TierForm
+              eventId={event.id}
+              timezone={event.timezone}
+              onDone={() => setAdding(false)}
+              onCancel={() => setAdding(false)}
+            />
+          </>
+        ) : event.tiers.length > 0 ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setEditingId(null);
+              setAdding(true);
+            }}
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            Add ticket type
+          </Button>
+        ) : null}
+
+        {active.length === 0 && event.tiers.length > 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Every ticket type is archived. Restore one, or add another, before publishing.
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}

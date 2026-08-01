@@ -1,0 +1,224 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { PrismaClient } from "@prisma/client";
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * Phase 1 gate, driven through the UI.
+ *
+ *   BUILD-PLAN.md §4 Phase 1: "create an org, create an event with two tiers, publish it."
+ *
+ * `scripts/verify-phase1.mjs` proves the same path over HTTP against the route handlers. This
+ * spec proves the other half — that a person with a browser can actually reach it — so the two
+ * together cover the handler and the console that drives it.
+ *
+ * Authentication uses the switch phase 0 shipped (BLUEPRINT.md §8): playwright.config.ts sets
+ * `E2E_BYPASS_CLERK=1` on the dev server, and these headers supply the identity that
+ * `src/lib/auth.ts` reads in Clerk's place. `extraHTTPHeaders` covers both the document
+ * navigation and the `fetch()` calls the forms make, so the whole flow shares one identity.
+ * The bypass grants no role — the OWNER row is created by the bootstrap form, through the API,
+ * exactly as it would be in production.
+ *
+ * Every row created here carries `TAG` and is deleted in `test.afterAll`.
+ */
+
+const TAG = `ui1-${Date.now()}`;
+const IDENTITY = {
+  "x-e2e-clerk-user-id": `${TAG}-owner`,
+  "x-e2e-clerk-email": `owner@${TAG}.test`,
+  "x-e2e-clerk-name": "Phase One UI Owner",
+};
+
+/**
+ * The test process does not inherit .env.local — playwright.config.ts loads it for the
+ * webServer only — and the cleanup below needs DATABASE_URL. Same minimal parser.
+ */
+function loadEnvLocal(): void {
+  const path = resolve(process.cwd(), ".env.local");
+  if (!existsSync(path)) return;
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) process.env[key] = val;
+  }
+}
+loadEnvLocal();
+
+// A missing database is a skip, not a failure (CLAUDE.md "Conventions").
+const hasDatabase = Boolean(process.env.DATABASE_URL);
+
+test.describe.configure({ mode: "serial" });
+
+test.use({ extraHTTPHeaders: IDENTITY });
+
+test.afterAll(async () => {
+  if (!hasDatabase) return;
+  const prisma = new PrismaClient();
+  try {
+    // Organization -> Admin/Event/TicketType is ON DELETE CASCADE, so this is the whole tree.
+    const removed = await prisma.organization.deleteMany({
+      where: { slug: { startsWith: TAG } },
+    });
+    // Belt and braces in case the org was never created but the admin was.
+    await prisma.admin.deleteMany({ where: { clerkUserId: { startsWith: TAG } } });
+    console.log(`cleanup: removed ${removed.count} organization(s) tagged ${TAG}`);
+  } finally {
+    await prisma.$disconnect();
+  }
+});
+
+/** Local wall clock for a `datetime-local` input, N days out at a fixed hour. */
+function localInput(daysFromNow: number, hour: number, minute = 0): string {
+  const d = new Date(Date.now() + daysFromNow * 86_400_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:${pad(minute)}`;
+}
+
+async function addTier(
+  page: Page,
+  fields: { name: string; price: string; capacity: string; max?: string }
+) {
+  await page.getByRole("button", { name: /add ticket type/i }).first().click();
+
+  const form = page.getByRole("form", { name: "New ticket type" });
+  await expect(form).toBeVisible();
+  await form.getByLabel(/^Name/).fill(fields.name);
+  await form.getByLabel(/^Price/).fill(fields.price);
+  await form.getByLabel(/^Capacity/).fill(fields.capacity);
+  if (fields.max) await form.getByLabel(/^Max per order/).fill(fields.max);
+  await form.getByRole("button", { name: "Add ticket type" }).click();
+
+  await expect(form).toBeHidden();
+}
+
+test.skip(!hasDatabase, "DATABASE_URL is not set");
+
+test("an owner can bootstrap an org, create an event with two tiers, and publish it", async ({
+  page,
+}) => {
+  // Six on-demand route compiles on a cold Turbopack cache, each a few seconds. The default
+  // 30s is a timeout on the bundler, not on the application.
+  test.setTimeout(240_000);
+
+  // ── 1. A signed-in Clerk user with no Admin row gets the org-creation form, not an error ──
+  await page.goto("/dashboard");
+
+  const bootstrap = page.getByRole("form", { name: "Create your organization" });
+  await expect(bootstrap).toBeVisible();
+
+  await bootstrap.getByLabel(/^Organization name/).fill(`Phase One UI Co ${TAG}`);
+  await bootstrap.getByLabel(/^Handle/).fill(TAG);
+  await bootstrap.getByRole("button", { name: "Create organization" }).click();
+
+  // ── 2. The console appears, with a real empty state rather than a blank table ────────────
+  await expect(page.getByRole("heading", { name: "Events", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No events yet" })).toBeVisible();
+  // Billing and Settings are owner-only links; this account is the OWNER it just created.
+  await expect(page.getByRole("link", { name: "Billing" })).toBeVisible();
+
+  // ── 3. Create the event ─────────────────────────────────────────────────────────────────
+  await page.getByRole("link", { name: /create your first event/i }).click();
+
+  const eventForm = page.getByRole("form", { name: "New event" });
+  await expect(eventForm).toBeVisible();
+  await eventForm.getByLabel(/^Title/).fill(`Phase One UI Summit ${TAG}`);
+  await eventForm.getByLabel(/^Summary/).fill("Gate verification, through the console");
+  await eventForm.getByLabel(/^Category/).selectOption("TECH");
+  await eventForm.getByLabel(/^City/).selectOption("bengaluru");
+  await eventForm.getByLabel(/^Venue$/).fill("Verification Hall");
+  await eventForm.getByLabel(/^Starts/).fill(localInput(21, 9, 30));
+  await eventForm.getByLabel(/^Ends/).fill(localInput(21, 17, 0));
+  await eventForm.getByRole("button", { name: "Create draft event" }).click();
+
+  await expect(page).toHaveURL(/\/dashboard\/events\/[a-z0-9]+$/i);
+  await expect(page.getByText("Draft", { exact: true })).toBeVisible();
+
+  // ── 4. Publishing with no ticket types is refused, and says why ──────────────────────────
+  await page.getByRole("button", { name: "Publish event" }).click();
+  await expect(
+    page.getByText("Add at least one ticket type before publishing")
+  ).toBeVisible();
+
+  // ── 5. Two tiers ────────────────────────────────────────────────────────────────────────
+  await addTier(page, { name: "Early Bird", price: "1499", capacity: "100", max: "4" });
+  await expect(page.getByText("Early Bird")).toBeVisible();
+  // Rupees in, paise out, rendered back as rupees: 1499 typed → 149900 stored → ₹1,499.00.
+  await expect(page.getByText("₹1,499.00")).toBeVisible();
+
+  await addTier(page, { name: "General", price: "2499.50", capacity: "250" });
+  await expect(page.getByText("₹2,499.50")).toBeVisible();
+
+  // ── 6. Publish ──────────────────────────────────────────────────────────────────────────
+  await page.getByRole("button", { name: "Publish event" }).click();
+  await expect(page.getByRole("button", { name: "Unpublish" })).toBeVisible();
+  // publishedAt is now set, so the "Not published" placeholder is gone.
+  await expect(page.getByText("Not published")).toBeHidden();
+
+  // ── 7. And the list reflects it ─────────────────────────────────────────────────────────
+  await page.getByRole("link", { name: "Events", exact: true }).first().click();
+  const row = page.getByRole("row", { name: new RegExp(`Phase One UI Summit ${TAG}`) });
+  await expect(row).toBeVisible();
+  await expect(row.getByText("Published")).toBeVisible();
+  // Two tiers, 0 sold of 350 seats — the counters come from the server, never derived here.
+  await expect(row.getByText("0 / 350")).toBeVisible();
+});
+
+test("reducing a tier below what is already sold is refused with the real numbers", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+
+  // The counters this exercises are written by src/lib/inventory.ts in phase 3. Until that
+  // exists there is no way to sell a ticket, so the sold/held state is seeded directly — the
+  // same thing scripts/verify-phase1.mjs does for check 13.
+  const prisma = new PrismaClient();
+  let eventId: string;
+  try {
+    const org = await prisma.organization.findFirst({
+      where: { slug: { startsWith: TAG } },
+      select: { id: true },
+    });
+    expect(org, "the previous test's organization").not.toBeNull();
+
+    const event = await prisma.event.findFirst({
+      where: { orgId: org!.id },
+      select: { id: true },
+    });
+    eventId = event!.id;
+
+    await prisma.$executeRaw`
+      UPDATE "TicketType" SET "quantitySold" = 30, "quantityHeld" = 5
+      WHERE "eventId" = ${eventId} AND name = 'Early Bird'`;
+  } finally {
+    await prisma.$disconnect();
+  }
+
+  await page.goto(`/dashboard/events/${eventId}`);
+  await page.getByRole("button", { name: "Edit" }).first().click();
+
+  const form = page.getByRole("form", { name: /Edit ticket type Early Bird/ });
+  await expect(form).toBeVisible();
+  await form.getByLabel(/^Capacity/).fill("20");
+  await form.getByRole("button", { name: "Save ticket type" }).click();
+
+  // Verbatim, because the numbers are the useful part.
+  await expect(
+    form.getByText("Capacity cannot go below 35 — 30 sold and 5 currently held")
+  ).toBeVisible();
+
+  // A reduction that respects the floor goes through.
+  await form.getByLabel(/^Capacity/).fill("40");
+  await form.getByRole("button", { name: "Save ticket type" }).click();
+  await expect(form).toBeHidden();
+  await expect(page.getByText("30 sold · 5 held · 5 of 40 available")).toBeVisible();
+});

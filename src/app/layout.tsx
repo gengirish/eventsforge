@@ -1,9 +1,19 @@
 import type { Metadata } from "next";
+import { Geist } from "next/font/google";
 import "./globals.css";
 
-// ClerkProvider is deliberately NOT mounted yet — nothing in phase 0 renders a Clerk
-// component, and mounting it would make `npm run build` require a publishable key.
-// Phase 1 adds it around the /dashboard segment when the console lands.
+// ClerkProvider is still deliberately NOT mounted here. Phase 1 mounts it around the
+// /dashboard, /sign-in and /sign-up segments instead, so `npm run build` keeps working on a
+// clean clone with no Clerk publishable key — see src/app/dashboard/layout.tsx.
+//
+// The only phase-1 change to this file is font wiring, which shadcn's init requires: the
+// `--font-geist` custom property is what `--font-sans` in globals.css resolves against.
+
+const geist = Geist({
+  subsets: ["latin"],
+  variable: "--font-geist",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   metadataBase: new URL(
@@ -21,7 +31,7 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="en" className={geist.variable}>
       <body>{children}</body>
     </html>
   );

@@ -1,0 +1,166 @@
+"use client";
+
+import type { ReactNode } from "react";
+import { CircleAlert, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
+
+/**
+ * Form primitives shared by every dashboard form.
+ *
+ * Deliberately not shadcn's `<Form>` — that one is a react-hook-form binding, and these forms
+ * validate with the Zod schemas already in `src/lib/validations.ts` so client and server cannot
+ * disagree about what is valid. Adding a second form runtime to reach the same place is not
+ * worth the dependency.
+ */
+
+/**
+ * A labelled control. `htmlFor`/`id` are wired here rather than left to each caller, because a
+ * placeholder-as-label is the single most common way one of these forms becomes unusable with
+ * a screen reader.
+ */
+export function Field({
+  id,
+  label,
+  hint,
+  error,
+  required,
+  children,
+  className,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  error?: string;
+  required?: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  const hintId = hint ? `${id}-hint` : undefined;
+  const errorId = error ? `${id}-error` : undefined;
+
+  return (
+    <div className={cn("space-y-1.5", className)}>
+      <Label htmlFor={id}>
+        {label}
+        {required ? (
+          <>
+            <span className="text-destructive" aria-hidden="true">
+              *
+            </span>
+            {/* The asterisk is decoration; this is what a screen reader announces. The leading
+                space keeps the accessible name readable as "Title (required)". */}
+            <span className="sr-only"> (required)</span>
+          </>
+        ) : null}
+      </Label>
+      {children}
+      {hint ? (
+        <p id={hintId} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
+      {error ? (
+        <p id={errorId} className="text-xs font-medium text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The `aria-describedby` / `aria-invalid` pair a `Field`'s control should carry. Call it with
+ * the same `hasHint` / `error` the surrounding `Field` was given — the ids are derived from
+ * `id` on both sides, so they cannot drift apart.
+ */
+export function fieldA11y(id: string, hasHint?: boolean, error?: string) {
+  const described = [hasHint ? `${id}-hint` : null, error ? `${id}-error` : null]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    id,
+    "aria-invalid": error ? true : undefined,
+    "aria-describedby": described || undefined,
+  } as const;
+}
+
+/**
+ * A native `<select>`, styled to match the shadcn `<Input>`.
+ *
+ * shadcn's Select is a Radix listbox in a portal. For a form of plain enumerations — category,
+ * city, timezone — the native control is the better trade: it is keyboard- and
+ * screen-reader-correct on every platform without a JS runtime, it works before hydration, and
+ * it is one `selectOption()` call to drive from a test.
+ */
+export function SelectInput({
+  className,
+  ...props
+}: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      {...props}
+      className={cn(
+        "flex h-9 w-full rounded-lg border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors",
+        "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+        "disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20",
+        className
+      )}
+    />
+  );
+}
+
+/**
+ * Form-level failure. `role="alert"` so the message is announced the moment it appears — a
+ * 409 that only a sighted user notices is a 409 nobody acts on.
+ */
+export function FormError({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+    >
+      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <p>{message}</p>
+    </div>
+  );
+}
+
+/**
+ * A submit button that disables itself while the request is in flight. A double-submit here
+ * becomes a double-hold once phase 5 lands, so `disabled` is not cosmetic.
+ */
+export function SubmitButton({
+  pending,
+  children,
+  pendingLabel,
+  className,
+  variant,
+}: {
+  pending: boolean;
+  children: ReactNode;
+  pendingLabel?: string;
+  className?: string;
+  variant?: "default" | "outline" | "secondary" | "ghost" | "destructive";
+}) {
+  return (
+    <Button
+      type="submit"
+      disabled={pending}
+      aria-busy={pending}
+      variant={variant}
+      className={className}
+    >
+      {pending ? (
+        <>
+          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+          {pendingLabel ?? "Saving…"}
+        </>
+      ) : (
+        children
+      )}
+    </Button>
+  );
+}
