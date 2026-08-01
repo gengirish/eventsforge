@@ -1,0 +1,349 @@
+import { Prisma, type PromoType } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+
+/**
+ * Promo codes. BLUEPRINT.md §4.6, CLAUDE.md "Inventory — the non-negotiable pattern"
+ * (the same conditional-update rule, applied to a different counter).
+ *
+ * ── The cap is a counter, so it gets the counter treatment ────────────────────
+ *
+ * `PromoCode.redemptions` against `maxRedemptions` is structurally the same problem as
+ * `quantityHeld` against `quantityTotal`, and it has the same and only correct answer: one
+ * conditional UPDATE, which Postgres serializes on the row.
+ *
+ *   UPDATE "PromoCode" SET "redemptions" = "redemptions" + 1
+ *   WHERE "id" = $1 AND ("maxRedemptions" IS NULL OR "redemptions" < "maxRedemptions")
+ *
+ * Zero rows affected means exhausted. A read-then-write — `findUnique`, compare, `update` —
+ * gives fifty concurrent buyers fifty reads of `redemptions = 4` against a cap of 5 and fifty
+ * successful increments. That is not a theoretical interleaving; it is the default outcome
+ * under READ COMMITTED, because each read is taken from a snapshot that predates every other
+ * transaction's write. `tests/unit/promo.test.ts` runs exactly that race against real
+ * Postgres.
+ *
+ * The **whole** validity check rides on that statement, not just the cap: `active`, `startsAt`
+ * and `endsAt` are predicates on the UPDATE too. A code deactivated by an organizer between
+ * the price quote and the order write must not be redeemed, and re-reading it in application
+ * code before the write reintroduces exactly the race the statement exists to close.
+ *
+ * ── Redemption timing, and why it is at order creation ────────────────────────
+ *
+ * `redeemPromoCode()` runs when the PENDING order is written, not when payment lands. The
+ * alternative — quote the discount at checkout and increment at payment — can only fail *after*
+ * the buyer has paid, at which point there are two options and both are wrong: honour a
+ * discount past its cap, or charge a buyer more than the amount they agreed to. Reserving up
+ * front moves the failure to the one moment where a refusal is harmless.
+ *
+ * The cost is that an abandoned checkout holds a redemption until the order is cancelled.
+ * `releasePromoRedemption()` is the compensation, and it is on the same paths that release the
+ * inventory hold. Both are conditional updates; neither can go negative.
+ *
+ * ── Arithmetic ───────────────────────────────────────────────────────────────
+ *
+ * All paise, all `Int`. `computeDiscountPaise()` is pure and clamped into `[0, subtotal]` at
+ * both ends, so no combination of a corrupt `valueBps`, a negative `valuePaise` or a hostile
+ * subtotal can produce a discount larger than the cart or a negative total.
+ */
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Types
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type PromoTx = Prisma.TransactionClient;
+
+export type PromoRecord = {
+  id: string;
+  code: string;
+  type: PromoType;
+  valuePaise: number | null;
+  valueBps: number | null;
+  maxRedemptions: number | null;
+  redemptions: number;
+  eventId: string | null;
+};
+
+export type PromoFailureReason =
+  | "NOT_FOUND"
+  | "INACTIVE"
+  | "NOT_STARTED"
+  | "EXPIRED"
+  | "WRONG_EVENT"
+  | "EXHAUSTED"
+  /** Configured with neither a percentage nor an amount — an organizer mistake, not a race. */
+  | "MISCONFIGURED"
+  /** The code is valid but worth nothing on this cart (e.g. a flat code on a ₹0 subtotal). */
+  | "NO_DISCOUNT";
+
+export type PromoValidation =
+  | { ok: true; promo: PromoRecord; discountPaise: number }
+  | { ok: false; reason: PromoFailureReason; message: string };
+
+export type PromoRedemption =
+  | { ok: true; promoId: string; redemptions: number }
+  | { ok: false; reason: PromoFailureReason; message: string };
+
+const PROMO_MESSAGES: Record<PromoFailureReason, string> = {
+  NOT_FOUND: "That promo code is not valid for this event",
+  INACTIVE: "That promo code is no longer active",
+  NOT_STARTED: "That promo code is not active yet",
+  EXPIRED: "That promo code has expired",
+  WRONG_EVENT: "That promo code is not valid for this event",
+  EXHAUSTED: "That promo code has been fully redeemed",
+  MISCONFIGURED: "That promo code is not usable",
+  NO_DISCOUNT: "That promo code does not reduce this order",
+};
+
+function fail(reason: PromoFailureReason): { ok: false; reason: PromoFailureReason; message: string } {
+  return { ok: false, reason, message: PROMO_MESSAGES[reason] };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Arithmetic
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Round half up, in integer space.
+ *
+ * `numerator` and `denominator` are exact integers well under 2^53 (the schema caps an amount
+ * at 100,000,000 paise and bps at 10,000, so the largest product here is 1e12). IEEE-754
+ * division of two exactly-representable integers returns the correctly-rounded quotient, and a
+ * non-integral true quotient differs from the nearest integer by at least `1/denominator`,
+ * which is many orders of magnitude larger than an ulp at this scale. So `Math.floor` on the
+ * quotient is exact — this is integer arithmetic wearing a float, not float arithmetic.
+ */
+function roundHalfUp(numerator: number, denominator: number): number {
+  return Math.floor((numerator + Math.floor(denominator / 2)) / denominator);
+}
+
+export const BPS_DENOMINATOR = 10_000;
+
+/**
+ * The discount a code is worth against a subtotal. **Pure**, and clamped at both ends.
+ *
+ * PERCENT rounds half up, the single rounding rule used everywhere money is derived from a
+ * percentage in this codebase (see `src/lib/checkout.ts`). A 10% code on a ₹99.99 subtotal
+ * (9999 paise) is 1000 paise, not 999 — worth at most one paise either way, but it has to be
+ * one rule rather than a habit, or two screens disagree by a paise and a buyer files a ticket.
+ *
+ * The clamp is not defensive decoration:
+ *   - a discount above the subtotal would produce a negative total, which is a refund issued
+ *     through the checkout endpoint;
+ *   - a negative discount would silently *increase* the price of the cart.
+ * Both are reachable from an organizer typo (`valueBps: 15000`, `valuePaise: -500`), so the
+ * clamp is where they die instead of at the payment gateway.
+ */
+export function computeDiscountPaise(
+  promo: Pick<PromoRecord, "type" | "valueBps" | "valuePaise">,
+  subtotalPaise: number
+): number {
+  if (!Number.isInteger(subtotalPaise) || subtotalPaise <= 0) return 0;
+
+  const raw =
+    promo.type === "PERCENT"
+      ? roundHalfUp(subtotalPaise * clampBps(promo.valueBps), BPS_DENOMINATOR)
+      : Math.trunc(promo.valuePaise ?? 0);
+
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(raw, subtotalPaise);
+}
+
+function clampBps(valueBps: number | null): number {
+  if (valueBps === null || !Number.isFinite(valueBps)) return 0;
+  return Math.min(Math.max(Math.trunc(valueBps), 0), BPS_DENOMINATOR);
+}
+
+function isUsable(promo: Pick<PromoRecord, "type" | "valueBps" | "valuePaise">): boolean {
+  return promo.type === "PERCENT"
+    ? clampBps(promo.valueBps) > 0
+    : Math.trunc(promo.valuePaise ?? 0) > 0;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Lookup and validation
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Codes are matched case-insensitively; organizers type them in whatever case they like. */
+export function normalizePromoCode(code: string): string {
+  return code.trim().toUpperCase();
+}
+
+/**
+ * Find a code within an org, preferring an event-scoped code over an org-wide one.
+ *
+ * `PromoCode.eventId` is nullable and `@@unique([eventId, code])` does not constrain rows where
+ * it is NULL (Postgres treats NULLs as distinct), so an org can hold several org-wide rows with
+ * the same string. The `orderBy` makes the choice deterministic — event-scoped first, then
+ * oldest — rather than leaving it to whatever the planner returns.
+ */
+export async function findPromoCode(args: {
+  orgId: string;
+  eventId: string;
+  code: string;
+  db?: PromoTx;
+}): Promise<PromoCodeRow | null> {
+  const db = args.db ?? prisma;
+  const code = normalizePromoCode(args.code);
+  if (!code) return null;
+
+  const rows = await db.promoCode.findMany({
+    where: {
+      orgId: args.orgId,
+      code: { equals: code, mode: "insensitive" },
+      OR: [{ eventId: args.eventId }, { eventId: null }],
+    },
+    orderBy: [{ eventId: "desc" }, { createdAt: "asc" }],
+    take: 5,
+  });
+
+  return rows.find((r) => r.eventId === args.eventId) ?? rows[0] ?? null;
+}
+
+type PromoCodeRow = {
+  id: string;
+  code: string;
+  type: PromoType;
+  valuePaise: number | null;
+  valueBps: number | null;
+  maxRedemptions: number | null;
+  redemptions: number;
+  eventId: string | null;
+  orgId: string;
+  active: boolean;
+  startsAt: Date | null;
+  endsAt: Date | null;
+};
+
+function toRecord(row: PromoCodeRow): PromoRecord {
+  return {
+    id: row.id,
+    code: row.code,
+    type: row.type,
+    valuePaise: row.valuePaise,
+    valueBps: row.valueBps,
+    maxRedemptions: row.maxRedemptions,
+    redemptions: row.redemptions,
+    eventId: row.eventId,
+  };
+}
+
+/**
+ * Quote a code against a cart. **Read-only** — it moves no counter.
+ *
+ * This is what a "check my code" endpoint calls and what `createPendingOrder()` calls to price
+ * the cart. Its answer is advisory by construction: every condition it reports is re-checked as
+ * a predicate on `redeemPromoCode()`'s single UPDATE, so a code that expires, is deactivated or
+ * is exhausted between the quote and the write is refused by the write. The quote exists to
+ * turn "0 rows affected" into a sentence a buyer can act on, exactly as `takeHold()`'s policy
+ * pass does for inventory.
+ */
+export async function validatePromoCode(args: {
+  orgId: string;
+  eventId: string;
+  code: string;
+  subtotalPaise: number;
+  now?: Date;
+  db?: PromoTx;
+}): Promise<PromoValidation> {
+  const row = await findPromoCode(args);
+  if (!row) return fail("NOT_FOUND");
+  if (row.orgId !== args.orgId) return fail("NOT_FOUND");
+  if (row.eventId !== null && row.eventId !== args.eventId) return fail("WRONG_EVENT");
+  if (!row.active) return fail("INACTIVE");
+
+  const now = args.now ?? new Date();
+  if (row.startsAt && row.startsAt > now) return fail("NOT_STARTED");
+  if (row.endsAt && row.endsAt < now) return fail("EXPIRED");
+  if (row.maxRedemptions !== null && row.redemptions >= row.maxRedemptions) {
+    return fail("EXHAUSTED");
+  }
+  if (!isUsable(row)) return fail("MISCONFIGURED");
+
+  const discountPaise = computeDiscountPaise(row, args.subtotalPaise);
+  if (discountPaise <= 0) return fail("NO_DISCOUNT");
+
+  return { ok: true, promo: toRecord(row), discountPaise };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Redemption — one statement, no read-then-write
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Claim one redemption.
+ *
+ * Every condition that makes a code usable is a predicate on this single UPDATE, so it is
+ * authoritative: `active`, both window bounds, and the cap. Zero rows affected means the code
+ * became unusable — a second statement then reads the row *only* to say which of those it was,
+ * which is a message-quality question and cannot affect the outcome.
+ *
+ * Accepts the caller's transaction so `createPendingOrder()` can make the redemption and the
+ * `Order` row share a fate: an order that is never written must not consume a redemption, and
+ * a redemption that fails must not leave a discounted order behind.
+ */
+export async function redeemPromoCode(
+  promoId: string,
+  tx?: PromoTx,
+  now?: Date
+): Promise<PromoRedemption> {
+  const db: PromoTx = tx ?? prisma;
+  const at = now ?? new Date();
+
+  const rows = await db.$queryRaw<{ redemptions: number }[]>(Prisma.sql`
+    UPDATE "PromoCode"
+    SET "redemptions" = "redemptions" + 1
+    WHERE "id" = ${promoId}
+      AND "active" = true
+      AND ("startsAt" IS NULL OR "startsAt" <= ${at})
+      AND ("endsAt" IS NULL OR "endsAt" >= ${at})
+      AND ("maxRedemptions" IS NULL OR "redemptions" < "maxRedemptions")
+    RETURNING "redemptions"
+  `);
+
+  const updated = rows[0];
+  if (updated) {
+    return { ok: true, promoId, redemptions: updated.redemptions };
+  }
+
+  const row = await db.promoCode.findUnique({
+    where: { id: promoId },
+    select: {
+      active: true,
+      startsAt: true,
+      endsAt: true,
+      maxRedemptions: true,
+      redemptions: true,
+    },
+  });
+  if (!row) return fail("NOT_FOUND");
+  if (!row.active) return fail("INACTIVE");
+  if (row.startsAt && row.startsAt > at) return fail("NOT_STARTED");
+  if (row.endsAt && row.endsAt < at) return fail("EXPIRED");
+  return fail("EXHAUSTED");
+}
+
+/**
+ * Give a redemption back. The compensation for an order that never completed.
+ *
+ * `WHERE "redemptions" > 0` is the same guard in the other direction: a double release — a
+ * cancel racing the hold-expiry cron — cannot drive the counter below zero and hand out a
+ * redemption that was never taken. Returns `released: false` when nothing moved, which is a
+ * no-op and not an error.
+ */
+export async function releasePromoRedemption(
+  promoId: string,
+  tx?: PromoTx
+): Promise<{ released: boolean; redemptions: number | null }> {
+  const db: PromoTx = tx ?? prisma;
+
+  const rows = await db.$queryRaw<{ redemptions: number }[]>(Prisma.sql`
+    UPDATE "PromoCode"
+    SET "redemptions" = "redemptions" - 1
+    WHERE "id" = ${promoId} AND "redemptions" > 0
+    RETURNING "redemptions"
+  `);
+
+  const updated = rows[0];
+  return updated
+    ? { released: true, redemptions: updated.redemptions }
+    : { released: false, redemptions: null };
+}
