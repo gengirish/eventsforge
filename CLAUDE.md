@@ -131,10 +131,18 @@ away from being bypassed silently, and an explicit clause is greppable.
 `/o/*`, `/api/webhooks/*`, `/api/checkout/*`. Clerk-required: `/dashboard/*`, `/scan/*`, and
 the org-scoped API routes.
 
-Role guards live in middleware, not per-route: `SCANNER` admins get 403 on everything except
-`/scan/*` and `POST /api/tickets/*/checkin`; only `OWNER` may touch `/api/refunds/*`,
-`/api/org`, `/dashboard/billing`, and admin invites. **When adding a new admin-only
-mutation, add its guard in middleware — not only in the route handler.**
+**Authentication is in middleware; authorization is in `requireRole()`** (`src/lib/auth.ts`).
+Clerk 7 deprecates `createRouteMatcher` because path patterns can diverge from Next's real
+routing, and an uncovered route would then be silently unguarded — see BLUEPRINT §3.2
+"Amended 2026-08-01" for the reasoning.
+
+Every protected handler starts with `const session = await requireRole(req, "OWNER")`.
+`SCANNER` admins reach only `/scan/*` and `POST /api/tickets/*/checkin`; only `OWNER` may
+touch `/api/refunds/*`, `/api/org`, `/dashboard/billing`, and admin invites.
+
+`grep -rn "requireRole" src/app/api/` enumerates every guarded route — a handler without one
+is visibly missing its guard. **When adding a new admin-only mutation, `requireRole()` is the
+first statement in the handler.**
 
 Webhook and cron routes are public in middleware and verify themselves: cron checks
 `Authorization: Bearer ${CRON_SECRET}`, Razorpay checks its HMAC.

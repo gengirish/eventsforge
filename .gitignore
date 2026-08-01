@@ -49,3 +49,6 @@ agentmail_api_key*
 
 # typescript
 *.tsbuildinfo
+
+.vercel
+.env*

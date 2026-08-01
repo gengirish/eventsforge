@@ -41,9 +41,12 @@ export async function POST(req: Request) {
 - **`orgId` comes from the session, never from the request body.** A route that accepts a
   client-supplied org id is a tenant-isolation hole. Every read carries an explicit
   `where: { orgId: session.orgId }` — do not rely on invisible Prisma middleware.
-- **Role guards go in `src/middleware.ts`, not in the handler.** When you add an admin-only
-  mutation, add its guard to middleware. A guard that exists only in the route is one new
-  route away from being forgotten.
+- **Authorization is `requireRole()`, called as the first statement in every protected
+  handler** — `const session = await requireRole(req, "OWNER")`. Middleware handles
+  authentication (session or no session) only. Clerk 7 deprecates `createRouteMatcher`
+  because path patterns diverge from real routing, leaving uncovered routes silently
+  unguarded; see BLUEPRINT §3.2 "Amended 2026-08-01". A handler with no `requireRole` call
+  is visibly missing its guard, which is the property we actually wanted.
 - Cron routes verify `Authorization: Bearer ${CRON_SECRET}` themselves — middleware does not
   protect them.
 - `rateLimitAsync()` on every public POST. `/api/checkout/hold` especially: it mutates

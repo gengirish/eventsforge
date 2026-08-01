@@ -167,8 +167,27 @@ Webhook and cron routes are public in middleware and **verify themselves**: cron
 `RAZORPAY_WEBHOOK_SECRET`. That split is the same one HRMS uses and the reason its
 `getSession()` falls back to reading the cookie directly.
 
-**When adding a new admin-only mutation, add its guard in middleware — not only in the
-route handler.**
+#### Amended 2026-08-01 — authentication in middleware, authorization in a helper
+
+This section originally put **role guards** in middleware, following HRMS. Clerk 7 deprecates
+`createRouteMatcher` and recommends moving auth checks into each route, because path matching
+can silently diverge from Next's actual routing — a route the matcher does not cover is then
+unguarded, with nothing to signal it. For tenant isolation that is an unacceptable failure
+mode, so the two concerns are now split:
+
+- **Middleware does authentication only** — `clerkMiddleware()` decides logged-in vs not, and
+  which segments require a session. Coarse, and safe to express as patterns.
+- **Authorization lives in `requireRole()`** (`src/lib/auth.ts`), called at the top of every
+  protected handler: `const session = await requireRole(req, "OWNER")`.
+
+The original goal was that guards be greppable and impossible to forget. A single helper
+delivers exactly that — `grep -rn "requireRole" src/app/api/` enumerates every guarded route,
+and a handler with no `requireRole` call is visibly missing one — without betting
+authorization on pattern matching. A route added without a guard is now a visible omission in
+the handler rather than an invisible gap in a regex.
+
+**When adding a new admin-only mutation, call `requireRole()` as the first statement in the
+handler.** Middleware still decides whether the segment needs a session at all.
 
 ---
 
