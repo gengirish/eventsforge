@@ -1,0 +1,20 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/release-holds",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/reconcile-orders",
+      "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/event-reminder",
+      "schedule": "30 3 * * *"
+    },
+    {
+      "path": "/api/cron/post-event",
+      "schedule": "30 20 * * *"
+    }
+  ]
+}

@@ -1,0 +1,637 @@
+// EventsForge — MVP schema
+//
+// Conventions carried over from hrms-intelliforge / intelliforge-bootcamp:
+//   - money in paise (Int), never Float
+//   - every tenant-scoped table has NOT NULL orgId -> Organization, ON DELETE CASCADE
+//   - timestamps UTC; display timezone is Asia/Kolkata
+//   - migrate deploy only, never db push
+//
+// See BLUEPRINT.md §4 for the reasoning behind the inventory counters, the payment
+// idempotency spine, and the registration-form snapshot.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum AdminRole {
+  OWNER // full control incl. refunds, billing, team
+  MANAGER // events, orders, attendees
+  SCANNER // door check-in only
+}
+
+enum FeeBearer {
+  BUYER
+  ORGANIZER
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+}
+
+enum EventCategory {
+  ENTERTAINMENT
+  TECH
+  BUSINESS
+  WORKSHOP
+  SPORTS_FITNESS
+  TRAVEL_ADVENTURE
+  COMMUNITY
+  EDUCATION
+  OTHER
+}
+
+enum HoldStatus {
+  ACTIVE
+  CONSUMED
+  RELEASED
+  EXPIRED
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum TicketStatus {
+  ISSUED
+  REFUNDED
+  VOIDED
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+enum PromoType {
+  PERCENT
+  FLAT
+}
+
+enum FieldType {
+  TEXT
+  TEXTAREA
+  EMAIL
+  PHONE
+  NUMBER
+  SELECT
+  MULTISELECT
+  CHECKBOX
+  DATE
+  FILE
+}
+
+enum FieldScope {
+  PER_ORDER
+  PER_TICKET
+}
+
+enum NotificationChannel {
+  EMAIL
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  BOUNCED
+}
+
+enum NotificationType {
+  ORDER_CONFIRMED
+  TICKET_ISSUED
+  EVENT_REMINDER_24H
+  EVENT_UPDATED
+  EVENT_CANCELLED
+  REFUND_ISSUED
+  ORGANIZER_DAILY_SALES
+  CUSTOM
+}
+
+enum SettlementStatus {
+  PENDING
+  SETTLED
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tenancy
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Organization {
+  id      String  @id @default(cuid())
+  name    String
+  slug    String  @unique
+  about   String?
+  logoUrl String?
+  website String?
+
+  supportEmail String?
+  supportPhone String?
+
+  // Take rate. Snapshotted onto each Order so historical fees stay reproducible
+  // even after these change.
+  platformFeeBps      Int       @default(300) // 3.00%
+  platformFeeFlatPaise Int      @default(300) // ₹3 per ticket
+  feeBearer           FeeBearer @default(BUYER)
+
+  // Manual settlement details for MVP; RazorpayX fund account id lands here later.
+  payoutAccountName String?
+  payoutAccountLast4 String?
+  payoutIfsc        String?
+
+  verified  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  admins        Admin[]
+  events        Event[]
+  orders        Order[]
+  tickets       Ticket[]
+  refunds       Refund[]
+  promoCodes    PromoCode[]
+  notifications NotificationLog[]
+  settlements   Settlement[]
+
+  @@index([slug])
+}
+
+model Admin {
+  id      String @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  clerkUserId String  @unique
+  email       String
+  name        String?
+  role        AdminRole @default(MANAGER)
+
+  lastActiveAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  checkIns Ticket[] @relation("CheckedInBy")
+
+  @@unique([orgId, email])
+  @@index([orgId])
+}
+
+model AdminInvite {
+  id        String    @id @default(cuid())
+  orgId     String
+  email     String
+  role      AdminRole @default(MANAGER)
+  token     String    @unique
+  expiresAt DateTime
+  acceptedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([orgId, email])
+  @@index([token])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Events & inventory
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Event {
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  slug        String        @unique
+  title       String
+  summary     String?
+  description String? // markdown
+  bannerUrl   String?
+  category    EventCategory @default(OTHER)
+  status      EventStatus   @default(DRAFT)
+
+  // Stored UTC with an explicit IANA zone — a venue does not move when DST does.
+  startsAt DateTime
+  endsAt   DateTime
+  timezone String   @default("Asia/Kolkata")
+
+  isOnline    Boolean @default(false)
+  onlineUrl   String? // revealed only to ticket holders
+  venueName   String?
+  venueAddress String?
+  city        String? // lowercase slug, e.g. "bengaluru" — powers /[city]
+  state       String?
+  pincode     String?
+  latitude    Float?
+  longitude   Float?
+
+  // Door scanning without a Clerk account for venue staff.
+  scannerPin String?
+
+  publishedAt DateTime?
+  cancelledAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  ticketTypes TicketType[]
+  fields      RegistrationField[]
+  orders      Order[]
+  tickets     Ticket[]
+  holds       Hold[]
+  promoCodes  PromoCode[]
+  settlements Settlement[]
+
+  @@index([orgId])
+  @@index([status, startsAt])
+  @@index([city, category, status, startsAt]) // discovery feed
+  @@index([slug])
+}
+
+/// Inventory counters live here and are mutated ONLY through src/lib/inventory.ts.
+/// A raw-SQL migration adds:
+///   CHECK (quantityHeld >= 0 AND quantitySold >= 0
+///          AND quantityHeld + quantitySold <= quantityTotal)
+model TicketType {
+  id      String @id @default(cuid())
+  eventId String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  name        String
+  description String?
+  pricePaise  Int     @default(0) // 0 = free tier, skips Razorpay entirely
+  sortOrder   Int     @default(0)
+
+  quantityTotal Int
+  quantityHeld  Int @default(0)
+  quantitySold  Int @default(0)
+
+  minPerOrder Int @default(1)
+  maxPerOrder Int @default(10)
+
+  salesStartAt DateTime?
+  salesEndAt   DateTime?
+  hidden       Boolean   @default(false) // reachable by direct link only
+
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  orderItems OrderItem[]
+  tickets    Ticket[]
+  holdItems  HoldItem[]
+
+  @@index([eventId])
+}
+
+/// A reservation taken before payment. Released by cron/release-holds when expired,
+/// or immediately when its order is cancelled or fails.
+model Hold {
+  id      String @id @default(cuid())
+  eventId String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  status    HoldStatus @default(ACTIVE)
+  expiresAt DateTime
+  createdAt DateTime   @default(now())
+  releasedAt DateTime?
+
+  orderId String? @unique
+  order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  items HoldItem[]
+
+  @@index([status, expiresAt]) // the cron's only query
+  @@index([eventId])
+}
+
+model HoldItem {
+  id           String     @id @default(cuid())
+  holdId       String
+  hold         Hold       @relation(fields: [holdId], references: [id], onDelete: Cascade)
+  ticketTypeId String
+  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id], onDelete: Cascade)
+  quantity     Int
+
+  @@index([holdId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Registration forms
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Never hard-deleted — archiving keeps historical answers renderable in exports.
+model RegistrationField {
+  id      String @id @default(cuid())
+  eventId String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  label       String
+  helpText    String?
+  type        FieldType
+  scope       FieldScope @default(PER_TICKET)
+  required    Boolean    @default(false)
+  sortOrder   Int        @default(0)
+  options     Json? // ["S","M","L"] for SELECT / MULTISELECT
+  maxLength   Int?
+  ticketTypeIds String[] @default([]) // empty = applies to every tier
+
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  answers RegistrationAnswer[]
+
+  @@index([eventId, archivedAt])
+}
+
+model RegistrationAnswer {
+  id      String            @id @default(cuid())
+  fieldId String
+  field   RegistrationField @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+
+  // Exactly one of these is set, matching the field's scope.
+  orderId  String?
+  order    Order?  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  ticketId String?
+  ticket   Ticket? @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  value     String? // scalar answers, and Blob URL for FILE
+  valueJson Json? // MULTISELECT
+  createdAt DateTime @default(now())
+
+  @@unique([fieldId, ticketId])
+  @@unique([fieldId, orderId])
+  @@index([orderId])
+  @@index([ticketId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Orders, payments, tickets
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Order {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  eventId String
+  event   Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  reference String      @unique // human-facing, e.g. EF-8KQ2M4
+  status    OrderStatus @default(PENDING)
+
+  buyerName  String
+  buyerEmail String
+  buyerPhone String? // E.164
+
+  // Money, all paise. See BLUEPRINT.md §4.6.
+  subtotalPaise        Int
+  discountPaise        Int @default(0)
+  platformFeePaise     Int @default(0)
+  gatewayFeePaise      Int @default(0)
+  totalPaise           Int
+  refundedPaise        Int @default(0)
+
+  // Fee settings as they were at order time — never recompute from current org config.
+  feeBearerSnapshot     FeeBearer @default(BUYER)
+  platformFeeBpsSnapshot Int      @default(0)
+
+  /// The registration field schema the buyer actually saw. Exports render from this,
+  /// not from the live field list.
+  formSnapshot Json?
+
+  promoCodeId String?
+  promoCode   PromoCode? @relation(fields: [promoCodeId], references: [id], onDelete: SetNull)
+
+  razorpayOrderId   String? @unique
+  razorpayPaymentId String?
+  paidAt            DateTime?
+  paymentMethod     String?
+
+  /// Best-effort delivery failures land here; retried by /api/admin/retry-delivery.
+  deliveryError String?
+  deliveredAt   DateTime?
+
+  settlementId String?
+  settlement   Settlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items   OrderItem[]
+  tickets Ticket[]
+  refunds Refund[]
+  answers RegistrationAnswer[]
+  hold    Hold?
+
+  @@index([orgId, status])
+  @@index([eventId, status])
+  @@index([buyerEmail])
+  @@index([status, createdAt]) // cron/reconcile-orders
+}
+
+model OrderItem {
+  id           String     @id @default(cuid())
+  orderId      String
+  order        Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  ticketTypeId String
+  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id], onDelete: Restrict)
+
+  quantity        Int
+  unitPricePaise  Int // snapshot — tier price may change later
+  tierNameSnapshot String
+
+  @@index([orderId])
+}
+
+model Ticket {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  eventId String
+  event   Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  orderId String
+  order   Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  ticketTypeId String
+  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id], onDelete: Restrict)
+
+  /// Bearer credential for /t/[token]. 32 random bytes, base64url. Regenerate to revoke.
+  token String @unique
+
+  /// Short human-readable code printed on the ticket, e.g. EF-8KQ2M4-03
+  code String @unique
+
+  attendeeName  String
+  attendeeEmail String?
+  attendeePhone String?
+
+  status TicketStatus @default(ISSUED)
+
+  /// Check-in is a conditional UPDATE ... WHERE checkedInAt IS NULL AND status = 'ISSUED'.
+  /// Zero rows affected = replay; the scanner shows when and by whom.
+  checkedInAt   DateTime?
+  checkedInById String?
+  checkedInBy   Admin?    @relation("CheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
+  checkInSource String? // "scanner" | "manual"
+
+  pdfUrl    String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  answers RegistrationAnswer[]
+
+  @@index([eventId, status])
+  @@index([orderId])
+  @@index([orgId])
+  @@index([eventId, checkedInAt])
+}
+
+/// Razorpay retries aggressively. Insert first, process second; a unique violation
+/// means the event was already handled.
+model WebhookEvent {
+  id          String   @id @default(cuid())
+  provider    String   @default("razorpay")
+  eventId     String
+  eventType   String
+  payload     Json
+  processedAt DateTime?
+  error       String?
+  createdAt   DateTime @default(now())
+
+  @@unique([provider, eventId])
+  @@index([createdAt])
+}
+
+model Refund {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orderId String
+  order   Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  amountPaise Int
+  reason      String?
+  /// Empty = money-only refund; tickets stay valid (goodwill / price adjustment).
+  ticketIds   String[] @default([])
+
+  status            RefundStatus @default(PENDING)
+  razorpayRefundId  String?      @unique
+  initiatedByAdminId String?
+  processedAt       DateTime?
+  error             String?
+  createdAt         DateTime     @default(now())
+
+  @@index([orderId])
+  @@index([orgId, status])
+}
+
+model PromoCode {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  eventId String?
+  event   Event?       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  code       String
+  type       PromoType @default(PERCENT)
+  valuePaise Int? // FLAT
+  valueBps   Int? // PERCENT, 1000 = 10%
+
+  /// Incremented in the same conditional UPDATE that validates the cap, so the cap
+  /// holds under concurrency.
+  maxRedemptions Int?
+  redemptions    Int  @default(0)
+
+  startsAt  DateTime?
+  endsAt    DateTime?
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now())
+
+  orders Order[]
+
+  @@unique([eventId, code])
+  @@index([orgId])
+}
+
+/// Manual settlement ledger for MVP. Automated payouts (RazorpayX) attach here later
+/// without a backfill.
+model Settlement {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  eventId String?
+  event   Event?       @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  grossPaise      Int
+  platformFeePaise Int
+  gatewayFeePaise Int
+  refundedPaise   Int
+  netPaise        Int
+
+  status      SettlementStatus @default(PENDING)
+  utrReference String?
+  settledAt   DateTime?
+  notes       String?
+  createdAt   DateTime         @default(now())
+
+  orders Order[]
+
+  @@index([orgId, status])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Notifications — everything outbound goes through src/lib/notifications.ts
+// ─────────────────────────────────────────────────────────────────────────────
+
+model NotificationLog {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  channel NotificationChannel
+  type    NotificationType
+  status  NotificationStatus  @default(PENDING)
+
+  toEmail String?
+  toPhone String?
+  subject String?
+  body    String?
+
+  orderId  String?
+  ticketId String?
+
+  providerMessageId String?
+  error             String?
+  sentAt            DateTime?
+  createdAt         DateTime  @default(now())
+
+  @@index([orgId, createdAt])
+  @@index([orderId])
+  @@index([status])
+}
+
+/// Opt-out is keyed by contact, not by account — attendees have no accounts.
+model NotificationPreference {
+  id            String   @id @default(cuid())
+  email         String?  @unique
+  phone         String?  @unique
+  emailOptOut   Boolean  @default(false)
+  whatsappOptIn Boolean  @default(false)
+  updatedAt     DateTime @updatedAt
+}
