@@ -92,6 +92,12 @@ insert-first-process-second into `WebhookEvent` (unique index).
 or WhatsApp failure is written to `Order.deliveryError` and retried via
 `POST /api/admin/retry-delivery` — it must never roll back a paid order.
 
+**The payment transaction is a lock window.** `consumeHold()` holds the `TicketType` row lock
+until the caller commits, so everything inside that transaction blocks every concurrent buyer
+on that tier — measured, not theorised: a 6s body stalled all of them for 6s. Call
+`consumeHold()` last, mint with a single bulk `createMany`, and keep QR/PDF/email/HTTP
+strictly outside. See BLUEPRINT §4.2 "The payment transaction is a lock window".
+
 A ₹0 total skips Razorpay entirely and enters `markOrderPaid()` with `reason: 'FREE'`. Every
 downstream path treats free and paid orders identically.
 

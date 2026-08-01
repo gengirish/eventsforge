@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { reapExpiredHolds } from "@/lib/inventory";
+import { sweepExpiredHolds } from "@/lib/inventory";
 import type { ApiResponse } from "@/lib/api-response";
 
 /**
@@ -8,7 +8,7 @@ import type { ApiResponse } from "@/lib/api-response";
  *
  * `src/middleware.ts` classifies `/api/cron/*` as self-verifying and waves it through without a
  * Clerk session, so this handler is responsible for its own authentication. It checks
- * `Authorization: Bearer ${CRON_SECRET}` and nothing else reaches `reapExpiredHolds()`.
+ * `Authorization: Bearer ${CRON_SECRET}` and nothing else reaches `sweepExpiredHolds()`.
  *
  * **This route is not the primary path.** BLUEPRINT.md §4.1 "Release-on-read (added
  * 2026-08-01)": sub-daily Vercel crons require a Pro plan and the plan is not exposed through
@@ -22,6 +22,16 @@ import type { ApiResponse } from "@/lib/api-response";
  * claims each hold with a conditional `ACTIVE → EXPIRED` update in the same statement that
  * decrements `quantityHeld`, so an overlapping invocation decrements nothing twice.
  *
+ * **One event's bad data must not stop another event's holds from being reaped.** This calls
+ * `sweepExpiredHolds()`, which gives each event its own statement, rather than
+ * `reapExpiredHolds()`, which is one statement over every event in the database. The earlier
+ * version of this comment claimed a failure here was "an alert, not an outage" on the grounds
+ * that the inline reap would return the seats anyway. That was wrong twice over: a batch abort
+ * took up to 499 *unrelated* holds down with it, and the hold that caused it was never claimed,
+ * so it stayed in the candidate set and aborted every subsequent sweep too. Permanent, not
+ * transient. The fix is in `src/lib/inventory.ts` (a clamped decrement plus per-event batches);
+ * what this route adds is that partial success is now reported as partial success.
+ *
  * Vercel Cron issues a `GET`. `POST` is exported for manual invocation with the same secret.
  */
 
@@ -32,6 +42,18 @@ type ReleaseHoldsDto = {
   holdsReleased: number;
   /** Distinct tiers whose `quantityHeld` was decremented. */
   tiersTouched: number;
+  /** Seats returned to sale. */
+  seatsReturned: number;
+  /** Events given a batch, and how many of those batches threw. */
+  eventsSwept: number;
+  eventsFailed: number;
+  /**
+   * Tiers whose `quantityHeld` was already below the seats their own ACTIVE holds account for.
+   * Non-zero means data corruption that the clamp absorbed — an alarm, not a statistic.
+   */
+  tiersClamped: number;
+  /** Claimed holds carrying no `HoldItem` rows. Also an alarm; also always 0 when healthy. */
+  holdsWithoutItems: number;
   durationMs: number;
 };
 
@@ -67,21 +89,57 @@ async function handle(req: NextRequest): Promise<Response> {
 
   const startedAt = Date.now();
   try {
-    const { holdsReleased, tiersTouched } = await reapExpiredHolds();
+    const sweep = await sweepExpiredHolds();
     const durationMs = Date.now() - startedAt;
-    if (holdsReleased > 0) {
+
+    if (sweep.holdsReleased > 0) {
       console.log(
-        `[cron/release-holds] released ${holdsReleased} expired hold(s) across ${tiersTouched} tier(s) in ${durationMs}ms`
+        `[cron/release-holds] released ${sweep.holdsReleased} expired hold(s) ` +
+          `(${sweep.seatsReturned} seat(s)) across ${sweep.tiersTouched} tier(s) and ` +
+          `${sweep.eventsSwept} event(s) in ${durationMs}ms`
       );
     }
+
+    // Corruption the clamp absorbed. Logged at error level rather than folded into the success
+    // line, because the sweep succeeding is exactly what makes it easy to miss: `quantityHeld`
+    // on these tiers was below the seats their own ACTIVE holds account for, which no code path
+    // in this application can produce.
+    if (sweep.tiersClamped > 0 || sweep.holdsWithoutItems > 0) {
+      console.error(
+        `[cron/release-holds] INVENTORY CORRUPTION: ${sweep.tiersClamped} tier(s) had ` +
+          `quantityHeld below their own ACTIVE ledger (the decrement was clamped at 0), and ` +
+          `${sweep.holdsWithoutItems} claimed hold(s) had no HoldItem rows. Both are 0 in a ` +
+          `healthy database — investigate before trusting these tiers' availability.`
+      );
+    }
+
+    // Partial failure is reported as partial success, not as a 500. The events that did sweep
+    // really did return their seats, and a blanket 500 would hide that.
+    if (sweep.eventsFailed > 0) {
+      console.error(
+        `[cron/release-holds] ${sweep.eventsFailed} of ${sweep.eventsSwept} event batch(es) ` +
+          `failed; their holds stay ACTIVE for the next sweep or the next inline reap`
+      );
+    }
+
     return NextResponse.json<ApiResponse<ReleaseHoldsDto>>({
       success: true,
-      data: { holdsReleased, tiersTouched, durationMs },
+      data: {
+        holdsReleased: sweep.holdsReleased,
+        tiersTouched: sweep.tiersTouched,
+        seatsReturned: sweep.seatsReturned,
+        eventsSwept: sweep.eventsSwept,
+        eventsFailed: sweep.eventsFailed,
+        tiersClamped: sweep.tiersClamped,
+        holdsWithoutItems: sweep.holdsWithoutItems,
+        durationMs,
+      },
     });
   } catch (err) {
-    // Logged, not swallowed. A 500 here is visible in Vercel's cron history; the seats are
-    // still returned by the next inline reap, so this is an alert, not an outage.
-    console.error("[cron/release-holds] reap failed", err);
+    // Only reached if the sweep could not even enumerate the events with work — per-event
+    // batch failures are absorbed and reported as `eventsFailed` above. Seats are still
+    // returned by the next inline reap, which is the primary path.
+    console.error("[cron/release-holds] sweep failed", err);
     return NextResponse.json<ApiResponse<never>>(
       { success: false, error: "Reap failed" },
       { status: 500 }

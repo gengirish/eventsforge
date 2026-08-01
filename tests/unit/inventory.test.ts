@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
@@ -24,6 +24,19 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  * Counting the ledger and comparing it to the counters catches every failure mode this phase
  * exists to prevent — a double decrement, a missed decrement, a hold whose seats were never
  * taken — and it catches them whether or not the specific race the test was written for fired.
+ *
+ * ── On the two kinds of fault injection below ─────────────────────────────────
+ *
+ * Sections 8-10 cover liveness rather than arithmetic: what happens when the *reap* fails.
+ * Corrupt data can be produced for real (section 8 lowers `quantityHeld` below its own ledger
+ * with a raw UPDATE, which the CHECK constraint permits), but "the database round trip itself
+ * failed" and "Postgres reported 40P01" cannot be produced on demand against a healthy Neon
+ * instance without making the suite timing-dependent.
+ *
+ * Those two are injected by spying on `prisma.$queryRaw` for exactly one call. Everything
+ * around the injected call is still real Postgres with real rows: the fixtures, the counters,
+ * the retry, the ledger assertions. The mock replaces the *failure*, not the thing under test —
+ * which is the difference between this and the mocked inventory tests BUILD-PLAN.md §4 rejects.
  */
 
 const RAW_DATABASE_URL = process.env.DATABASE_URL;
@@ -163,6 +176,110 @@ async function expectConsistent(ticketTypeId: string) {
   expect(tier.quantityHeld).toBeGreaterThanOrEqual(0);
   expect(tier.quantitySold).toBeGreaterThanOrEqual(0);
   return tier;
+}
+
+/** A promise plus its resolver, for pinning a transaction open from outside it. */
+function gate() {
+  let open!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { closed, open };
+}
+
+/**
+ * Run `body` with the *next* `prisma.$queryRaw` call — and only that one — failing, then
+ * restore. Every reap statement goes through `$queryRaw`; nothing else in `takeHold` or
+ * `getAvailability` does, so this targets the reap precisely and leaves the rest of the call
+ * running against the real database.
+ */
+async function withFailingReap<T>(error: Error, body: () => Promise<T>): Promise<T> {
+  return withOneShotFailure("$queryRaw", error, body);
+}
+
+/** Same idea one level up: the next interactive transaction fails, the retry does not. */
+async function withFailingTransaction<T>(error: Error, body: () => Promise<T>): Promise<T> {
+  return withOneShotFailure("$transaction", error, body);
+}
+
+/**
+ * Swap one client method for a version that fails its first call and then delegates to the
+ * real one, for the duration of `body`.
+ *
+ * Hand-rolled rather than `vi.spyOn`: the Prisma client is a Proxy, and `mockRestore()` leaves
+ * the method undefined on it rather than putting the original back.
+ */
+async function withOneShotFailure<T>(
+  method: "$queryRaw" | "$transaction",
+  error: Error,
+  body: () => Promise<T>
+): Promise<T> {
+  type Callable = (...args: unknown[]) => unknown;
+  const patchable = prisma as unknown as Record<string, Callable>;
+  const original = patchable[method];
+  let armed = true;
+
+  patchable[method] = (...args: unknown[]) => {
+    if (armed) {
+      armed = false;
+      throw error;
+    }
+    return original.apply(prisma, args);
+  };
+
+  try {
+    return await body();
+  } finally {
+    patchable[method] = original;
+  }
+}
+
+/** A Postgres deadlock as Prisma surfaces it for a raw query: P2010 carrying 40P01 in meta. */
+function deadlockError() {
+  return new Prisma.PrismaClientKnownRequestError("Raw query failed", {
+    code: "P2010",
+    clientVersion: "test",
+    meta: { code: "40P01", message: "deadlock detected" },
+  });
+}
+
+/**
+ * Bulk-create `count` already-expired one-seat holds on a tier, with matching counters.
+ *
+ * Written as three raw statements rather than a `takeHold` loop because the point of the test
+ * that uses it is a backlog *larger than* `REAP_BATCH_LIMIT`, and `takeHold` reaps inline —
+ * a loop would release each hold as it created the next one, and 600 round trips would dominate
+ * the suite's runtime anyway.
+ */
+async function seedExpiredBacklog(
+  eventId: string,
+  ticketTypeId: string,
+  count: number,
+  expiredMinutesAgo: number
+) {
+  const marker = `${TAG}-bulk-${Math.random().toString(36).slice(2, 10)}`;
+  await prisma.$executeRaw`
+    INSERT INTO "Hold" ("id", "eventId", "status", "expiresAt", "createdAt")
+    SELECT ${marker}::text || '-' || gs::text,
+           ${eventId}::text,
+           'ACTIVE'::"HoldStatus",
+           now() - (${expiredMinutesAgo}::int * interval '1 minute'),
+           now()
+    FROM generate_series(1, ${count}::int) AS gs
+  `;
+  await prisma.$executeRaw`
+    INSERT INTO "HoldItem" ("id", "holdId", "ticketTypeId", "quantity")
+    SELECT h."id" || '-item', h."id", ${ticketTypeId}::text, 1
+    FROM "Hold" h
+    WHERE h."id" LIKE ${`${marker}-%`}::text
+  `;
+  // The counter has to move with the ledger or the fixture is itself the corruption the other
+  // tests are about. This is a test file, so it may write the counter directly; the structural
+  // test that forbids it only walks `src/`.
+  await prisma.$executeRaw`
+    UPDATE "TicketType" SET "quantityHeld" = "quantityHeld" + ${count}::int
+    WHERE "id" = ${ticketTypeId}::text
+  `;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1014,6 +1131,470 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       if (!after.ok) expect(after.reason).toBe("SALES_ENDED");
     },
     240_000
+  );
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 8. Blast radius — one corrupt tier must not wedge anything (finding 1)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it(
+    "a corrupt tier cannot wedge the reaper, its own event, or an unrelated event",
+    async () => {
+      // The corruption is real, not mocked: `TicketType_quantity_check` only forbids negative
+      // and over-capacity counters, so *lowering* `quantityHeld` below the seats its own ACTIVE
+      // holds account for is a write Postgres accepts. Before the clamp, the reap's unguarded
+      // `quantityHeld - qty` then drove the row negative, the CHECK aborted the statement, and
+      // because the statement carries up to REAP_BATCH_LIMIT holds the abort took every
+      // unrelated hold in the batch with it — permanently, because the poisoned hold was never
+      // claimed and so never left the candidate set.
+      const poisoned = await makeEvent([{ quantityTotal: 10 }, { quantityTotal: 10 }]);
+      const [badTier, goodTier] = poisoned.tierIds;
+      const innocent = await makeEvent([{ quantityTotal: 10 }]);
+
+      const bad = await inv.takeHold({
+        eventId: poisoned.eventId,
+        items: [{ ticketTypeId: badTier, quantity: 5 }],
+        ttlMinutes: -1,
+      });
+      expect(bad.ok).toBe(true);
+      const other = await inv.takeHold({
+        eventId: innocent.eventId,
+        items: [{ ticketTypeId: innocent.tierIds[0], quantity: 2 }],
+        ttlMinutes: -1,
+      });
+      expect(other.ok).toBe(true);
+
+      await prisma.$executeRaw`
+        UPDATE "TicketType" SET "quantityHeld" = 2 WHERE "id" = ${badTier}
+      `;
+
+      // One batch spanning both events. This is the call that threw 23514 before the fix, and
+      // kept throwing on every retry for ever after.
+      const reaped = await inv.reapExpiredHolds({
+        eventIds: [poisoned.eventId, innocent.eventId],
+      });
+      expect(reaped.holdsReleased, "both holds must leave ACTIVE").toBe(2);
+      expect(
+        reaped.tiersClamped,
+        "the clamp must be reported, not silent — healing corruption quietly is its own bug"
+      ).toBe(1);
+
+      // Cross-event isolation: the innocent event's seats came back.
+      const innocentTier = await expectConsistent(innocent.tierIds[0]);
+      expect(innocentTier.quantityHeld).toBe(0);
+
+      // The poisoned tier is clamped at 0 rather than negative. Clamping can only ever return
+      // *fewer* seats than the ledger claims, so it cannot oversell.
+      const bads = await expectConsistent(badTier);
+      expect(bads.quantityHeld).toBe(0);
+
+      // And the primary path on the poisoned event is alive: before the fix, `takeHold` and
+      // `getAvailability` both re-ran the failing reap inline and 500'd on every request.
+      const buy = await inv.takeHold({
+        eventId: poisoned.eventId,
+        items: [{ ticketTypeId: goodTier, quantity: 1 }],
+      });
+      expect(buy.ok, "a buyer on a healthy tier must not pay for another tier's corruption").toBe(
+        true
+      );
+      const availability = await inv.getAvailability({ eventId: poisoned.eventId });
+      expect(availability?.reaped.failed).toBe(false);
+      await expectConsistent(goodTier);
+    },
+    180_000
+  );
+
+  it(
+    "an inline reap failure degrades to staleness, never to a 500 for the buyer",
+    async () => {
+      const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
+      const [tierId] = tierIds;
+
+      const stale = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 4 }],
+        ttlMinutes: -1,
+      });
+      expect(stale.ok).toBe(true);
+
+      // The read still answers. It answers with *stale* numbers — the expired hold's four
+      // seats still read as held — which is the only safe direction to be wrong in.
+      const availability = await withFailingReap(new Error("simulated reap failure"), () =>
+        inv.getAvailability({ eventId })
+      );
+      expect(availability, "a failed backstop must not fail the read").not.toBeNull();
+      expect(availability?.reaped.failed).toBe(true);
+      expect(availability?.reaped.holdsReleased).toBe(0);
+      expect(availability?.tiers[0].quantityHeld).toBe(4);
+      expect(availability?.tiers[0].quantityAvailable).toBe(6);
+
+      // Six seats are genuinely free even without the reap, so the hold must succeed rather
+      // than throw. Staleness costs availability; it must never cost correctness.
+      const buy = await withFailingReap(new Error("simulated reap failure"), () =>
+        inv.takeHold({ eventId, items: [{ ticketTypeId: tierId, quantity: 6 }] })
+      );
+      expect(buy.ok, "a broken backstop must not take the primary path with it").toBe(true);
+
+      // With the reap working again the stale seats come back, and the ledger is exact.
+      const reaped = await inv.reapExpiredHolds({ eventIds: [eventId] });
+      expect(reaped.holdsReleased).toBe(1);
+      expect(reaped.failed).toBe(false);
+      const tier = await expectConsistent(tierId);
+      expect(tier.quantityHeld).toBe(6);
+    },
+    180_000
+  );
+
+  it(
+    "the cron sweep isolates one event's failure from another event's holds",
+    async () => {
+      const first = await makeEvent([{ quantityTotal: 10 }]);
+      const second = await makeEvent([{ quantityTotal: 10 }]);
+
+      const a = await inv.takeHold({
+        eventId: first.eventId,
+        items: [{ ticketTypeId: first.tierIds[0], quantity: 3 }],
+        ttlMinutes: -1,
+      });
+      expect(a.ok).toBe(true);
+      const b = await inv.takeHold({
+        eventId: second.eventId,
+        items: [{ ticketTypeId: second.tierIds[0], quantity: 4 }],
+        ttlMinutes: -1,
+      });
+      expect(b.ok).toBe(true);
+
+      // The sweep visits events oldest-expiry-first, so backdating `first` makes it the batch
+      // the injected failure lands on.
+      await prisma.hold.updateMany({
+        where: { eventId: first.eventId, status: "ACTIVE" },
+        data: { expiresAt: new Date(Date.now() - 3_600_000) },
+      });
+
+      const sweep = await withFailingReap(new Error("simulated batch failure"), () =>
+        inv.sweepExpiredHolds({ eventIds: [first.eventId, second.eventId] })
+      );
+
+      expect(sweep.eventsSwept).toBe(2);
+      expect(sweep.eventsFailed, "the first event's batch must fail on its own").toBe(1);
+      expect(
+        sweep.holdsReleased,
+        "the second event's hold must be reaped despite the first event's failure"
+      ).toBe(1);
+
+      expect((await counters(first.tierIds[0])).quantityHeld).toBe(3);
+      expect((await expectConsistent(second.tierIds[0])).quantityHeld).toBe(0);
+
+      // Nothing permanent: the next sweep picks the failed event straight back up.
+      const retry = await inv.sweepExpiredHolds({ eventIds: [first.eventId] });
+      expect(retry.eventsFailed).toBe(0);
+      expect(retry.holdsReleased).toBe(1);
+      expect((await expectConsistent(first.tierIds[0])).quantityHeld).toBe(0);
+    },
+    180_000
+  );
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 9. Fairness — a sibling tier's backlog must not starve a tier (finding 3)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it(
+    "a sibling tier's backlog above REAP_BATCH_LIMIT cannot starve a tier's own reap",
+    async () => {
+      // Tier B has more expired holds than one batch can carry, and older ones, so an
+      // event-wide `ORDER BY expiresAt ASC LIMIT REAP_BATCH_LIMIT` spends its entire budget on
+      // B and never reaches A. Before the fix the buyer on A — a tier that is 100% free — got
+      // a 409 "Not enough tickets left", with the attached availability payload reporting 0.
+      const backlog = inv.REAP_BATCH_LIMIT + 100;
+      const { eventId, tierIds } = await makeEvent([
+        { quantityTotal: 10 },
+        { quantityTotal: backlog },
+      ]);
+      const [tierA, tierB] = tierIds;
+
+      await seedExpiredBacklog(eventId, tierB, backlog, 120);
+      await seedExpiredBacklog(eventId, tierA, 10, 60);
+
+      expect((await expectConsistent(tierA)).quantityHeld).toBe(10);
+      expect((await expectConsistent(tierB)).quantityHeld).toBe(backlog);
+
+      const attempt = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierA, quantity: 1 }],
+      });
+      expect(
+        attempt.ok,
+        "a backlog on a sibling tier must not produce a spurious SOLD_OUT"
+      ).toBe(true);
+
+      const a = await expectConsistent(tierA);
+      expect(a.quantityHeld, "tier A's ten expired holds were reaped, then one seat taken").toBe(
+        1
+      );
+
+      // The proof that the reap was *scoped* and not merely lucky: tier B's backlog is
+      // untouched, so this attempt did not spend the batch on somebody else's tier.
+      expect((await expectConsistent(tierB)).quantityHeld).toBe(backlog);
+
+      // Single-tier availability reads are scoped the same way.
+      const tierAvailability = await inv.getTierAvailability(tierA);
+      expect(tierAvailability?.quantityAvailable).toBe(9);
+      expect((await counters(tierB)).quantityHeld).toBe(backlog);
+    },
+    300_000
+  );
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 10. The bounded 40P01 retry (previously untested)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it(
+    "a deadlocked reap is retried once and succeeds, in both error shapes Prisma uses",
+    async () => {
+      const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
+      const [tierId] = tierIds;
+
+      const first = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 3 }],
+        ttlMinutes: -1,
+      });
+      expect(first.ok).toBe(true);
+
+      // Shape 1: the message carries the SQLSTATE.
+      const reapedA = await withFailingReap(
+        new Error("deadlock detected (SQLSTATE 40P01)"),
+        () => inv.reapExpiredHolds({ eventIds: [eventId] })
+      );
+      expect(reapedA.holdsReleased, "the retry must have run the statement for real").toBe(1);
+      expect((await expectConsistent(tierId)).quantityHeld).toBe(0);
+
+      // Shape 2: P2010 with 40P01 in `meta`.
+      const second = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 2 }],
+        ttlMinutes: -1,
+      });
+      expect(second.ok).toBe(true);
+      const reapedB = await withFailingReap(deadlockError(), () =>
+        inv.reapExpiredHolds({ eventIds: [eventId] })
+      );
+      expect(reapedB.holdsReleased).toBe(1);
+      expect((await expectConsistent(tierId)).quantityHeld).toBe(0);
+
+      // A non-deadlock error is *not* retried and *not* swallowed — `reapExpiredHolds` still
+      // throws; only the inline wrapper degrades.
+      const third = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 1 }],
+        ttlMinutes: -1,
+      });
+      expect(third.ok).toBe(true);
+      await withFailingReap(new Error("not a deadlock"), async () => {
+        await expect(inv.reapExpiredHolds({ eventIds: [eventId] })).rejects.toThrow(
+          "not a deadlock"
+        );
+      });
+      expect((await counters(tierId)).quantityHeld).toBe(1);
+    },
+    180_000
+  );
+
+  it(
+    "a deadlocked takeHold is retried once rather than surfacing 40P01 to the buyer",
+    async () => {
+      // `takeHold` locks tiers in ascending id order across separate statements; the reap locks
+      // them in scan order within one statement. Those coincide only because cuid ids are
+      // timestamp-prefixed. The retry is insurance against the day that stops being true, and
+      // it wraps the whole transaction, not the statement — a deadlock aborts the transaction,
+      // so retrying one statement inside it would only earn "current transaction is aborted".
+      const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
+      const [tierId] = tierIds;
+
+      const held = await withFailingTransaction(deadlockError(), () =>
+        inv.takeHold({ eventId, items: [{ ticketTypeId: tierId, quantity: 3 }] })
+      );
+
+      expect(held.ok, "a transient deadlock must not reach the buyer as a 500").toBe(true);
+      const tier = await expectConsistent(tierId);
+      expect(tier.quantityHeld, "the retry must take the seats exactly once").toBe(3);
+    },
+    180_000
+  );
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 11. consumeHold's lock window (finding 2) and its empty-hold hole (finding 4)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it(
+    "a caller transaction held open across a slow step blocks buyers but keeps the ledger exact",
+    async () => {
+      // Phase 5's hazard, reproduced: `consumeHold(holdId, tx)` takes the TicketType row lock
+      // and the caller's transaction holds it until commit, so anything slow placed *after* the
+      // conversion inside that transaction stalls every buyer on the tier. The doc at
+      // `consumeHold` and BLUEPRINT.md §4.2 turn that into a constraint on phase 5; this test
+      // pins the shape, which nothing else covered — the existing caller-tx test is
+      // single-threaded and the chaos test calls `consumeHold` without a `tx`.
+      const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
+      const [tierId] = tierIds;
+
+      const held = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 4 }],
+      });
+      if (!held.ok) throw new Error("fixture hold failed");
+
+      // `locked` opens once the conversion has taken the tier row lock; `slowStep` stands in for
+      // minting, PDF rendering or email — the work that must not sit inside the transaction.
+      const locked = gate();
+      const slowStep = gate();
+
+      const payment = prisma.$transaction(
+        async (tx) => {
+          const converted = await inv.consumeHold(held.hold.id, tx);
+          expect(converted.ok).toBe(true);
+          locked.open();
+          await slowStep.closed;
+        },
+        { maxWait: 20_000, timeout: 30_000 }
+      );
+
+      await locked.closed;
+      const startedAt = Date.now();
+      const buyers = Array.from({ length: 5 }, () =>
+        inv.takeHold({ eventId, items: [{ ticketTypeId: tierId, quantity: 1 }] })
+      );
+      const timer = setTimeout(() => slowStep.open(), 1_500);
+
+      const results = await Promise.all(buyers);
+      const elapsedMs = Date.now() - startedAt;
+      clearTimeout(timer);
+      await payment;
+
+      // The stall is the finding. Asserted so the constraint in the doc has a fact behind it:
+      // if the lock window is ever genuinely reduced this fails, and the doc, BLUEPRINT.md §4.2
+      // and this expectation should be revised together rather than one of them drifting.
+      expect(
+        elapsedMs,
+        "concurrent takeHolds are blocked for the whole open caller transaction"
+      ).toBeGreaterThan(750);
+
+      // …and the ledger is exact anyway, which is the part that must never depend on timing.
+      for (const r of results) expect(r.ok).toBe(true);
+      const tier = await expectConsistent(tierId);
+      expect(tier.quantitySold).toBe(4);
+      expect(tier.quantityHeld).toBe(5);
+      expect(tier.quantityHeld + tier.quantitySold).toBeLessThanOrEqual(tier.quantityTotal);
+    },
+    180_000
+  );
+
+  it(
+    "consumeHold refuses a hold with no items instead of reporting a mint of nothing",
+    async () => {
+      // Reachable today only through a `TicketType` hard delete, which cascades `HoldItem`
+      // away; nothing in `src/` hard-deletes a tier (the tiers route archives). Latent, but it
+      // is the one hole in "exactly one caller decrements": exactly one *claims*, and before
+      // this fix it could decrement zero and still return `{ ok: true }`. Phase 5 would have
+      // minted zero tickets against a paid order and been told it succeeded.
+      const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
+      const [tierId] = tierIds;
+
+      const held = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 5 }],
+      });
+      if (!held.ok) throw new Error("fixture hold failed");
+
+      await prisma.holdItem.deleteMany({ where: { holdId: held.hold.id } });
+
+      const consumed = await inv.consumeHold(held.hold.id);
+      expect(consumed.ok, "a success return that converted nothing must be impossible").toBe(
+        false
+      );
+      if (!consumed.ok) expect(consumed.reason).toBe("HOLD_EMPTY");
+
+      // Nothing moved, and the hold is left where it was for an operator to look at.
+      const after = await counters(tierId);
+      expect(after.quantitySold).toBe(0);
+      expect(after.quantityHeld).toBe(5);
+      const hold = await prisma.hold.findUniqueOrThrow({ where: { id: held.hold.id } });
+      expect(hold.status).toBe("ACTIVE");
+
+      // The reap, by contrast, *must* still claim it — refusing would leave it ACTIVE in the
+      // `ORDER BY expiresAt ASC LIMIT` candidate set for ever, which is finding 1 all over
+      // again. It returns no seats, and says so.
+      await expireHolds(eventId);
+      const reaped = await inv.reapExpiredHolds({ eventIds: [eventId] });
+      expect(reaped.holdsReleased).toBe(1);
+      expect(reaped.seatsReturned).toBe(0);
+      expect(
+        reaped.holdsWithoutItems,
+        "the condition must be counted, not silently absorbed"
+      ).toBe(1);
+
+      // The five seats stay stranded, because they were stranded before this call ran: the
+      // corruption is the missing HoldItem rows, not anything the reap did.
+      expect((await counters(tierId)).quantityHeld).toBe(5);
+      const again = await inv.reapExpiredHolds({ eventIds: [eventId] });
+      expect(again.holdsReleased).toBe(0);
+    },
+    180_000
+  );
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 12. Duplicate orderId is a refusal, not an exception (finding 5)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it(
+    "a duplicate orderId is refused with a reason, not thrown as P2002",
+    async () => {
+      // `Hold.orderId` is @unique, so a double-submit or a retry after a network timeout hits
+      // it. Left to escape, `withApiErrors` maps P2002 to 409 "That value is already taken" —
+      // true, and useless to a buyer. `takeHold` documents that it never throws for an ordinary
+      // refusal, and this is one.
+      const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
+      const [tierId] = tierIds;
+
+      const order = await prisma.order.create({
+        data: {
+          orgId,
+          eventId,
+          reference: `EF-${TAG.slice(-6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          buyerName: "Test Buyer",
+          buyerEmail: "buyer@example.com",
+          subtotalPaise: 50_000,
+          totalPaise: 50_000,
+        },
+        select: { id: true },
+      });
+
+      const first = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 2 }],
+        orderId: order.id,
+      });
+      expect(first.ok).toBe(true);
+
+      const second = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 2 }],
+        orderId: order.id,
+      });
+      expect(second.ok).toBe(false);
+      if (!second.ok) {
+        expect(second.reason).toBe("DUPLICATE_ORDER");
+        expect(second.message).not.toMatch(/already taken/i);
+        expect(second.availability.length).toBeGreaterThan(0);
+      }
+
+      // No seats leak: `hold.create` is the first statement in the transaction, so the conflict
+      // aborts before any counter moves.
+      const tier = await expectConsistent(tierId);
+      expect(tier.quantityHeld).toBe(2);
+      expect(await prisma.hold.count({ where: { eventId } })).toBe(1);
+    },
+    180_000
   );
 });
 

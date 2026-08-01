@@ -273,6 +273,27 @@ solves this:
    paid order — it is logged to `deliveryError` and retried by
    `POST /api/admin/retry-delivery`, exactly as bootcamp handles `lmsEnrollmentError`.
 
+#### The payment transaction is a lock window — keep it short (added 2026-08-01)
+
+`consumeHold()` takes the `TicketType` row lock, and with a caller-supplied transaction it
+**holds that lock until the caller commits**. Adversarial review of phase 3 reproduced the
+consequence: a 6-second stand-in for minting inside the payment transaction blocked *every*
+concurrent buyer on that tier for the full six seconds, and with an expired-but-unreaped hold
+in play it also stalled `getAvailability()` and the global reap cron.
+
+That is a 504 storm waiting for a busy on-sale: `HOLD_TX_OPTIONS` allows 15s, Vercel functions
+have a ~10–15s wall clock, and every blocked buyer pins a Prisma pool connection while it
+waits. So, inside the `markOrderPaid()` transaction:
+
+- **Call `consumeHold()` as late as possible**, and do nothing slow after it.
+- **Nothing that is not a database write belongs in there.** No QR generation, no PDF render,
+  no HTTP call, no email, no WhatsApp. Those are `fulfillOrder()`'s job, *after* the commit.
+- **Mint tickets in one bulk `createMany`**, not a loop of inserts.
+- Treat the transaction body as a latency budget measured in milliseconds, not seconds.
+
+The rule this generalises to: the transaction that holds an inventory lock does the minimum
+set of writes that must share a fate, and everything else moves outside it.
+
 `markOrderPaidManually()` is the same path for offline/UPI payments, invoked by
 `POST /api/admin/mark-paid`.
 

@@ -43,6 +43,25 @@ import { HOLD_TTL_MINUTES } from "@/lib/constants";
  * `/api/cron/release-holds` firing. `reapExpiredHolds()` runs inline at the start of every
  * availability read and every hold attempt. The cron is a backstop.
  *
+ * **A backstop must never take the primary path down with it.** The inline reap is wrapped
+ * (`reapInline`) so any failure degrades to *staleness* — the caller proceeds against the
+ * counters as they stand, which can only ever under-report availability, never oversell.
+ * A buyer must not get a 500 because somebody else's tier is corrupt.
+ *
+ * ── Blast radius ──────────────────────────────────────────────────────────────
+ *
+ * A reap batch spans many holds and (for the cron) many events, so any statement-level abort
+ * inside it is shared by every innocent hold in the batch. Two mechanisms bound that:
+ *
+ *   - The decrement is **clamped** (`GREATEST(0, …)`). A decrement can only *lower*
+ *     `quantityHeld`, so the only clause of `TicketType_quantity_check` it can violate is
+ *     `>= 0`, and the clamp makes that unreachable. Clamping cannot oversell: it returns
+ *     *fewer* seats than the ledger claims, never more. The clamp is counted and reported
+ *     (`ReapResult.tiersClamped`) so pre-existing corruption surfaces as a metric instead of
+ *     being silently healed.
+ *   - The cron sweeps **one event per statement** (`sweepExpiredHolds`), so an error on one
+ *     event cannot stop another event's holds from being reaped.
+ *
  * ── Why raw SQL ───────────────────────────────────────────────────────────────
  *
  * Prisma's fluent API cannot express "update conditional on a predicate over the row's own
@@ -89,7 +108,9 @@ export type HoldFailureReason =
   | "SALES_ENDED"
   | "BELOW_MIN_PER_ORDER"
   | "ABOVE_MAX_PER_ORDER"
-  | "SOLD_OUT";
+  | "SOLD_OUT"
+  /** `Hold.orderId` is unique and this order already has one. A double-submit or a retry. */
+  | "DUPLICATE_ORDER";
 
 export type HoldItemRecord = { ticketTypeId: string; quantity: number };
 
@@ -124,7 +145,15 @@ export type ReleaseHoldResult = {
 export type ConsumeFailureReason =
   | "HOLD_NOT_FOUND"
   | "HOLD_EXPIRED"
-  | "HOLD_RELEASED";
+  | "HOLD_RELEASED"
+  /**
+   * The hold is `ACTIVE` but has no `HoldItem` rows, so converting it would mint nothing.
+   * Unreachable in a healthy database (only a `TicketType` hard delete cascades `HoldItem`
+   * away; nothing in `src/` hard-deletes a tier — the tiers route archives). Phase 5 must
+   * treat it exactly like `HOLD_EXPIRED`: a paid order with no inventory behind it, needing
+   * a refund or manual intervention. **Never a silent mint.**
+   */
+  | "HOLD_EMPTY";
 
 export type ConsumeHoldResult =
   | {
@@ -138,7 +167,17 @@ export type ConsumeHoldResult =
 export type ReapScope = {
   /** Restrict the reap to these events. Omit for a global sweep (the cron). */
   eventIds?: string[];
-  /** Safety valve on the cron's batch size. */
+  /**
+   * Restrict the reap to holds that touch **these tiers**.
+   *
+   * This is what stops a sibling tier's backlog from starving the tier a buyer is actually
+   * looking at: candidates are `ORDER BY expiresAt ASC LIMIT ${limit}`, so 600 older expired
+   * holds on tier B would otherwise consume the whole batch and leave tier A's ten expired
+   * holds unreaped — a spurious `SOLD_OUT` on a tier that is 100% free. Every reap taken *on
+   * behalf of* a specific hold attempt or tier read passes this.
+   */
+  ticketTypeIds?: string[];
+  /** Safety valve on the batch size. */
   limit?: number;
 };
 
@@ -147,6 +186,36 @@ export type ReapResult = {
   holdsReleased: number;
   /** Distinct tiers whose `quantityHeld` was decremented. */
   tiersTouched: number;
+  /** Seats returned to sale by *this* call. */
+  seatsReturned: number;
+  /**
+   * Tiers where the `GREATEST(0, …)` clamp actually engaged — i.e. `quantityHeld` was already
+   * **below** the seats owed by its own ACTIVE holds before this reap ran.
+   *
+   * Non-zero is a data-corruption alarm, not a normal condition: in a healthy database the
+   * claimed holds' seats are by definition part of `quantityHeld`, so the subtraction can
+   * never go negative. The clamp keeps one corrupt tier from aborting the batch; this counter
+   * is what stops the clamp from *hiding* the corruption.
+   */
+  tiersClamped: number;
+  /**
+   * Claimed holds that carried no `HoldItem` rows and therefore returned no seats. Always 0
+   * in a healthy database — see `ConsumeFailureReason["HOLD_EMPTY"]`.
+   */
+  holdsWithoutItems: number;
+  /**
+   * True when the reap itself failed and the caller carried on with the counters as they
+   * stood. Only ever set by the inline reap in `takeHold` / `getAvailability`, which must
+   * degrade to staleness rather than fail the buyer. `reapExpiredHolds` itself throws.
+   */
+  failed: boolean;
+};
+
+export type SweepResult = ReapResult & {
+  /** Events whose batch ran (successfully or not). */
+  eventsSwept: number;
+  /** Events whose batch threw. Their holds stay ACTIVE for the next sweep. */
+  eventsFailed: number;
 };
 
 export type TierAvailability = {
@@ -179,8 +248,34 @@ export type AvailabilityResult = {
 // Tunables
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Cap on one reap sweep. Bounds the statement's lock footprint under a backlog. */
+/**
+ * Cap on one reap statement. Bounds the statement's lock footprint under a backlog.
+ *
+ * A cap plus `ORDER BY expiresAt ASC` means a *large* candidate set is served oldest-first,
+ * which starves whatever sorts late. That is why every reap taken on behalf of a buyer is
+ * scoped to the tiers that buyer is actually asking about (`ReapScope.ticketTypeIds`), and why
+ * the cron sweeps event-by-event rather than one global batch (`sweepExpiredHolds`).
+ */
 export const REAP_BATCH_LIMIT = 500;
+
+/**
+ * How many distinct events one cron invocation will sweep. Bounds a cron run at
+ * `MAX_EVENTS_PER_SWEEP × REAP_BATCH_LIMIT` holds and, more importantly, at
+ * `MAX_EVENTS_PER_SWEEP` round trips inside a Vercel function's wall clock.
+ *
+ * Events are taken oldest-expiry-first, so a backlog is drained across invocations rather
+ * than pinned to whichever events happen to sort first.
+ */
+export const MAX_EVENTS_PER_SWEEP = 25;
+
+const NO_REAP: ReapResult = {
+  holdsReleased: 0,
+  tiersTouched: 0,
+  seatsReturned: 0,
+  tiersClamped: 0,
+  holdsWithoutItems: 0,
+  failed: false,
+};
 
 /**
  * `takeHold` opens an interactive transaction. Prisma's defaults (2s wait for a pooled
@@ -218,16 +313,42 @@ class HoldRollback extends Error {
  *                 the freshly committed row version before updating, so that hold is skipped
  *                 and only *one* caller ever sees it in RETURNING. This is the guard that makes
  *                 concurrent release-on-read safe.
- *   totals      — sums the claimed holds' items per tier. `HoldItem` rows are never mutated
- *                 after creation, so this sum is stable.
+ *   totals      — sums the claimed holds' items per tier, and carries each tier's *pre-image*
+ *                 `quantityHeld` along for the clamp counter (see below). `HoldItem` rows are
+ *                 never mutated after creation, so this sum is stable.
  *   decremented — returns the seats.
  *
  * Because `claimed` and `decremented` are in the same statement, there is no interleaving in
  * which a hold is marked released but its seats are not returned, or the reverse.
  *
- * The decrement is unguarded on purpose: `quantityHeld - qty < 0` means an invariant is already
- * broken, and `TicketType_quantity_check` aborting the statement is the correct outcome. A
- * `WHERE quantityHeld >= qty` guard would turn a detectable corruption into a silent one.
+ * ── The clamp ─────────────────────────────────────────────────────────────────
+ *
+ * The decrement is `GREATEST(0, held - qty)`, and the earlier version of this comment was
+ * wrong about why it should not be. The argument was that `held - qty < 0` means an invariant
+ * is already broken and letting `TicketType_quantity_check` abort the statement is the correct,
+ * loud outcome. It is not, for two reasons found under a live database:
+ *
+ *   1. **Blast radius.** The abort is per *statement*, and one statement carries up to
+ *      `REAP_BATCH_LIMIT` unrelated holds. One corrupt tier therefore refuses to return the
+ *      seats of up to 499 innocent holds, across every event in the same batch.
+ *   2. **Permanence.** The poisoned hold is never claimed, so it stays `ACTIVE`, stays in the
+ *      `ORDER BY expiresAt ASC` candidate set, and drifts to the *front* of it. The reaper is
+ *      not degraded, it is dead — and with the inline reap on the primary path, so is every
+ *      hold attempt and availability read on that event.
+ *
+ * A decrement can only *lower* `quantityHeld`, so `>= 0` is the only clause of the CHECK it can
+ * reach; `held + sold <= total` and `sold >= 0` are untouched. The clamp therefore removes the
+ * only way this statement can abort, and it cannot oversell — it returns *fewer* seats than the
+ * ledger claims, never more. Loudness moves from "abort the batch" to `tiersClamped`, which the
+ * caller returns and the cron logs at error level. Silently healing corruption would be its own
+ * failure mode; this is the reason the counter exists.
+ *
+ * `held_before` is read under this statement's snapshot rather than the locked row version,
+ * which sounds racy and is not: in a healthy database the claimed holds are ACTIVE at that
+ * snapshot, so their `qty` is by construction part of `held_before`, and `held_before < qty` is
+ * therefore false. It can only be true if the ledger was already broken. (`held` under the lock
+ * can differ from `held_before` under concurrency, but only by *other* holds' seats, and both
+ * comparisons answer the same yes/no question.)
  *
  * Tiers are scanned by primary key (`t."id" IN (...)`), so two concurrent sweeps touching the
  * same tiers take row locks in the same order and cannot deadlock against each other.
@@ -248,27 +369,57 @@ function claimAndReleaseSql(
         AND h."status" = 'ACTIVE'::"HoldStatus"
       RETURNING h."id"
     ),
-    totals AS (
-      SELECT hi."ticketTypeId" AS tid, SUM(hi."quantity")::int AS qty
+    totals AS MATERIALIZED (
+      SELECT hi."ticketTypeId" AS tid,
+             SUM(hi."quantity")::int AS qty,
+             MAX(t."quantityHeld")::int AS held_before
       FROM "HoldItem" hi
       JOIN claimed c ON c."id" = hi."holdId"
+      JOIN "TicketType" t ON t."id" = hi."ticketTypeId"
       GROUP BY hi."ticketTypeId"
     ),
     decremented AS (
       UPDATE "TicketType" t
-      SET "quantityHeld" = t."quantityHeld" - (SELECT qty FROM totals WHERE totals.tid = t."id"),
+      SET "quantityHeld" =
+            GREATEST(0, t."quantityHeld" - (SELECT qty FROM totals WHERE totals.tid = t."id")),
           "updatedAt" = now()
       WHERE t."id" IN (SELECT tid FROM totals)
-      RETURNING t."id"
+      RETURNING
+        t."id",
+        (SELECT tot.held_before < tot.qty FROM totals tot WHERE tot.tid = t."id") AS clamped
     )
     SELECT
       (SELECT count(*) FROM claimed)::int      AS holds,
       (SELECT count(*) FROM decremented)::int  AS tiers,
+      (SELECT count(*) FROM decremented WHERE clamped)::int AS clamped,
+      (
+        SELECT count(*) FROM claimed c
+        WHERE NOT EXISTS (SELECT 1 FROM "HoldItem" hi WHERE hi."holdId" = c."id")
+      )::int AS empty,
       COALESCE((SELECT SUM(qty) FROM totals), 0)::int AS seats
   `;
 }
 
-type ClaimRow = { holds: number; tiers: number; seats: number };
+type ClaimRow = {
+  holds: number;
+  tiers: number;
+  clamped: number;
+  empty: number;
+  seats: number;
+};
+
+const NO_CLAIM: ClaimRow = { holds: 0, tiers: 0, clamped: 0, empty: 0, seats: 0 };
+
+function toReapResult(row: ClaimRow): ReapResult {
+  return {
+    holdsReleased: row.holds,
+    tiersTouched: row.tiers,
+    seatsReturned: row.seats,
+    tiersClamped: row.clamped,
+    holdsWithoutItems: row.empty,
+    failed: false,
+  };
+}
 
 /**
  * Runs a claim-and-release statement, retrying **once** on a Postgres deadlock (40P01).
@@ -281,11 +432,11 @@ type ClaimRow = { holds: number; tiers: number; seats: number };
 async function runClaim(sql: Prisma.Sql): Promise<ClaimRow> {
   try {
     const [row] = await prisma.$queryRaw<ClaimRow[]>(sql);
-    return row ?? { holds: 0, tiers: 0, seats: 0 };
+    return row ?? NO_CLAIM;
   } catch (err) {
     if (!isDeadlock(err)) throw err;
     const [row] = await prisma.$queryRaw<ClaimRow[]>(sql);
-    return row ?? { holds: 0, tiers: 0, seats: 0 };
+    return row ?? NO_CLAIM;
   }
 }
 
@@ -305,12 +456,17 @@ function isDeadlock(err: unknown): boolean {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Returns the seats of every hold whose TTL has passed.
+ * Returns the seats of every hold whose TTL has passed, in **one statement**.
  *
- * Called inline by `takeHold` and `getAvailability` (BLUEPRINT.md §4.1 "Release-on-read"), and
- * unscoped by `/api/cron/release-holds`. Idempotent and concurrency-safe by construction: two
- * callers reaping the same hold race on its `ACTIVE → EXPIRED` transition and exactly one wins,
- * so `quantityHeld` is decremented exactly once.
+ * Reached through `reapInline` by `takeHold` and `getAvailability` (BLUEPRINT.md §4.1
+ * "Release-on-read") and per event by `sweepExpiredHolds`. Idempotent and concurrency-safe by
+ * construction: two callers reaping the same hold race on its `ACTIVE → EXPIRED` transition and
+ * exactly one wins, so `quantityHeld` is decremented exactly once.
+ *
+ * **Scope it.** Every caller here passes a scope, and the cron reaches this through
+ * `sweepExpiredHolds` rather than calling it unscoped, because one statement over every event in
+ * the database shares one failure and one `LIMIT` between all of them. Calling it with no scope
+ * at all is supported but is not what any caller in this codebase wants.
  *
  * `expiresAt < now()` uses the *database* clock, not the app's — several serverless instances
  * with skewed clocks must agree on whether a hold has expired.
@@ -318,27 +474,137 @@ function isDeadlock(err: unknown): boolean {
 export async function reapExpiredHolds(scope: ReapScope = {}): Promise<ReapResult> {
   const limit = scope.limit ?? REAP_BATCH_LIMIT;
 
-  // An explicitly empty event list means "nothing in scope" — not "sweep everything".
-  if (scope.eventIds && scope.eventIds.length === 0) {
-    return { holdsReleased: 0, tiersTouched: 0 };
-  }
+  // An explicitly empty id list means "nothing in scope" — not "sweep everything".
+  if (scope.eventIds && scope.eventIds.length === 0) return { ...NO_REAP };
+  if (scope.ticketTypeIds && scope.ticketTypeIds.length === 0) return { ...NO_REAP };
 
   const eventFilter =
     scope.eventIds && scope.eventIds.length > 0
-      ? Prisma.sql`AND "eventId" IN (${Prisma.join(scope.eventIds)})`
+      ? Prisma.sql`AND c."eventId" IN (${Prisma.join(scope.eventIds)})`
+      : Prisma.empty;
+
+  // Narrowing to the requested tiers is what makes the `LIMIT` fair: without it the batch is
+  // spent oldest-first across the whole event and a sibling tier's backlog starves the tier the
+  // buyer is looking at. `EXISTS` rather than a join so a multi-tier hold is counted once.
+  const tierFilter =
+    scope.ticketTypeIds && scope.ticketTypeIds.length > 0
+      ? Prisma.sql`
+        AND EXISTS (
+          SELECT 1 FROM "HoldItem" hi
+          WHERE hi."holdId" = c."id"
+            AND hi."ticketTypeId" IN (${Prisma.join(scope.ticketTypeIds)})
+        )`
       : Prisma.empty;
 
   const candidates = Prisma.sql`
-    SELECT "id" FROM "Hold"
-    WHERE "status" = 'ACTIVE'::"HoldStatus"
-      AND "expiresAt" < now()
+    SELECT c."id" FROM "Hold" c
+    WHERE c."status" = 'ACTIVE'::"HoldStatus"
+      AND c."expiresAt" < now()
       ${eventFilter}
-    ORDER BY "expiresAt" ASC
+      ${tierFilter}
+    ORDER BY c."expiresAt" ASC
     LIMIT ${limit}
   `;
 
-  const row = await runClaim(claimAndReleaseSql(candidates, "EXPIRED"));
-  return { holdsReleased: row.holds, tiersTouched: row.tiers };
+  const result = toReapResult(await runClaim(claimAndReleaseSql(candidates, "EXPIRED")));
+
+  // Logged here rather than only at the cron, so an *inline* reap that absorbs corruption is
+  // just as loud as a swept one. Both counters are 0 in a healthy database; neither can be
+  // produced by any write in this application.
+  if (result.tiersClamped > 0 || result.holdsWithoutItems > 0) {
+    console.error(
+      "[inventory] INVENTORY CORRUPTION absorbed by the reap: " +
+        `${result.tiersClamped} tier(s) had quantityHeld below their own ACTIVE ledger ` +
+        `(decrement clamped at 0), ${result.holdsWithoutItems} claimed hold(s) had no ` +
+        "HoldItem rows",
+      { scope }
+    );
+  }
+
+  return result;
+}
+
+/**
+ * The inline reap. **Never throws.**
+ *
+ * `takeHold` and `getAvailability` call this, not `reapExpiredHolds` directly. The reap is a
+ * backstop for a cron that may never fire; a broken backstop must not take the primary path
+ * with it. A failure here degrades to *staleness* — the caller proceeds against the counters as
+ * they stand, which can only under-report availability (a hold that should have been released
+ * still counts as held). It can never oversell, because nothing was decremented.
+ *
+ * The alternative, which this replaces, was that a single corrupt tier turned every hold
+ * attempt and availability read on its event into a permanent 500 — for buyers of *other*
+ * tiers, over data they never touched.
+ */
+async function reapInline(scope: ReapScope): Promise<ReapResult> {
+  try {
+    return await reapExpiredHolds(scope);
+  } catch (err) {
+    console.error(
+      "[inventory] inline reap failed; serving current counters (availability may be stale)",
+      { scope, err }
+    );
+    return { ...NO_REAP, failed: true };
+  }
+}
+
+/**
+ * The cron's sweep: bounded, global, and **isolated per event**.
+ *
+ * `reapExpiredHolds()` with no scope is one statement over every event in the database, so any
+ * statement-level failure — a corrupt tier, a lock timeout, a cancelled query — is shared by
+ * every innocent hold in the batch, and a permanent failure is permanent for all of them. This
+ * picks the events with the oldest expired holds and gives each its own statement, so one
+ * event's bad data costs exactly that event.
+ *
+ * Ordering by oldest expiry means a backlog drains across invocations instead of the same
+ * events winning every time.
+ */
+export async function sweepExpiredHolds(
+  scope: { eventIds?: string[]; limit?: number; maxEvents?: number } = {}
+): Promise<SweepResult> {
+  const maxEvents = scope.maxEvents ?? MAX_EVENTS_PER_SWEEP;
+  const total: SweepResult = { ...NO_REAP, eventsSwept: 0, eventsFailed: 0 };
+
+  if (scope.eventIds && scope.eventIds.length === 0) return total;
+
+  // Which events have work. The app clock is only used to *choose candidate events*; the
+  // authoritative `expiresAt < now()` predicate inside each batch is still the database's, so
+  // a skewed serverless clock can make this list slightly conservative but never wrong.
+  const groups = await prisma.hold.groupBy({
+    by: ["eventId"],
+    where: {
+      status: "ACTIVE",
+      expiresAt: { lt: new Date() },
+      ...(scope.eventIds ? { eventId: { in: scope.eventIds } } : {}),
+    },
+    _min: { expiresAt: true },
+    orderBy: { _min: { expiresAt: "asc" } },
+    take: maxEvents,
+  });
+
+  for (const group of groups) {
+    total.eventsSwept += 1;
+    try {
+      const reaped = await reapExpiredHolds({
+        eventIds: [group.eventId],
+        limit: scope.limit,
+      });
+      total.holdsReleased += reaped.holdsReleased;
+      total.tiersTouched += reaped.tiersTouched;
+      total.seatsReturned += reaped.seatsReturned;
+      total.tiersClamped += reaped.tiersClamped;
+      total.holdsWithoutItems += reaped.holdsWithoutItems;
+    } catch (err) {
+      // Isolated on purpose: the next event still gets its batch, and these holds stay ACTIVE
+      // for the next sweep or the next inline reap.
+      total.eventsFailed += 1;
+      console.error(`[inventory] sweep failed for event ${group.eventId}`, err);
+    }
+  }
+
+  return total;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -421,7 +687,18 @@ export async function getAvailability(
 
   // Release-on-read. Must complete before the counters are read, or the read reports seats
   // that have already been returned as still held.
-  const reaped = await reapExpiredHolds({ eventIds: [eventId] });
+  //
+  // Scoped to the single tier when the caller asked about a single tier, so a sibling tier's
+  // backlog cannot spend the batch (`ReapScope.ticketTypeIds`). A whole-event read has the
+  // whole event in scope by definition; with a backlog above `REAP_BATCH_LIMIT` it reaps the
+  // oldest batch and reports the rest as still held — stale-low, never stale-high, and the
+  // authoritative refusal path (`takeHold`) is tier-scoped and therefore not starved.
+  //
+  // `reapInline`, not `reapExpiredHolds`: a failed backstop must not fail the read.
+  const reaped = await reapInline({
+    eventIds: [eventId],
+    ...("ticketTypeId" in scope ? { ticketTypeIds: [scope.ticketTypeId] } : {}),
+  });
 
   const event = await prisma.event.findUnique({
     where: { id: eventId },
@@ -494,6 +771,7 @@ const FAILURE_MESSAGES: Record<HoldFailureReason, string> = {
   BELOW_MIN_PER_ORDER: "Fewer tickets than this ticket type allows per order",
   ABOVE_MAX_PER_ORDER: "More tickets than this ticket type allows per order",
   SOLD_OUT: "Not enough tickets left",
+  DUPLICATE_ORDER: "This order already has a reservation",
 };
 
 function holdFailure(
@@ -530,7 +808,10 @@ function holdFailure(
  * which tier 1 is held and tier 2 has failed — rollback is strictly stronger than a
  * compensating decrement, which could itself fail and leak seats.
  *
- * Never throws for an ordinary refusal: a route maps `reason` to 400/404/409.
+ * Never throws for an ordinary refusal: a route maps `reason` to 400/404/409. That promise
+ * covers three things that are *not* refusals in the domain sense and used to escape as 500s:
+ * a failed inline reap (degraded to staleness by `reapInline`), a duplicate `Hold.orderId`
+ * (`P2002` → `DUPLICATE_ORDER`), and a transient deadlock (retried once).
  */
 export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
   const items = normalizeItems(input.items ?? []);
@@ -542,11 +823,18 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
     }
   }
 
+  const tierIds = items.map((i) => i.ticketTypeId);
+
   // 1. Release-on-read, before anything decides whether seats exist.
-  await reapExpiredHolds({ eventIds: [input.eventId] });
+  //
+  // Scoped to the tiers this attempt is actually about. An event-wide reap is `ORDER BY
+  // expiresAt ASC LIMIT REAP_BATCH_LIMIT`, so a backlog on a sibling tier spends the entire
+  // batch and this buyer is refused `SOLD_OUT` on a tier that is completely free — with the
+  // `availability` payload attached to the refusal reporting 0, because it re-reads the same
+  // unreaped counters. Narrowing the candidate set is what makes the cap fair.
+  await reapInline({ eventIds: [input.eventId], ticketTypeIds: tierIds });
 
   // 2. Policy validation, for the error message.
-  const tierIds = items.map((i) => i.ticketTypeId);
   const event = await prisma.event.findUnique({
     where: { id: input.eventId },
     select: {
@@ -581,8 +869,8 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
   const ttlMinutes = input.ttlMinutes ?? HOLD_TTL_MINUTES;
   const expiresAt = new Date(Date.now() + ttlMinutes * 60_000);
 
-  try {
-    const hold = await prisma.$transaction(async (tx) => {
+  const runHoldTransaction = () =>
+    prisma.$transaction(async (tx) => {
       // Created before the counter updates so the TicketType row locks are held for as short a
       // time as possible — one round trip each, then COMMIT.
       const created = await tx.hold.create({
@@ -635,6 +923,31 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
       return created;
     }, HOLD_TX_OPTIONS);
 
+  try {
+    let hold: { id: string; eventId: string; expiresAt: Date };
+    try {
+      hold = await runHoldTransaction();
+    } catch (err) {
+      // Bounded, single retry on a Postgres deadlock (40P01) — the same policy `runClaim`
+      // applies to the reap, and cheap insurance rather than a fix for a reproduced bug.
+      //
+      // The per-tier UPDATEs lock tiers in ascending id order; the reap locks them in scan
+      // order within one statement. Those two orders coincide today only because cuid ids are
+      // timestamp-prefixed and therefore creation-ordered. A data import, a restored table or a
+      // different id strategy would break that coincidence, and the resulting deadlock would be
+      // rare, load-dependent and extremely hard to diagnose in production.
+      //
+      // The retry is around the **whole transaction**, not the statement: a deadlock aborts the
+      // entire transaction, so retrying one statement inside it only earns
+      // "current transaction is aborted". The transaction rolled back, so nothing is
+      // half-applied and a fresh attempt is exactly equivalent to a first attempt.
+      if (!isDeadlock(err)) throw err;
+      console.warn("[inventory] takeHold deadlocked (40P01); retrying once", {
+        eventId: input.eventId,
+      });
+      hold = await runHoldTransaction();
+    }
+
     return {
       ok: true,
       hold: {
@@ -656,8 +969,36 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
         err.ticketTypeId
       );
     }
+
+    // `Hold.orderId` is `@unique`, so a client double-submit or a retry after a network
+    // timeout lands here. That is an ordinary refusal — the order already has its seats — and
+    // the doc above promises this function does not throw for one. Left to escape, it reaches
+    // `withApiErrors`, which maps P2002 to 409 "That value is already taken": true, useless to
+    // a buyer, and a 500-shaped incident in the logs. No seats leak either way: `hold.create`
+    // is the first statement in the transaction, so the conflict aborts before any counter
+    // moves.
+    if (isDuplicateOrderConflict(err, input.orderId)) {
+      const fresh = await freshAvailability(event.id, tierIds);
+      return holdFailure("DUPLICATE_ORDER", fresh.tiers);
+    }
+
     throw err;
   }
+}
+
+/** P2002 on `Hold.orderId` — the only unique this function can collide on in practice. */
+function isDuplicateOrderConflict(err: unknown, orderId?: string | null): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") {
+    return false;
+  }
+  const target = (err.meta as { target?: unknown } | undefined)?.target;
+  const namesOrderId = Array.isArray(target)
+    ? target.includes("orderId")
+    : typeof target === "string" && target.includes("orderId");
+  // Prisma does not always populate `meta.target`; when it does not, an `orderId` on the
+  // request is the only unique in play. With no `orderId`, a P2002 means something this
+  // function does not understand — let it escape rather than mislabel it.
+  return namesOrderId || (target === undefined && orderId != null);
 }
 
 function validateTier(
@@ -743,6 +1084,15 @@ function refineRollbackReason(
  *
  * A `CONSUMED` hold is deliberately *not* released: its seats are `quantitySold` now, and
  * decrementing `quantityHeld` for them would understate the held count and oversell.
+ *
+ * **Why this path has no `EXISTS ("HoldItem")` guard, unlike `consumeHold`.** A hold with no
+ * items *is* claimed here, and reports `seatsReturned: 0`, which is the truth: nothing was
+ * attached to it, so nothing came back. Refusing to claim it instead would leave it `ACTIVE`
+ * for ever — and for the reap that is the wedge of finding 1 all over again, because it would
+ * sit in the `ORDER BY expiresAt ASC LIMIT` candidate set permanently and drift to the front of
+ * it. Releasing is safe (it mints nothing and moves no counter); *converting* is not, which is
+ * why the guard belongs on `consumeHold` alone. `ReapResult.holdsWithoutItems` counts them so
+ * the condition is still visible.
  */
 export async function releaseHold(holdId: string): Promise<ReleaseHoldResult> {
   const candidates = Prisma.sql`SELECT "id" FROM "Hold" WHERE "id" = ${holdId}`;
@@ -788,10 +1138,39 @@ export async function releaseHoldForOrder(orderId: string): Promise<ReleaseHoldR
 /**
  * Hold → sold. Called by phase 5's `markOrderPaid()`.
  *
- * `tx` is the caller's transaction. Ticket minting, the `Order.status` flip and this conversion
- * must commit or roll back together (BLUEPRINT.md §5.1), so when phase 5 calls it the statement
- * below runs on the caller's client and shares its fate. Omit `tx` and it opens its own — for
- * scripts and tests, never for the payment path.
+ * ── ⚠ THIS TAKES A TIER ROW LOCK THAT THE CALLER'S TRANSACTION HOLDS UNTIL IT COMMITS ⚠ ────
+ *
+ * The `converted` CTE below `UPDATE`s the `TicketType` rows, which takes their row locks. When
+ * `tx` is supplied those locks are **not** released when this function returns — they are held
+ * until the caller's transaction commits or rolls back. That is Postgres, not a choice this
+ * module can make, and it cannot be reduced from inside `consumeHold`: the caller asked for the
+ * conversion to share its transaction's fate, and sharing its fate means sharing its locks.
+ *
+ * The `TicketType` row lock is the same lock every `takeHold` on those tiers needs. So for as
+ * long as the caller's transaction stays open, **every buyer on those tiers is blocked**.
+ * Measured, with a 6s stand-in for ticket minting placed after `consumeHold` inside the payment
+ * transaction: five concurrent `takeHold` calls each returned at ~6.4s. If an expired-but-
+ * unreaped hold is in play the reap's `claimed` CTE blocks on the `Hold` row too, which widens
+ * the stall to `getAvailability` and the cron.
+ *
+ * `HOLD_TX_OPTIONS` allows 15s maxWait / 20s timeout and a Vercel function has a ~10-15s wall
+ * clock, so a slow post-conversion step in one payment turns into an event-wide 504 storm, with
+ * every blocked buyer pinning a pool connection while it waits.
+ *
+ * **Therefore, the caller MUST:**
+ *   - call `consumeHold` as **late as possible** in its transaction — everything that can be
+ *     done before the conversion, do before it;
+ *   - do **nothing slow afterwards, inside that transaction**. No QR generation, no PDF render,
+ *     no HTTP call, no email, no blob upload, no payment-provider round trip. Mint the rows,
+ *     flip `Order.status`, commit. Side effects belong after the commit.
+ *
+ * BLUEPRINT.md §4.2 carries this as a constraint on phase 5, not merely as advice.
+ *
+ * Without `tx` this runs the claim as a single implicit-transaction statement rather than
+ * opening an interactive one, so the lock lives for one round trip. The pre-read of `HoldItem`
+ * and the post-read of `Hold.status` sit outside it. Idempotency does not depend on the
+ * enclosing transaction — it is the one-shot `ACTIVE → CONSUMED` transition inside the
+ * statement — so this is strictly shorter with identical semantics.
  *
  * **Idempotent.** `ACTIVE → CONSUMED` is a one-shot transition in the same statement as the
  * counter move, so a duplicate webhook converts nothing the second time and reports
@@ -808,13 +1187,13 @@ export async function consumeHold(
   holdId: string,
   tx?: InventoryTx
 ): Promise<ConsumeHoldResult> {
-  if (!tx) {
-    return prisma.$transaction((inner) => consumeHold(holdId, inner), HOLD_TX_OPTIONS);
-  }
+  // `prisma` satisfies `InventoryTx`; without a caller transaction each statement below is its
+  // own implicit transaction, which is what keeps the tier lock down to one round trip.
+  const db: InventoryTx = tx ?? prisma;
 
   // `HoldItem` rows are immutable once written, so reading them outside the claim is safe and
   // gives phase 5 the per-tier quantities it needs to mint tickets.
-  const items = await tx.holdItem.findMany({
+  const items = await db.holdItem.findMany({
     where: { holdId },
     select: { ticketTypeId: true, quantity: true },
     orderBy: { ticketTypeId: "asc" },
@@ -823,12 +1202,19 @@ export async function consumeHold(
   // One statement: claim the hold, then move held → sold for its tiers. `held` down and `sold`
   // up in the same UPDATE keeps `held + sold` invariant, so `TicketType_quantity_check` is
   // never transiently violated.
-  const [row] = await tx.$queryRaw<{ holds: number; tiers: number }[]>(Prisma.sql`
+  //
+  // The `EXISTS` guard is the difference between "exactly one caller claims" and "exactly one
+  // caller decrements". Without it, a hold with no `HoldItem` rows is claimed, `totals` is
+  // empty, the conversion updates nothing, and this returns `{ ok: true, items: [] }` — phase 5
+  // would mint zero tickets against a paid order and be told it succeeded. With it, such a hold
+  // is never claimed and the caller gets `HOLD_EMPTY`, which is a refusal it must handle.
+  const [row] = await db.$queryRaw<{ holds: number; tiers: number }[]>(Prisma.sql`
     WITH claimed AS (
       UPDATE "Hold" h
       SET "status" = 'CONSUMED'::"HoldStatus", "releasedAt" = now()
       WHERE h."id" = ${holdId}
         AND h."status" = 'ACTIVE'::"HoldStatus"
+        AND EXISTS (SELECT 1 FROM "HoldItem" hi WHERE hi."holdId" = h."id")
       RETURNING h."id"
     ),
     totals AS (
@@ -850,11 +1236,25 @@ export async function consumeHold(
       (SELECT count(*) FROM converted)::int AS tiers
   `);
 
-  if ((row?.holds ?? 0) > 0) {
+  const holds = row?.holds ?? 0;
+  const tiers = row?.tiers ?? 0;
+
+  // Claimed the hold but converted no tier. The `EXISTS` guard above makes this unreachable —
+  // which is exactly why it is worth asserting rather than assuming. Throwing rolls the
+  // caller's transaction back, so a paid order can never be marked paid against a conversion
+  // that moved nothing. A wrong 500 beats a wrong `ok: true` here by a wide margin.
+  if (holds > 0 && tiers === 0) {
+    throw new Error(
+      `consumeHold(${holdId}): claimed the hold but converted no tier — refusing to report ` +
+        `success for a conversion that moved no seats`
+    );
+  }
+
+  if (holds > 0) {
     return { ok: true, alreadyConsumed: false, items };
   }
 
-  const hold = await tx.hold.findUnique({
+  const hold = await db.hold.findUnique({
     where: { id: holdId },
     select: { status: true },
   });
@@ -863,6 +1263,16 @@ export async function consumeHold(
   }
   if (hold.status === "CONSUMED") {
     return { ok: true, alreadyConsumed: true, items };
+  }
+  if (hold.status === "ACTIVE") {
+    // Still ACTIVE after a claim that affected nothing: the only predicate left is the
+    // `EXISTS ("HoldItem")` guard, so this hold has no items. (A concurrent consume, release or
+    // reap would have moved `status` off ACTIVE, so those cases land below, not here.)
+    return {
+      ok: false,
+      reason: "HOLD_EMPTY",
+      message: "This reservation has no tickets attached to it",
+    };
   }
   if (hold.status === "EXPIRED") {
     return {
