@@ -458,6 +458,7 @@ MVP notification types: `ORDER_CONFIRMED`, `TICKET_ISSUED`, `EVENT_REMINDER_24H`
 | `/[city]` | public | City event feed — SSR, ISR 5 min, in sitemap |
 | `/[city]/[category]` | public | Category feed within a city |
 | `/e/[slug]` | public | Event detail, tier picker, checkout entry |
+| ↳ | | Serves `PUBLISHED` **and `COMPLETED`**; `DRAFT`/`CANCELLED` 404 identically to an unused slug |
 | `/checkout/success` | public | Post-payment, links to tickets |
 | `/t/[token]` | bearer token | Ticket wallet — QR, add-to-calendar, PDF |
 | `/o/[orgSlug]` | public | Organizer's public event list |

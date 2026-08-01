@@ -1,0 +1,244 @@
+import { cache } from "react";
+import type { Prisma, Event as PrismaEvent, TicketType } from "@prisma/client";
+import { toTierDto } from "@/app/api/_dto";
+import {
+  tierSale,
+  type PublicEvent,
+  type PublicEventCard,
+  type PublicOrg,
+  type PublicTier,
+} from "@/components/public/model";
+
+/**
+ * Server-side reads for the public pages. Same shape as `src/components/dashboard/data.ts` —
+ * Server Components talking to Prisma directly, never `fetch()` against our own API — with one
+ * critical difference:
+ *
+ *   **There is no session here.** These pages are served to anonymous visitors, so the
+ *   dashboard's `where: { orgId: session.orgId }` has no analogue and must not be
+ *   cargo-culted. The scope that replaces it is `status: "PUBLISHED"` plus the slug from the
+ *   URL. A DRAFT or CANCELLED event simply does not match, so the page 404s without ever
+ *   confirming the row exists — an unannounced event's slug stays unannounced.
+ *
+ * Every function returns the allowlisted types from `model.ts`. `onlineUrl`, `scannerPin`,
+ * buyer data and the raw inventory counters have nowhere to go.
+ *
+ * ── Why `prisma` is imported dynamically ──────────────────────────────────────
+ * `/` is a statically prerendered route, so `next build` executes its loader — and CI builds
+ * with no `DATABASE_URL` on purpose (`.github/workflows/ci.yml`: "the app must build and boot
+ * with all of these unset"). A top-level `import { prisma }` would construct the client while
+ * this module is merely being *linked* into that build, before any try/catch could contain it.
+ * Behind `await import()` the construction happens inside the call, where `loadUpcomingEvents`
+ * catches it and degrades to an empty list.
+ */
+async function db() {
+  const { prisma } = await import("@/lib/prisma");
+  return prisma;
+}
+
+/**
+ * Which tiers a public page may see at all.
+ *
+ * `hidden` tiers are excluded, not merely dimmed — BLUEPRINT.md §4 calls them "reachable by
+ * direct link only", and the direct-link mechanism does not exist yet, so listing them here
+ * would make them public. Archived tiers are gone for the same reason they are gone from the
+ * editor's active list.
+ */
+const TIER_SELECT = {
+  where: { archivedAt: null, hidden: false },
+  orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+} satisfies Prisma.Event$ticketTypesArgs;
+
+const ORG_SELECT = {
+  name: true,
+  slug: true,
+  about: true,
+  logoUrl: true,
+  website: true,
+  verified: true,
+} satisfies Prisma.OrganizationSelect;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Mapping
+// ─────────────────────────────────────────────────────────────────────────────
+
+function toPublicTier(tier: TicketType, nowMs: number, eventEndsAtMs: number): PublicTier {
+  // `toTierDto` is the one place availability is computed (`quantityTotal - held - sold`,
+  // floored at 0). Recomputing it here would be a second implementation to keep in sync.
+  const dto = toTierDto(tier);
+  return {
+    id: dto.id,
+    name: dto.name,
+    description: dto.description,
+    pricePaise: dto.pricePaise,
+    quantityAvailable: dto.quantityAvailable,
+    minPerOrder: dto.minPerOrder,
+    maxPerOrder: dto.maxPerOrder,
+    salesStartAt: dto.salesStartAt,
+    salesEndAt: dto.salesEndAt,
+    sale: tierSale(dto, nowMs, eventEndsAtMs),
+  };
+}
+
+/** Cheapest tier a visitor could actually buy right now, or `null` if none is on sale. */
+function fromPrice(tiers: PublicTier[]): number | null {
+  const live = tiers.filter((t) => t.sale.kind === "on-sale");
+  if (live.length === 0) return null;
+  return live.reduce((min, t) => Math.min(min, t.pricePaise), Number.POSITIVE_INFINITY);
+}
+
+type EventWithTiersAndOrg = PrismaEvent & {
+  ticketTypes: TicketType[];
+  org: { name: string; slug: string };
+};
+
+function toCard(row: EventWithTiersAndOrg, nowMs: number): PublicEventCard {
+  const endsAtMs = row.endsAt.getTime();
+  const tiers = row.ticketTypes.map((t) => toPublicTier(t, nowMs, endsAtMs));
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    summary: row.summary,
+    bannerUrl: row.bannerUrl,
+    category: row.category,
+    startsAt: row.startsAt.toISOString(),
+    endsAt: row.endsAt.toISOString(),
+    timezone: row.timezone,
+    isOnline: row.isOnline,
+    city: row.city,
+    venueName: row.venueName,
+    fromPricePaise: fromPrice(tiers),
+    ended: nowMs > endsAtMs,
+    orgName: row.org.name,
+    orgSlug: row.org.slug,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Queries
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `/e/[slug]`.
+ *
+ * `cache()` because `generateMetadata` and the page component both need the event, and without
+ * it every event page would run the query twice in one render pass.
+ */
+export const loadPublicEvent = cache(
+  async (slug: string): Promise<PublicEvent | null> => {
+    const prisma = await db();
+    const row = await prisma.event.findFirst({
+      // The whole access-control story for this page. No orgId, no session — a DRAFT or
+      // CANCELLED slug matches nothing and the caller gets `null`, which the page turns into
+      // a 404 indistinguishable from a slug that was never used.
+      //
+      // COMPLETED is served, not 404'd. `cron/post-event` (phase 9) flips PUBLISHED →
+      // COMPLETED once an event finishes, and 404-ing that state would retire every indexed
+      // event URL in the product the morning after each event — throwing away exactly the
+      // long-tail search traffic that brings people to the organizer's next event. A finished
+      // event page stays up and reads as finished; the tier states already close purchasing
+      // via `ended`.
+      where: { slug, status: { in: ["PUBLISHED", "COMPLETED"] } },
+      include: {
+        org: { select: ORG_SELECT },
+        ticketTypes: TIER_SELECT,
+      },
+    });
+    if (!row) return null;
+
+    const nowMs = Date.now();
+    const endsAtMs = row.endsAt.getTime();
+    const org: PublicOrg = row.org;
+
+    return {
+      ...toCard({ ...row, org: { name: org.name, slug: org.slug } }, nowMs),
+      description: row.description,
+      venueAddress: row.venueAddress,
+      state: row.state,
+      pincode: row.pincode,
+      latitude: row.latitude,
+      longitude: row.longitude,
+      publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
+      updatedAt: row.updatedAt.toISOString(),
+      org,
+      tiers: row.ticketTypes.map((t) => toPublicTier(t, nowMs, endsAtMs)),
+    };
+  }
+);
+
+/**
+ * `/` — upcoming published events across every organization.
+ *
+ * Returns `[]` rather than throwing when the database is unreachable. The landing page is
+ * prerendered at build time and CI builds with no `DATABASE_URL`; a hero with no event list is
+ * a far better outcome than a build that cannot produce a home page at all. Nothing is
+ * swallowed silently — the reason is logged.
+ */
+export async function loadUpcomingEvents(limit = 12): Promise<PublicEventCard[]> {
+  try {
+    const prisma = await db();
+    const now = new Date();
+    const rows = await prisma.event.findMany({
+      where: { status: "PUBLISHED", endsAt: { gte: now } },
+      orderBy: [{ startsAt: "asc" }],
+      take: limit,
+      include: {
+        org: { select: { name: true, slug: true } },
+        ticketTypes: TIER_SELECT,
+      },
+    });
+    const nowMs = now.getTime();
+    return rows.map((row) => toCard(row, nowMs));
+  } catch (err) {
+    console.warn(
+      "[public] upcoming events unavailable, rendering the landing page without them:",
+      err instanceof Error ? err.message : err
+    );
+    return [];
+  }
+}
+
+export type PublicOrgProfile = {
+  org: PublicOrg;
+  upcoming: PublicEventCard[];
+  past: PublicEventCard[];
+};
+
+/**
+ * `/o/[orgSlug]`.
+ *
+ * Only `PUBLISHED` events, same as the event page — an organizer profile must not become a
+ * side channel that lists someone's unannounced drafts.
+ */
+export const loadOrgProfile = cache(
+  async (orgSlug: string): Promise<PublicOrgProfile | null> => {
+    const prisma = await db();
+    const org = await prisma.organization.findUnique({
+      where: { slug: orgSlug },
+      select: ORG_SELECT,
+    });
+    if (!org) return null;
+
+    const now = new Date();
+    const rows = await prisma.event.findMany({
+      where: { status: "PUBLISHED", org: { slug: orgSlug } },
+      orderBy: [{ startsAt: "desc" }],
+      take: 60,
+      include: {
+        org: { select: { name: true, slug: true } },
+        ticketTypes: TIER_SELECT,
+      },
+    });
+
+    const nowMs = now.getTime();
+    const cards = rows.map((row) => toCard(row, nowMs));
+    return {
+      org,
+      // Upcoming reads soonest-first; past reads most-recent-first, which is the order the
+      // query already produced.
+      upcoming: cards.filter((c) => !c.ended).reverse(),
+      past: cards.filter((c) => c.ended),
+    };
+  }
+);

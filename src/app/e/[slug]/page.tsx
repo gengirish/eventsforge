@@ -1,0 +1,283 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { BadgeCheck, CalendarDays, Clock, MapPin, Video } from "lucide-react";
+import { formatEventWindow, zoneLabel } from "@/components/format";
+import { loadPublicEvent } from "@/components/public/data";
+import { EventBanner } from "@/components/public/event-card";
+import { eventDescription, eventJsonLd, jsonLdScript } from "@/components/public/jsonld";
+import { absoluteUrl, type PublicEvent } from "@/components/public/model";
+import { PublicShell } from "@/components/public/site-chrome";
+import { TierPicker } from "@/components/public/tier-picker";
+import { Badge } from "@/components/ui/badge";
+import { CATEGORY_LABELS, getCity } from "@/lib/constants";
+
+/**
+ * `/e/[slug]` — the public event page. Top of the purchase funnel and the SEO surface.
+ *
+ * **No auth.** A signed-out visitor is the expected caller; `src/middleware.ts` leaves `/e/*`
+ * public and nothing here reads a session. The scope is `status: "PUBLISHED"` plus the slug
+ * (`loadPublicEvent`), so a DRAFT or CANCELLED event 404s — indistinguishable from a slug that
+ * was never used, which is the point: an unannounced event must not be discoverable by
+ * guessing.
+ *
+ * **ISR, 60 seconds.** This page is cheap to serve and expensive to regenerate — a popular
+ * event can take thousands of requests a minute during a sale, and every one of them would
+ * otherwise be two Postgres round trips. Sixty seconds is chosen against what actually goes
+ * stale here: the availability numbers. Those are already advisory — a seat can sell in the
+ * time it takes to read the page, which is exactly why phase 3 makes the hold the authoritative
+ * check rather than the render. A minute of staleness on a number that is advisory anyway is a
+ * good trade for two orders of magnitude fewer queries; a minute of staleness on a *price*
+ * would not be, and is why an organizer's price edit is followed by at most a minute before the
+ * page catches up.
+ */
+
+export const revalidate = 60;
+
+/**
+ * Empty on purpose, and load-bearing.
+ *
+ * Without a `generateStaticParams`, Next 16 treats a dynamic segment as fully dynamic and
+ * renders it per request — `revalidate` alone does not opt a route into the ISR cache, which
+ * the phase-2 harness caught by reading `cache-control: no-store` off a second request.
+ * Declaring the function (even returning nothing to prerender at build time, since the event
+ * list is not knowable then) puts the route in the static-with-ISR mode `dynamicParams`
+ * defaults to: each slug is generated on first request and served from cache for 60 seconds
+ * after that.
+ *
+ * Phase 8 can return real slugs here to prerender the popular ones at build time.
+ */
+export function generateStaticParams(): { slug: string }[] {
+  return [];
+}
+
+type Props = { params: Promise<{ slug: string }> };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Metadata
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { slug } = await params;
+  // `loadPublicEvent` is `cache()`d, so this shares one query with the page below.
+  const event = await loadPublicEvent(slug);
+
+  if (!event) {
+    // A 404 must not be indexable, and it must not carry the title of an event that may exist
+    // as a draft.
+    return { title: "Event not found", robots: { index: false, follow: false } };
+  }
+
+  const url = absoluteUrl(`/e/${event.slug}`);
+  const description = eventDescription(event);
+  const images = event.bannerUrl ? [{ url: event.bannerUrl, alt: event.title }] : undefined;
+
+  return {
+    title: event.title,
+    description,
+    alternates: { canonical: `/e/${event.slug}` },
+    openGraph: {
+      type: "website",
+      url,
+      siteName: "EventsForge",
+      title: event.title,
+      description,
+      locale: "en_IN",
+      ...(images ? { images } : {}),
+    },
+    twitter: {
+      card: images ? "summary_large_image" : "summary",
+      title: event.title,
+      description,
+      ...(images ? { images: images.map((i) => i.url) } : {}),
+    },
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pieces
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Venue, or an online badge.
+ *
+ * `onlineUrl` is not a field on `PublicEvent`, so there is no way to render it here even by
+ * mistake — the joining link is issued with the ticket (BLUEPRINT.md §4).
+ */
+function Where({ event }: { event: PublicEvent }) {
+  if (event.isOnline) {
+    return (
+      <div className="flex gap-3">
+        <Video aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+        <div>
+          <p className="font-medium">Online event</p>
+          <p className="text-sm text-muted-foreground">
+            The joining link is sent with your ticket.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const city = event.city ? getCity(event.city) : undefined;
+  const locality = [city?.label, event.state ?? city?.state, event.pincode]
+    .filter(Boolean)
+    .join(", ");
+
+  return (
+    <div className="flex gap-3">
+      <MapPin aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+      <div>
+        <p className="font-medium">{event.venueName ?? "Venue to be announced"}</p>
+        {event.venueAddress ? (
+          <p className="text-sm text-muted-foreground text-pretty">{event.venueAddress}</p>
+        ) : null}
+        {locality ? <p className="text-sm text-muted-foreground">{locality}</p> : null}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Page
+// ─────────────────────────────────────────────────────────────────────────────
+
+export default async function EventPage({ params }: Props) {
+  const { slug } = await params;
+  const event = await loadPublicEvent(slug);
+  if (!event) notFound();
+
+  // Resolved in the loader against the same `now` that decided each tier's sale state, rather
+  // than from a second `Date.now()` here — one clock per render.
+  const ended = event.ended;
+  const canonical = absoluteUrl(`/e/${event.slug}`);
+  const orgUrl = absoluteUrl(`/o/${event.org.slug}`);
+
+  return (
+    <PublicShell>
+      {/*
+        Structured data. `jsonLdScript` escapes `<`, `>` and `&` into their JSON unicode
+        escapes, so an organizer whose event title contains `</script>` cannot break out of
+        this tag — the title is user input and this is the one place it reaches the page
+        outside React's own escaping.
+      */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: jsonLdScript(eventJsonLd(event, canonical, orgUrl)),
+        }}
+      />
+
+      <article className="space-y-8">
+        {event.bannerUrl ? (
+          <EventBanner
+            src={event.bannerUrl}
+            alt={`Banner for ${event.title}`}
+            priority
+            className="aspect-[16/7] w-full rounded-xl bg-muted object-cover"
+          />
+        ) : null}
+
+        <header className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">{CATEGORY_LABELS[event.category]}</Badge>
+            {ended ? (
+              // A word, not a colour — this has to survive a monochrome render.
+              <Badge variant="outline" className="border-border bg-muted text-muted-foreground">
+                This event has ended
+              </Badge>
+            ) : null}
+          </div>
+
+          <h1 className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
+            {event.title}
+          </h1>
+
+          {event.summary ? (
+            <p className="text-lg text-muted-foreground text-pretty">{event.summary}</p>
+          ) : null}
+
+          <p className="text-sm">
+            <span className="text-muted-foreground">Organised by </span>
+            <Link
+              href={`/o/${event.org.slug}`}
+              className="font-medium underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              {event.org.name}
+            </Link>
+            {event.org.verified ? (
+              <span className="ml-1 inline-flex items-center gap-1 align-middle text-muted-foreground">
+                <BadgeCheck aria-hidden="true" className="size-4" />
+                <span className="sr-only">Verified organizer</span>
+              </span>
+            ) : null}
+          </p>
+        </header>
+
+        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <div className="space-y-8">
+            <section aria-labelledby="when-where" className="space-y-4">
+              <h2 id="when-where" className="sr-only">
+                When and where
+              </h2>
+
+              <div className="flex gap-3">
+                <CalendarDays
+                  aria-hidden="true"
+                  className="mt-0.5 size-5 shrink-0 text-muted-foreground"
+                />
+                <div>
+                  {/*
+                    Rendered in the event's own timezone, never the viewer's — a Bengaluru
+                    event shows Bengaluru time to a reader in Dubai, because that is when the
+                    doors actually open. The zone abbreviation is printed so the reader can
+                    tell it is not their local clock.
+                  */}
+                  <p className="font-medium">
+                    {formatEventWindow(event.startsAt, event.endsAt, event.timezone)}
+                  </p>
+                  <p className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <Clock aria-hidden="true" className="size-3.5" />
+                    Times shown in {zoneLabel(event.startsAt, event.timezone)} ({event.timezone})
+                  </p>
+                </div>
+              </div>
+
+              <Where event={event} />
+            </section>
+
+            {event.description ? (
+              <section aria-labelledby="about" className="space-y-3">
+                <h2 id="about" className="text-lg font-semibold">
+                  About this event
+                </h2>
+                {/*
+                  `description` is markdown in the schema, rendered here as pre-wrapped text.
+                  No markdown renderer is wired up yet, and interpolating organizer-supplied
+                  HTML would be an XSS hole on the most-visited page in the product — so it is
+                  text until a sanitising renderer exists. React escapes it either way.
+                */}
+                <p className="text-sm leading-relaxed whitespace-pre-line text-pretty">
+                  {event.description}
+                </p>
+              </section>
+            ) : null}
+          </div>
+
+          <aside aria-labelledby="tickets" className="lg:sticky lg:top-8 lg:self-start">
+            <h2 id="tickets" className="mb-3 text-lg font-semibold">
+              Tickets
+            </h2>
+            {ended ? (
+              <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+                This event has ended. Tickets are no longer on sale.
+              </p>
+            ) : (
+              <TierPicker tiers={event.tiers} timezone={event.timezone} />
+            )}
+          </aside>
+        </div>
+      </article>
+    </PublicShell>
+  );
+}
