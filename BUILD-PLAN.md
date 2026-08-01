@@ -48,6 +48,16 @@ clobber later. Cost is ~200–500ms plus disk per agent — worth it every time.
 
 Read-only fan-out (review, audit, exploration) does **not** need worktrees.
 
+**Execution note (2026-08-01):** worktree isolation was unavailable in the session that built
+phases 0–1 — the repo was created with `git init` *after* the session started, and the harness
+had already cached "not a git repository". Phase 1 therefore ran `ef-api` and `ef-ui`
+**sequentially** rather than in parallel. That turned out to be the better ordering anyway:
+`ef-ui` builds directly against `ef-api`'s real `src/lib/auth.ts` signature instead of coding
+against a guessed one. When worktrees are available, prefer them; when they are not,
+**sequential is the correct fallback — never parallel-without-isolation.** Two agents running
+`next build` in one directory also fight over `.next/` and `tsconfig.tsbuildinfo`, so the
+conflict is not limited to source files.
+
 ### An anti-pattern to avoid
 
 `hrms-intelliforge` ships fourteen skill files, and its own CLAUDE.md admits that ten of them

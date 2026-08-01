@@ -2,22 +2,37 @@ import { NextResponse, type NextRequest } from "next/server";
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 
 /**
- * The single auth choke point. BLUEPRINT.md §3.2 and CLAUDE.md "Auth boundaries":
- * role guards live HERE, not in route handlers. When you add a new admin-only mutation,
- * add its guard to this file — a guard that exists only in the handler is one refactor
- * away from being skipped.
+ * AUTHENTICATION ONLY. BLUEPRINT.md §3.2 "Amended 2026-08-01".
  *
- * Default posture is PUBLIC. `/`, `/[city]`, `/[city]/[category]`, `/e/*`, `/t/*`, `/o/*`
- * and `/checkout/*` are all browsable with no account, and `/[city]` is a top-level
- * dynamic segment that cannot be enumerated in a matcher — so the protected set is the
- * explicit one and everything else falls through.
+ * This file decides one thing: does the request need a signed-in Clerk user, yes or no.
+ * It does not decide what that user may do. Clerk 7 deprecates `createRouteMatcher` for
+ * authorization precisely because path patterns drift from real routing, and a route the
+ * matcher fails to cover is then silently unguarded.
+ *
+ * Authorization lives in `requireRole()` (src/lib/auth.ts), called as the first statement of
+ * every protected handler. A missing guard is then a visible omission in the handler instead
+ * of an invisible gap in a regex here.
+ *
+ * Phase 0's `resolveAdminRole()` / `resolveOrgId()` stubs returned null and let the guards
+ * fall open. Both are deleted. Nothing in this file grants access any more — it only refuses
+ * anonymous requests, and handlers assume nothing from it.
+ *
+ * Default posture stays PUBLIC. `/`, `/[city]`, `/[city]/[category]`, `/e/*`, `/t/*`, `/o/*`
+ * and `/checkout/*` are browsable with no account, and `/[city]` is a top-level dynamic
+ * segment that cannot be enumerated in a matcher — so the protected set is the explicit one
+ * and everything else falls through.
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Route classification
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Requires a Clerk session. Everything not listed here is public. */
+/**
+ * Requires a Clerk session. Everything not listed here is public.
+ *
+ * Coarse on purpose: "does this segment need a session at all". Which role, and which org's
+ * rows, is settled inside the handler where the Admin row is actually available.
+ */
 const isProtectedRoute = createRouteMatcher([
   "/dashboard(.*)",
   "/scan(.*)",
@@ -30,8 +45,8 @@ const isProtectedRoute = createRouteMatcher([
 ]);
 
 /**
- * Public and self-verifying. Listed for documentation and to make the boundary
- * greppable — these paths never reach `isProtectedRoute`:
+ * Public and self-verifying. Listed for documentation and to make the boundary greppable —
+ * these paths never reach `isProtectedRoute`:
  *   /api/webhooks/*  — Razorpay HMAC against RAZORPAY_WEBHOOK_SECRET
  *   /api/checkout/*  — public + rateLimitAsync()
  *   /api/cron/*      — Authorization: Bearer ${CRON_SECRET}
@@ -45,105 +60,46 @@ const isSelfVerifyingRoute = createRouteMatcher([
   "/api/admin(.*)",
 ]);
 
-/** The only surfaces a SCANNER admin may reach. */
-const isScannerAllowedRoute = createRouteMatcher([
-  "/scan(.*)",
-  "/api/tickets/(.*)/checkin",
-  "/api/events/(.*)/manifest",
-]);
-
-/** OWNER-only: money, org configuration, and team management. */
-const isOwnerOnlyRoute = createRouteMatcher([
-  "/api/refunds(.*)",
-  "/api/org(.*)",
-  "/dashboard/billing(.*)",
-  "/dashboard/settings(.*)",
-]);
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Role resolution — TODO stubs, filled in by phase 1
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** Mirrors the AdminRole enum in prisma/schema.prisma. */
-type AdminRole = "OWNER" | "MANAGER" | "SCANNER";
-
-/**
- * TODO(phase 1 · ef-api): resolve the caller's org role.
- *
- * Read it from the Clerk session claims (`sessionClaims.metadata.role` /
- * `.metadata.orgId`), populated when the Admin row is created. Do NOT query Prisma from
- * middleware — it runs on every matched request and the client is not available in the
- * middleware runtime.
- *
- * Returning `null` today means "role unknown", and the guards below fall open. That is
- * deliberate for phase 0 (no protected surface exists yet) and MUST become fail-closed —
- * `return forbidden(req)` — in the same commit that ships the first /dashboard route.
- */
-function resolveAdminRole(
-  sessionClaims: Record<string, unknown> | null
-): AdminRole | null {
-  void sessionClaims;
-  return null;
-}
-
-/**
- * TODO(phase 1 · ef-api): resolve the caller's orgId from session claims and forward it
- * as `x-org-id` so handlers never read an org id from the request body
- * (BLUEPRINT.md §3.1). Until then handlers must resolve it themselves from `auth()`.
- */
-function resolveOrgId(
-  sessionClaims: Record<string, unknown> | null
-): string | null {
-  void sessionClaims;
-  return null;
-}
-
-function forbidden(req: NextRequest) {
-  if (req.nextUrl.pathname.startsWith("/api/")) {
-    return NextResponse.json(
-      { success: false, error: "Forbidden" },
-      { status: 403 }
-    );
-  }
-  // A SCANNER who lands on /dashboard gets sent to the surface they can actually use.
-  return NextResponse.redirect(new URL("/scan", req.url));
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Middleware
 // ─────────────────────────────────────────────────────────────────────────────
 
-const clerkGuard = clerkMiddleware(async (auth, req) => {
+/**
+ * Where a signed-out browser is sent. `auth.protect()` on its own answers a signed-out
+ * request with a bare 404 — correct for an API (it leaks nothing) but a dead end for a person
+ * who just clicked "Dashboard". Pages get a redirect, APIs get the same JSON 401 shape every
+ * other error uses, so a fetch() never has to parse an HTML error page.
+ */
+const SIGN_IN_URL = process.env.NEXT_PUBLIC_CLERK_SIGN_IN_URL || "/sign-in";
+
+const clerkGuard = clerkMiddleware(async (auth, req: NextRequest) => {
   if (isSelfVerifyingRoute(req) || !isProtectedRoute(req)) {
     return NextResponse.next();
   }
 
-  await auth.protect();
+  // Signed in or not. That is the entire decision made here.
+  const { userId } = await auth();
+  if (userId) return NextResponse.next();
 
-  const { sessionClaims } = await auth();
-  const claims = (sessionClaims ?? null) as Record<string, unknown> | null;
-  const role = resolveAdminRole(claims);
-  const orgId = resolveOrgId(claims);
-
-  // TODO(phase 1): drop this escape hatch and fail closed when the role is unknown.
-  if (role !== null) {
-    if (role === "SCANNER" && !isScannerAllowedRoute(req)) return forbidden(req);
-    if (role !== "OWNER" && isOwnerOnlyRoute(req)) return forbidden(req);
+  if (req.nextUrl.pathname.startsWith("/api/")) {
+    return NextResponse.json(
+      { success: false, error: "Sign in to continue" },
+      { status: 401 }
+    );
   }
 
-  if (orgId) {
-    const headers = new Headers(req.headers);
-    headers.set("x-org-id", orgId);
-    headers.set("x-org-role", role ?? "");
-    return NextResponse.next({ request: { headers } });
-  }
-
-  return NextResponse.next();
+  const signIn = new URL(SIGN_IN_URL, req.url);
+  signIn.searchParams.set("redirect_url", req.nextUrl.pathname + req.nextUrl.search);
+  return NextResponse.redirect(signIn);
 });
 
 /**
- * Playwright cannot drive Clerk's UI, so e2e swaps the whole middleware for a
- * pass-through (BLUEPRINT.md §8). Same switch as intelliforge-bootcamp.
+ * Playwright cannot drive Clerk's UI, so e2e swaps the whole middleware for a pass-through
+ * (BLUEPRINT.md §8). Same switch as intelliforge-bootcamp.
+ *
+ * `src/lib/auth.ts` honours the same flag and accepts an `x-e2e-clerk-user-id` header in its
+ * place — but only when NODE_ENV is not "production", and only for a clerkUserId that already
+ * has an Admin row, so the bypass grants no role that was not seeded in the database.
  */
 export default process.env.E2E_BYPASS_CLERK === "1"
   ? () => NextResponse.next()

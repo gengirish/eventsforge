@@ -178,7 +178,11 @@ mode, so the two concerns are now split:
 - **Middleware does authentication only** — `clerkMiddleware()` decides logged-in vs not, and
   which segments require a session. Coarse, and safe to express as patterns.
 - **Authorization lives in `requireRole()`** (`src/lib/auth.ts`), called at the top of every
-  protected handler: `const session = await requireRole(req, "OWNER")`.
+  protected handler: `const session = await requireRole("OWNER")`. It takes no request —
+  Clerk 7's `auth()` reads request context ambiently. Failures **throw** `AuthError`, which
+  `withApiErrors()` converts to the response; `requireRole` never returns a falsy session, so
+  there is no return value to forget to check, and a handler missing the wrapper fails
+  **closed** (uncaught throw → 500) rather than open.
 
 The original goal was that guards be greppable and impossible to forget. A single helper
 delivers exactly that — `grep -rn "requireRole" src/app/api/` enumerates every guarded route,
@@ -225,6 +229,17 @@ write those three columns.
 A `Hold` row records what was reserved and when it expires. `cron/release-holds` runs every
 minute and decrements `quantityHeld` for expired holds. The cron is a safety net, not the
 primary path: a hold is also released the moment its order is cancelled or fails.
+
+**Release-on-read (added 2026-08-01).** Sub-daily Vercel crons require a Pro plan, and the
+plan is not exposed through the API — so rather than let correctness hinge on a billing
+question, expired holds are also reaped **inline, at the start of every availability read and
+every hold attempt**, in the same statement batch. `cron/release-holds` becomes a genuine
+backstop rather than a dependency, which is what this section already claimed it was.
+
+The reaping is itself a conditional update keyed on `status = 'ACTIVE' AND expiresAt < now()`,
+flipping to `EXPIRED` and decrementing in one transaction, so two concurrent readers cannot
+double-release the same hold. Without that guard, release-on-read is a worse bug than the one
+it fixes: it would decrement `quantityHeld` twice and silently oversell.
 
 A `CHECK (quantityHeld >= 0 AND quantitySold >= 0 AND quantityHeld + quantitySold <= quantityTotal)`
 constraint is added as a raw-SQL migration. If a bug ever tries to oversell, the write fails

@@ -42,7 +42,10 @@ export async function POST(req: Request) {
   client-supplied org id is a tenant-isolation hole. Every read carries an explicit
   `where: { orgId: session.orgId }` — do not rely on invisible Prisma middleware.
 - **Authorization is `requireRole()`, called as the first statement in every protected
-  handler** — `const session = await requireRole(req, "OWNER")`. Middleware handles
+  handler** — `const session = await requireRole("OWNER")` (no request argument; Clerk's
+  `auth()` reads context ambiently). It throws `AuthError`; wrap the handler in
+  `withApiErrors()` from `src/lib/auth.ts`, which is what turns the throw into a response.
+  Middleware handles
   authentication (session or no session) only. Clerk 7 deprecates `createRouteMatcher`
   because path patterns diverge from real routing, leaving uncovered routes silently
   unguarded; see BLUEPRINT §3.2 "Amended 2026-08-01". A handler with no `requireRole` call
