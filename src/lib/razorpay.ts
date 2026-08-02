@@ -19,9 +19,27 @@ import crypto from "node:crypto";
  * scope constructs a client or reads a required variable, so importing this module is free and
  * the app boots with Razorpay entirely unconfigured — the house convention in CLAUDE.md
  * ("External clients expose `isXConfigured()` and return null config rather than throwing at
- * import time"). At the time of writing there are **no Razorpay credentials in this project**:
- * `isRazorpayConfigured()` is `false`, every client call returns `NOT_CONFIGURED`, and
- * `src/lib/checkout.ts` degrades to a refusal instead of a 500.
+ * import time"). With no credentials configured, `isRazorpayConfigured()` is `false`, every
+ * client call returns `NOT_CONFIGURED`, and `src/lib/checkout.ts` degrades to a refusal
+ * instead of a 500.
+ *
+ * ── LIVE credentials are configured in this project ───────────────────────────
+ *
+ * `.env.local` holds an `rzp_live_…` pair against a real merchant account with real payment
+ * history — a deliberate decision by the project owner, taken over the recommendation to use
+ * `rzp_test_…` keys. Two controls exist because of it, and **neither should be removed
+ * without replacing it**:
+ *
+ *   - `tests/setup-env.ts` strips live credentials before any test file loads, so the suite
+ *     cannot reach the gateway. This is also what keeps checkout's "a ₹0 order never touches
+ *     Razorpay" a proof rather than an observation.
+ *   - `createRazorpayOrder()` refuses to run with a live key outside production unless
+ *     `ALLOW_LIVE_RAZORPAY_IN_DEV=1`. Orders do not move money by themselves, but they land
+ *     in the merchant's real order list, and a dev server should not be able to write there
+ *     by accident.
+ *
+ * Verification is intentionally *not* gated: rejecting a forged signature is safe everywhere,
+ * and disabling it off-production would leave the riskiest code path the least exercised.
  *
  * ── Constant-time comparison ──────────────────────────────────────────────────
  *
@@ -258,6 +276,28 @@ export async function createRazorpayOrder(input: {
       ok: false,
       reason: "REQUEST_FAILED",
       message: "Razorpay orders need a positive whole number of paise",
+    };
+  }
+
+  // Live credentials are configured in this project (see .env.local). A live `rzp_live_…`
+  // key creates orders on a real merchant account with real settlement, so a dev server, a
+  // stray script, or a preview deployment must not be able to reach it by accident. Orders
+  // themselves do not move money — the customer still has to complete checkout — but they
+  // land in the merchant's real order list and reconciliation.
+  //
+  // Production is allowed. Anywhere else needs a deliberate opt-in, so that using live keys
+  // off-production is always a decision someone made rather than a default they inherited.
+  if (
+    getRazorpayKeyId()?.startsWith("rzp_live_") &&
+    process.env.NODE_ENV !== "production" &&
+    process.env.ALLOW_LIVE_RAZORPAY_IN_DEV !== "1"
+  ) {
+    return {
+      ok: false,
+      reason: "REQUEST_FAILED",
+      message:
+        "Refusing to create a LIVE Razorpay order outside production. Use rzp_test_ keys, " +
+        "or set ALLOW_LIVE_RAZORPAY_IN_DEV=1 if you really mean to hit the live account.",
     };
   }
 
