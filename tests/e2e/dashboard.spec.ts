@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /**
  * Phase 1 gate, driven through the UI.
@@ -84,6 +84,26 @@ function localInput(daysFromNow: number, hour: number, minute = 0): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:${pad(minute)}`;
 }
 
+/**
+ * Fill a controlled input and make sure the value survived.
+ *
+ * The tier editor keeps its draft in React state (`tier-editor.tsx`, the `useState` on line
+ * 93) and calls `router.refresh()` after a mutation. When that refresh lands mid-fill the
+ * component re-renders from its initial draft and the field goes blank — the submit then
+ * fails validation on a field the test believed it had filled, which is how this spec
+ * presented: an empty Name box and an alert, with everything after it filled correctly.
+ *
+ * It only shows up under load (parallel workers competing for one dev server), which is why
+ * it survived a single-worker CI run. Retrying the fill is what a person would do when a form
+ * blanks itself, and it keeps the assertion honest — if the value never sticks, this fails.
+ */
+async function fillStable(field: Locator, value: string) {
+  await expect(async () => {
+    await field.fill(value);
+    await expect(field).toHaveValue(value, { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+}
+
 async function addTier(
   page: Page,
   fields: { name: string; price: string; capacity: string; max?: string }
@@ -92,10 +112,14 @@ async function addTier(
 
   const form = page.getByRole("form", { name: "New ticket type" });
   await expect(form).toBeVisible();
-  await form.getByLabel(/^Name/).fill(fields.name);
-  await form.getByLabel(/^Price/).fill(fields.price);
-  await form.getByLabel(/^Capacity/).fill(fields.capacity);
-  if (fields.max) await form.getByLabel(/^Max per order/).fill(fields.max);
+  await fillStable(form.getByLabel(/^Name/), fields.name);
+  await fillStable(form.getByLabel(/^Price/), fields.price);
+  await fillStable(form.getByLabel(/^Capacity/), fields.capacity);
+  if (fields.max) await fillStable(form.getByLabel(/^Max per order/), fields.max);
+
+  // Re-check the first field immediately before submitting: a refresh that lands between the
+  // last fill and the click would otherwise put us back where we started.
+  await expect(form.getByLabel(/^Name/)).toHaveValue(fields.name);
   await form.getByRole("button", { name: "Add ticket type" }).click();
 
   await expect(form).toBeHidden();

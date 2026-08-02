@@ -44,8 +44,16 @@ jobs:
       - name: Install
         run: npm ci
 
+      # `prisma validate` resolves env("…") in the datasource block, so it needs both
+      # names bound to *something* even though it never opens a connection. Scoped to
+      # this step on purpose: exporting DATABASE_URL job-wide would un-skip the
+      # DB-gated tests below, which would then fail against a database that is not
+      # there — and this job's whole point is running with nothing configured.
       - name: Validate Prisma schema
         run: npx prisma validate
+        env:
+          DATABASE_URL: postgresql://validate:validate@localhost:5432/validate
+          DIRECT_URL: postgresql://validate:validate@localhost:5432/validate
 
       - name: Lint
         run: npm run lint
