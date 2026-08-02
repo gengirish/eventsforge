@@ -2,22 +2,34 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only. Nothing here publishes, comments, or deploys — Vercel's Git integration
+# owns deployment, so CI never needs a write token.
+permissions:
+  contents: read
+
 jobs:
+  # ───────────────────────────────────────────────────────────────────────────
+  # The bare run. Every integration unset — this is the job that proves the
+  # isXConfigured() guards actually hold and the app builds and boots on a
+  # fresh clone with no secrets at all.
+  #
+  # BLUEPRINT.md §8 — lint → typecheck → unit → build → e2e, in that order.
+  # Steps run sequentially and the job stops at the first failure, so a type
+  # error never costs a browser download.
+  # ───────────────────────────────────────────────────────────────────────────
   ci:
+    name: bare (no secrets, no database)
     runs-on: ubuntu-latest
-    # BLUEPRINT.md §8 — lint → typecheck → unit → build → e2e, in that order.
-    # Steps run sequentially and the job stops at the first failure, so a type error
-    # never costs a browser download.
+    timeout-minutes: 25
     env:
-      # No secrets in CI. Every integration is guarded by an isXConfigured() check and
-      # the app must build and boot with all of these unset; that is the point of the run.
       NEXT_TELEMETRY_DISABLED: "1"
       CI: "true"
 
@@ -31,6 +43,9 @@ jobs:
 
       - name: Install
         run: npm ci
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
 
       - name: Lint
         run: npm run lint
@@ -54,7 +69,103 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-bare
           path: playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # The integration run. Same suites against a real Postgres.
+  #
+  # Without this job the DB-gated tests skip themselves and CI reports green
+  # over ~86 unit tests it never executed — including every inventory
+  # concurrency test, which is phase 3's entire deliverable and the one thing
+  # a mock cannot stand in for. A throwaway service container costs nothing
+  # and is a truthful Postgres: the conditional UPDATE serializes on the row
+  # exactly as Neon does.
+  #
+  # Still no third-party secrets. Razorpay, Clerk, AgentMail and the WhatsApp
+  # hub stay unset here too — this job widens database coverage, not the
+  # blast radius.
+  # ───────────────────────────────────────────────────────────────────────────
+  integration:
+    name: integration (real postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      CI: "true"
+      # Both point at the service container: pooled and direct are the same host
+      # here, which is what Prisma expects when there is no pgbouncer in front.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/eventsforge
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/eventsforge
+      # Local, throwaway, and deliberately not the production values. Present only
+      # so the code paths that read them are exercised rather than skipped.
+      TICKET_SIGNING_SECRET: ci_ticket_signing_secret
+      RAZORPAY_WEBHOOK_SECRET: ci_webhook_secret
+      CRON_SECRET: ci_cron_secret
+      ADMIN_SECRET: ci_admin_secret
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: eventsforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # migrate deploy, never db push — the migrations are the schema of record,
+      # and running them here is also a standing check that they still apply
+      # cleanly to an empty database.
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+
+      - name: Verify DB constraints
+        run: node scripts/verify-constraints.mjs
+
+      - name: Unit tests (database-backed)
+        run: npm test
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      # playwright.config.ts reads .env.local, which does not exist on a runner;
+      # the env block above is inherited by the webServer instead.
+      - name: E2E (database-backed)
+        run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-integration
+          path: playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload traces
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: test-results/
           retention-days: 7
           if-no-files-found: ignore
