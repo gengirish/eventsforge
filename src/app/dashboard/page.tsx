@@ -41,7 +41,7 @@ export default async function DashboardPage() {
             // The one accent on this screen. Lime means "the action that creates something"
             // across the product — it is "Publish your event" on the landing page and this
             // here, and nothing else on the dashboard competes for it.
-            <Button asChild variant="accent">
+            <Button asChild variant="default">
               <Link href="/dashboard/events/new">
                 <Plus aria-hidden="true" className="size-4" />
                 New event
@@ -56,7 +56,7 @@ export default async function DashboardPage() {
           title="No events yet"
           description="Create a draft, add its ticket types, then publish it. Nothing is visible to the public until you do."
           action={
-            <Button asChild variant="accent">
+            <Button asChild variant="default">
               <Link href="/dashboard/events/new">
                 <Plus aria-hidden="true" className="size-4" />
                 Create your first event

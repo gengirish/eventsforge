@@ -42,7 +42,7 @@ export function EventFeed({ events }: { events: PublicEventCard[] }) {
 
   if (events.length === 0) {
     return (
-      <p className="rounded-[var(--radius-block)] border-[1.5px] border-dashed border-[var(--line)] px-6 py-16 text-center text-[var(--ink-muted)]">
+      <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--line)] px-6 py-16 text-center text-[var(--ink-muted)]">
         No events are on sale right now. Check back shortly.
       </p>
     );
@@ -106,11 +106,11 @@ function FilterBlock({
       // mean *you did something*. It also cannot clash: no category is lime.
       className={`${tinted && !selected ? `${className} cat` : ""} ${
         selected
-          ? "border-[var(--line-strong)] bg-[var(--accent)] text-[var(--ink)] shadow-[var(--block-shadow-pressed)]"
+          ? "border-[var(--line-strong)] bg-[var(--violet-glow)] text-[var(--ink)] shadow-[var(--shadow-raised)]"
           : tinted
             ? "border-transparent"
             : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink)]"
-      } label-caps inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-block)] border-[1.5px] px-4 py-2 [touch-action:manipulation] transition-[transform,box-shadow,background-color] duration-[var(--dur)] ease-[var(--ease)] hover:translate-y-[-1px] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none`}
+      } label-caps inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-lg)] border px-4 py-2 [touch-action:manipulation] transition-[transform,box-shadow,background-color] duration-[var(--dur)] ease-[var(--ease)] hover:translate-y-[-1px] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none`}
     >
       {label}
       <span className="numeric text-[11px] opacity-70">{count}</span>

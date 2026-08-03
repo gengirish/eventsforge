@@ -33,7 +33,7 @@ export function EventTable({
 }) {
   return (
     // The table scrolls inside its own container, never the page (DESIGN.md §8).
-    <div className="overflow-x-auto rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--surface)]">
+    <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)]">
       <Table>
         <TableHeader>
           <TableRow>
@@ -72,7 +72,7 @@ export function EventTable({
                         // `break-word`, not `anywhere`: with a column floor in place a normal
                         // title should break between words, and only an genuinely unbreakable
                         // token should split.
-                        className="font-semibold underline-offset-4 [overflow-wrap:break-word] hover:underline focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+                        className="font-semibold underline-offset-4 [overflow-wrap:break-word] hover:underline focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
                       >
                         {event.title}
                       </Link>

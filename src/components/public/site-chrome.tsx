@@ -19,13 +19,19 @@ import { Button } from "@/components/ui/button";
 
 export function PublicHeader() {
   return (
-    <header className="border-b-[3px] border-[var(--line-strong)] bg-[var(--canvas)]">
+    <header className="border-b border-[var(--line)] bg-[var(--canvas)]">
       <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-4 px-5 py-4 sm:px-8">
+        {/*
+          The wordmark, built the way intelliforge.tech builds theirs: one word, the second
+          half in the amber `--forge` token. That single colour break is the parent brand's
+          most recognisable signature, and it is why amber is reserved rather than spent on
+          buttons — see DESIGN.md §2.
+        */}
         <Link
           href="/"
-          className="rounded-[var(--radius-tight)] bg-[var(--ink)] px-3 py-1.5 font-[family-name:var(--font-display)] text-base font-bold tracking-[-0.03em] text-[var(--canvas)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none"
+          className="rounded-[var(--radius-tight)] font-[family-name:var(--font-display)] text-lg font-extrabold tracking-[-0.02em] text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none"
         >
-          EventsForge
+          Events<span className="text-[var(--forge)]">Forge</span>
         </Link>
 
         <Button asChild variant="outline" size="sm" className="sm:h-11 sm:px-5 sm:text-sm">
@@ -38,10 +44,10 @@ export function PublicHeader() {
 
 export function PublicFooter() {
   return (
-    <footer className="mt-24 border-t-[3px] border-[var(--line-strong)] bg-[var(--canvas)]">
+    <footer className="mt-24 border-t border-[var(--line)] bg-[var(--canvas)]">
       <div className="mx-auto flex max-w-[1200px] flex-col gap-3 px-5 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-        <p className="font-[family-name:var(--font-display)] text-lg font-bold tracking-[-0.03em] text-[var(--ink)]">
-          EventsForge
+        <p className="font-[family-name:var(--font-display)] text-lg font-extrabold tracking-[-0.02em] text-[var(--ink)]">
+          Events<span className="text-[var(--forge)]">Forge</span>
         </p>
         <p className="text-sm text-[var(--ink-muted)]">
           Ticketing and registrations for events in India.
@@ -63,7 +69,7 @@ export function PublicShell({
     <div className="flex min-h-dvh flex-col bg-[var(--canvas)]">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border-[1.5px] focus:border-[var(--line-strong)] focus:bg-[var(--accent)] focus:px-4 focus:py-2 focus:font-semibold focus:text-[var(--ink)]"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border focus:border-[var(--line-strong)] focus:bg-[var(--violet-glow)] focus:px-4 focus:py-2 focus:font-semibold focus:text-[var(--ink)]"
       >
         Skip to content
       </a>

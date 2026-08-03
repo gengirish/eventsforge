@@ -70,11 +70,11 @@ export default async function OrgPage({ params }: Props) {
       <div className="space-y-16">
         {/* The organizer's name is the page. Set at display scale on an ink rule so a profile
             reads as a masthead rather than as a section heading on a listings page. */}
-        <header className="space-y-3 border-b-[3px] border-[var(--line-strong)] pb-8">
+        <header className="space-y-3 border-b border-[var(--line)] pb-8">
           <h1 className="flex flex-wrap items-baseline gap-x-3 gap-y-2 text-[clamp(2rem,6vw,3.5rem)] leading-[1.02] tracking-[-0.03em] text-balance [overflow-wrap:anywhere]">
             {org.name}
             {org.verified ? (
-              <span className="label-caps inline-flex items-center gap-1.5 rounded-[var(--radius-tight)] border-[1.5px] border-[var(--positive)] px-2 py-1 text-[var(--positive)]">
+              <span className="label-caps inline-flex items-center gap-1.5 rounded-[var(--radius-tight)] border border-[var(--positive)] px-2 py-1 text-[var(--positive)]">
                 <BadgeCheck aria-hidden="true" className="size-3.5" />
                 Verified
               </span>
@@ -91,7 +91,7 @@ export default async function OrgPage({ params }: Props) {
                 href={org.website}
                 rel="nofollow noopener noreferrer"
                 target="_blank"
-                className="font-semibold underline decoration-[1.5px] underline-offset-4 [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+                className="font-semibold underline decoration-[1.5px] underline-offset-4 [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
               >
                 {org.website}
               </a>
@@ -106,7 +106,7 @@ export default async function OrgPage({ params }: Props) {
           {upcoming.length > 0 ? (
             <EventGrid events={upcoming} />
           ) : (
-            <p className="rounded-[var(--radius-block)] border-[1.5px] border-dashed border-[var(--line)] px-6 py-16 text-center text-[var(--ink-muted)]">
+            <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--line)] px-6 py-16 text-center text-[var(--ink-muted)]">
               {org.name} has no upcoming events on sale.
             </p>
           )}

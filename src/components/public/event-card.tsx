@@ -82,7 +82,7 @@ export function EventCard({ event }: { event: PublicEventCard }) {
 
   return (
     <article
-      className={`${cat} group relative flex h-full flex-col overflow-hidden rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--block-shadow-raised)] block-press-raised`}
+      className={`${cat} group relative flex h-full flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--shadow-raised)] lift`}
     >
       {/* The scan cue. aria-hidden because the category is already announced as text below. */}
       <span aria-hidden="true" className="cat-bar absolute inset-y-0 left-0 w-1.5" />
@@ -91,7 +91,7 @@ export function EventCard({ event }: { event: PublicEventCard }) {
         <EventBanner
           src={event.bannerUrl}
           alt=""
-          className="aspect-[16/9] w-full border-b-[1.5px] border-[var(--line-strong)] object-cover"
+          className="aspect-[16/9] w-full border-b border-[var(--line)] object-cover"
         />
       ) : (
         // Most organizers never upload a banner, so this is the common case, not the edge.
@@ -100,7 +100,7 @@ export function EventCard({ event }: { event: PublicEventCard }) {
         // breathe — the left edge bar is already carrying the category.
         <div
           aria-hidden="true"
-          className="cat flex h-14 w-full items-center border-b-[1.5px] border-[var(--line-strong)] px-4"
+          className="cat flex h-14 w-full items-center border-b border-[var(--line)] px-4"
         >
           <span className="label-caps">{CATEGORY_LABELS[event.category]}</span>
         </div>
@@ -108,7 +108,7 @@ export function EventCard({ event }: { event: PublicEventCard }) {
 
       <div className="flex min-w-0 flex-1 flex-col gap-3 py-5 pr-5 pl-6">
         <div className="flex min-w-0 items-start gap-4">
-          <div className="shrink-0 rounded-[var(--radius-tight)] border-[1.5px] border-[var(--line-strong)] px-2.5 py-1.5 text-center">
+          <div className="shrink-0 rounded-[var(--radius-tight)] border border-[var(--line-strong)] px-2.5 py-1.5 text-center">
             <span className="numeric block text-[28px] leading-none font-bold text-[var(--ink)]">
               {when.day}
             </span>
@@ -125,7 +125,7 @@ export function EventCard({ event }: { event: PublicEventCard }) {
           <h3 className="min-w-0 text-[19px] leading-[1.25] font-bold tracking-[-0.01em] text-pretty [overflow-wrap:anywhere]">
             <Link
               href={`/e/${event.slug}`}
-              className="after:absolute after:inset-0 focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+              className="after:absolute after:inset-0 focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
             >
               {event.title}
             </Link>
@@ -139,7 +139,7 @@ export function EventCard({ event }: { event: PublicEventCard }) {
           <EventPlace event={event} />
         </p>
 
-        <div className="mt-auto flex min-w-0 items-baseline justify-between gap-3 border-t-[1.5px] border-[var(--line)] pt-3">
+        <div className="mt-auto flex min-w-0 items-baseline justify-between gap-3 border-t border-[var(--line)] pt-3">
           {event.fromPricePaise === null ? (
             <span className="text-[13px] text-[var(--ink-muted)]">Sales closed</span>
           ) : event.fromPricePaise === 0 ? (

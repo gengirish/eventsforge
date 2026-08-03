@@ -98,7 +98,7 @@ export function CheckoutForm({
 
   if (unsupported) {
     return (
-      <div className="space-y-3 rounded-[var(--radius-base)] border-[1.5px] border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] p-4 text-sm">
+      <div className="space-y-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] p-4 text-sm">
         <p className="font-bold text-[var(--warning)]">Online checkout is unavailable</p>
         <p className="text-[var(--ink-muted)]">
           This event asks for a file upload during registration, which is not supported here
@@ -115,7 +115,7 @@ export function CheckoutForm({
     return (
       <div
         role="status"
-        className="space-y-3 rounded-[var(--radius-base)] border-[1.5px] border-[var(--positive)] bg-[color-mix(in_oklch,var(--positive),transparent_92%)] p-5"
+        className="space-y-3 rounded-[var(--radius-base)] border border-[var(--positive)] bg-[color-mix(in_oklch,var(--positive),transparent_92%)] p-5"
       >
         <p className="font-[family-name:var(--font-display)] text-[19px] font-bold text-[var(--positive)]">
           You&rsquo;re going.
@@ -287,7 +287,7 @@ export function CheckoutForm({
         </div>
 
         {orderFields.length > 0 ? (
-          <section className="space-y-3 border-t-[1.5px] border-[var(--line)] pt-5">
+          <section className="space-y-3 border-t border-[var(--line)] pt-5">
             {orderFields.map((f) => (
               <FieldInput
                 key={f.id}
@@ -302,7 +302,7 @@ export function CheckoutForm({
 
         {ticketFields.length > 0
           ? ticketAnswers.map((ta, i) => (
-              <section key={i} className="space-y-3 border-t-[1.5px] border-[var(--line)] pt-5">
+              <section key={i} className="space-y-3 border-t border-[var(--line)] pt-5">
                 <p className="label-caps text-[var(--ink-muted)]">
                   {quantity === 1 ? "Attendee details" : `Attendee ${i + 1} of ${quantity}`}
                 </p>
@@ -329,14 +329,14 @@ export function CheckoutForm({
       {error ? (
         <p
           role="alert"
-          className="rounded-[var(--radius-base)] border-[1.5px] border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm text-[var(--ink)]"
+          className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm text-[var(--ink)]"
         >
           {error}
         </p>
       ) : null}
 
       <div className="flex flex-wrap gap-3">
-        <Button type="submit" variant="accent" size="lg" className="flex-1" disabled={busy}>
+        <Button type="submit" variant="default" size="lg" className="flex-1" disabled={busy}>
           {busy ? (
             <>
               <Loader2 aria-hidden="true" className="size-4 animate-spin" />
@@ -423,7 +423,7 @@ function FieldInput({
             {...common}
             value={(value as string) ?? ""}
             onChange={(e) => onChange(e.target.value)}
-            className="h-11 w-full rounded-[var(--radius-base)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] px-3 text-base focus-visible:border-[var(--line-strong)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+            className="h-11 w-full rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface)] px-3 text-base focus-visible:border-[var(--line-strong)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
           >
             <option value="">Choose…</option>
             {field.options.map((o) => (
@@ -449,7 +449,7 @@ function FieldInput({
               return (
                 <label
                   key={o}
-                  className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-[var(--radius-base)] border-[1.5px] px-3 text-sm ${
+                  className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-[var(--radius-base)] border px-3 text-sm ${
                     on
                       ? "border-[var(--line-strong)] bg-[var(--surface-sunk)] font-semibold"
                       : "border-[var(--line)]"

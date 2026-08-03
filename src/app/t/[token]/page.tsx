@@ -69,12 +69,12 @@ export default async function TicketPage({ params }: Props) {
         <TicketState ticket={ticket} />
 
         {/*
-          The stub. A hard-edged block with the event on top and the code beneath, so it reads
-          as a physical object on a phone held up at a door rather than as a web page.
+          The stub: event on top, code beneath, so it reads as a physical object held up at a
+          door rather than as a web page.
         */}
-        <div className="overflow-hidden rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--block-shadow-raised)]">
-          <header className="flex items-start gap-4 border-b-[1.5px] border-[var(--line-strong)] p-6">
-            <div className="shrink-0 rounded-[var(--radius-tight)] border-[1.5px] border-[var(--line-strong)] px-3 py-2 text-center">
+        <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--shadow-raised)]">
+          <header className="flex items-start gap-4 border-b border-[var(--line)] p-6">
+            <div className="shrink-0 rounded-[var(--radius-tight)] border border-[var(--line-strong)] px-3 py-2 text-center">
               <span className="numeric block text-[28px] leading-none font-bold">{when.day}</span>
               <span className="label-caps mt-1 block text-[var(--ink-muted)]">{when.month}</span>
             </div>
@@ -82,7 +82,7 @@ export default async function TicketPage({ params }: Props) {
               <h1 className="text-[22px] leading-[1.15] tracking-[-0.02em] text-balance [overflow-wrap:anywhere]">
                 <Link
                   href={`/e/${ticket.event.slug}`}
-                  className="underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+                  className="underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
                 >
                   {ticket.event.title}
                 </Link>
@@ -96,12 +96,19 @@ export default async function TicketPage({ params }: Props) {
             {qrDataUri ? (
               <>
                 {/* eslint-disable-next-line @next/next/no-img-element -- a data URI; next/image would round-trip it through the optimizer for nothing */}
+                {/*
+                  **Solid white, full opacity, generous quiet zone.** The one place in this
+                  product where the brand loses (DESIGN.md §7.1): this is read by a cheap
+                  camera in daylight at a venue door, and a QR on a dark or translucent plate
+                  is a QR that fails exactly when it matters. No tint, no blend mode, no
+                  border colour that eats into the quiet zone.
+                */}
                 <img
                   src={qrDataUri}
                   alt={`Entry code for ${ticket.attendeeName}`}
                   width={264}
                   height={264}
-                  className="size-56 rounded-[var(--radius-base)] border-[1.5px] border-[var(--line)] bg-white p-2 sm:size-64"
+                  className="size-56 rounded-[var(--radius-base)] bg-white p-3 sm:size-64"
                 />
                 <p className="text-center text-sm text-[var(--ink-muted)]">
                   Show this at the door. Screenshot it — it works without a connection.
@@ -211,7 +218,7 @@ function Banner({
   return (
     <div
       role="status"
-      className="flex gap-3 rounded-[var(--radius-base)] border-[1.5px] px-4 py-3"
+      className="flex gap-3 rounded-[var(--radius-base)] border px-4 py-3"
       style={{ borderColor: color, backgroundColor: `color-mix(in oklch, ${color}, transparent 92%)` }}
     >
       {icon ? (
@@ -232,7 +239,7 @@ function Where({ ticket }: { ticket: WalletTicket }) {
 
   if (event.isOnline) {
     return (
-      <section className="space-y-2 rounded-[var(--radius-block)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] p-5">
+      <section className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-5">
         <h2 className="label-caps flex items-center gap-2 text-[var(--ink-muted)]">
           <Video aria-hidden="true" className="size-4" />
           Joining link
@@ -245,7 +252,7 @@ function Where({ ticket }: { ticket: WalletTicket }) {
             href={event.onlineUrl}
             rel="noopener noreferrer"
             target="_blank"
-            className="font-semibold underline decoration-[1.5px] underline-offset-4 [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+            className="font-semibold underline decoration-[1.5px] underline-offset-4 [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
           >
             {event.onlineUrl}
           </a>
@@ -262,7 +269,7 @@ function Where({ ticket }: { ticket: WalletTicket }) {
   const locality = [city?.label, event.state ?? city?.state].filter(Boolean).join(", ");
 
   return (
-    <section className="space-y-3 rounded-[var(--radius-block)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] p-5">
+    <section className="space-y-3 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-5">
       <div className="flex gap-3">
         <MapPin aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-[var(--ink-muted)]" />
         <div className="min-w-0">
@@ -317,7 +324,10 @@ async function renderQr(ticketId: string): Promise<string | null> {
       errorCorrectionLevel: "M",
       margin: 1,
       width: 528, // 2× the rendered size, for a sharp code on a high-DPI phone
-      color: { dark: "#0C0B0AFF", light: "#FFFFFFFF" },
+      // Pure black on pure white. Not the brand ink — maximum luminance separation is the
+      // only thing a cheap camera in bad light cares about, and this is the one asset whose
+      // job is to be machine-read rather than looked at.
+      color: { dark: "#000000FF", light: "#FFFFFFFF" },
     });
   } catch (err) {
     console.error("[t/[token]] QR generation failed", err);

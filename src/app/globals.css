@@ -3,130 +3,115 @@
 @import "shadcn/tailwind.css";
 
 /*
- * EventsForge visual system. The contract is DESIGN.md at the repo root; this file is its
- * implementation and nothing here should drift from it without that file changing too.
+ * EventsForge, wearing the IntelliForge brand. The contract is DESIGN.md at the repo root.
  *
- * Direction: bold colour-blocking on warm paper. Black ink, one electric-lime action colour,
- * a nine-hue category system, and depth carried by hard offset blocks rather than blur.
+ * Every value here was lifted from intelliforge.tech's own stylesheet rather than approximated:
+ * --color-background #0a0b1e, --color-navy-light #111827, --color-forge #f59e0b, the
+ * linear-gradient(135deg,#6366f1,#8b5cf6) primary, and the Plus Jakarta Sans / Source Sans 3 /
+ * JetBrains Mono trio.
  *
- * Light is primary. Dark follows the operating system, not a class toggle — there is no theme
- * switcher in the product and nothing sets `.dark`. Pointing the `dark:` variant at the same
- * media query the palette uses keeps shadcn's `dark:` utilities and these custom properties in
- * agreement; with the stock `.dark *` variant they would silently disagree and a dark-OS
- * visitor would get light surfaces under light text.
+ * **Dark only.** No light mode, no prefers-color-scheme branching. Adopting a parent brand is
+ * a decision to have one committed surface; maintaining two half-resolved ones is how a product
+ * ends up looking like neither.
  *
- * Every colour below was chosen against a measured contrast ratio, not by eye. All nine
- * category pairs clear 4.5:1 in both modes (lowest: TRAVEL_ADVENTURE light at 5.02:1).
+ * Depth here is *light*, not geometry — surfaces lift by brightening and by casting a coloured
+ * glow. The previous system's hard offset blocks are gone entirely; mixing the two reads as an
+ * unfinished migration.
  */
 
-@custom-variant dark (@media (prefers-color-scheme: dark));
-
 :root {
-  /* ── Core surfaces and ink ─────────────────────────────────────────────── */
-  /* Warm paper, never pure white — the single decision that stops this reading as
-     stock SaaS before a word is set in type. */
-  --canvas: oklch(0.9635 0.0043 91.45);        /* #F6F5F1 */
-  --surface: oklch(1 0 0);                      /* #FFFFFF */
-  --surface-sunk: oklch(0.9328 0.0074 91.09);   /* #EDEBE4 */
+  color-scheme: dark;
 
-  --ink: oklch(0.1739 0.0028 67.79);            /* #0C0B0A  18.03:1 on canvas */
-  --ink-muted: oklch(0.4665 0.0087 74.23);      /* #56524C   7.11:1 on canvas */
-  --ink-faint: oklch(0.5365 0.0151 82.38);      /* #726D64   4.71:1 on canvas */
+  /* ── Surfaces ──────────────────────────────────────────────────────────── */
+  --canvas: oklch(0.1609 0.0396 278.69); /* #0a0b1e — their --color-background */
+  --surface: oklch(0.2101 0.0318 264.66); /* #111827 — their --color-navy-light */
+  --surface-sunk: oklch(0.1458 0.026 278.66); /* #080915 */
+  --surface-raised: oklch(1 0 0 / 4%);
 
-  --line: oklch(0.8880 0.0092 87.06);           /* #DDD9D0 */
-  --line-strong: oklch(0.1739 0.0028 67.79);    /* #0C0B0A — borders on offset blocks */
+  /* ── Ink ───────────────────────────────────────────────────────────────── */
+  --ink: oklch(0.9276 0.0058 264.53); /* #e5e7eb  15.71:1 on canvas */
+  --ink-muted: oklch(0.7559 0.0246 264.42); /* #a8b0c0   8.93:1 */
+  --ink-faint: oklch(0.6623 0.0301 265.35); /* #8a93a6   6.30:1 — readable, unlike a true faint */
 
-  /* ── The one action colour ─────────────────────────────────────────────── */
-  /* Lime is *actions only*. Never a wash, never a heading, never a border.
-     15.18:1 with ink on top, and it survives both canvases unchanged. */
-  --accent: oklch(0.9089 0.1834 118.36);        /* #C6F24E */
-  --accent-press: oklch(0.8480 0.1734 120.72);  /* #B2DE3A */
+  --line: oklch(1 0 0 / 8%);
+  --line-strong: oklch(1 0 0 / 14%);
+
+  /* ── Violet: the primary action ────────────────────────────────────────── */
+  /*
+   * Deliberately one step darker than the brand's #6366f1 → #8b5cf6. White on those measures
+   * 4.47:1 and 4.23:1, and a 15px semibold button label does not qualify as WCAG large text.
+   * These measure 6.29:1 and 5.70:1 and are indistinguishable as a gradient on this canvas.
+   */
+  --violet-from: oklch(0.5106 0.2301 276.97); /* #4f46e5 */
+  --violet-to: oklch(0.5393 0.2483 293.01); /* #7c3aed */
+  /* The brand's own lighter values, kept for the jobs where they are measured the other way. */
+  --violet-glow: oklch(0.5854 0.2041 277.12); /* #6366f1 — glows, rings, grid. Never text. */
+  --violet-text: oklch(0.7006 0.1745 293.88); /* #a685ff — violet AS text, 6.87:1 */
+
+  /* ── Amber: the signature. One per screen. ─────────────────────────────── */
+  --forge: oklch(0.7686 0.1647 70.08); /* #f59e0b — their --color-forge */
 
   /* ── Status ────────────────────────────────────────────────────────────── */
-  --positive: oklch(0.5273 0.1371 150.07);      /* #15803D */
-  --warning: oklch(0.5405 0.1387 55.13);        /* #B45309 */
-  --critical: oklch(0.5054 0.1905 27.52);       /* #B91C1C */
+  --positive: oklch(0.7245 0.2033 149.23); /* #00c758 */
+  --warning: oklch(0.7697 0.1689 68.03); /* #f99c00 */
+  --critical: oklch(0.7036 0.1881 22.15); /* #ff6568 */
 
-  /* ── Radius scale. Four tiers, committed. Nothing invents a fifth. ─────── */
-  --radius-tight: 6px;
+  /* ── Geometry. Pill is the brand's, and it is not optional. ────────────── */
+  --radius-tight: 8px;
   --radius-base: 12px;
-  --radius-block: 24px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
   --radius-pill: 999px;
 
-  /* ── Motion. One curve, one duration, and the block-shift offsets. ─────── */
+  /* ── Motion ────────────────────────────────────────────────────────────── */
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --dur: 180ms;
-  --block-shadow: 3px 3px 0 var(--line-strong);
-  --block-shadow-raised: 4px 4px 0 var(--line-strong);
-  --block-shadow-pressed: 2px 2px 0 var(--line-strong);
+
+  /* ── Elevation ─────────────────────────────────────────────────────────── */
+  --shadow-raised: 0 1px 3px oklch(0 0 0 / 50%);
+  --shadow-lit: 0 8px 32px -8px var(--violet-glow);
+  --shadow-hover: 0 6px 20px -6px var(--violet-glow);
 
   /* ── shadcn semantic bridge ────────────────────────────────────────────── */
-  /* The ui/* primitives are stock shadcn and address these names. Mapping them onto
-     the palette above means every existing component inherits the new system instead
-     of needing a rewrite, and `--accent` deliberately stays a neutral surface step:
-     shadcn uses it for menu and select hover, where lime would fire the action colour
-     on a passive state. */
+  /* The ui/* primitives address these names; mapping them means every component inherits the
+     brand rather than needing a rewrite. `--accent` stays a neutral step: shadcn uses it for
+     passive menu hover, where firing the action colour would be wrong. */
   --background: var(--canvas);
   --foreground: var(--ink);
   --card: var(--surface);
   --card-foreground: var(--ink);
   --popover: var(--surface);
   --popover-foreground: var(--ink);
-  --primary: var(--ink);
-  --primary-foreground: var(--canvas);
+  --primary: var(--violet-to);
+  --primary-foreground: oklch(1 0 0);
   --secondary: var(--surface-sunk);
   --secondary-foreground: var(--ink);
   --muted: var(--surface-sunk);
   --muted-foreground: var(--ink-muted);
-  --accent-surface: var(--surface-sunk);
+  --accent-surface: var(--surface-raised);
   --accent-foreground: var(--ink);
   --destructive: var(--critical);
   --border: var(--line);
   --input: var(--line);
-  --ring: var(--ink);
+  --ring: var(--violet-glow);
   --radius: var(--radius-base);
 
   --sidebar: var(--surface);
   --sidebar-foreground: var(--ink);
-  --sidebar-primary: var(--ink);
-  --sidebar-primary-foreground: var(--canvas);
-  --sidebar-accent: var(--surface-sunk);
+  --sidebar-primary: var(--violet-to);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: var(--surface-raised);
   --sidebar-accent-foreground: var(--ink);
   --sidebar-border: var(--line);
-  --sidebar-ring: var(--ink);
+  --sidebar-ring: var(--violet-glow);
 
-  --chart-1: oklch(0.4882 0.2172 264.38);
-  --chart-2: oklch(0.5273 0.1371 150.07);
-  --chart-3: oklch(0.5534 0.1739 38.40);
-  --chart-4: oklch(0.4907 0.2412 292.58);
-  --chart-5: oklch(0.4968 0.2015 359.81);
+  --chart-1: var(--violet-glow);
+  --chart-2: var(--forge);
+  --chart-3: var(--positive);
+  --chart-4: var(--violet-text);
+  --chart-5: var(--critical);
 
-  /* Retained: `--brand` predates this system and is still referenced by the wordmark. */
-  --brand: var(--ink);
-
-  color-scheme: light dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: oklch(0.1479 0.0037 285.82);      /* #0B0B0D */
-    --surface: oklch(0.1934 0.0035 286.03);     /* #141417 */
-    --surface-sunk: oklch(0.1668 0.0034 285.9); /* #0F0F12 */
-
-    --ink: oklch(0.9506 0.0035 91.45);          /* #F2F0EC  17.28:1 on canvas */
-    --ink-muted: oklch(0.7175 0.0091 82.39);    /* #A8A29A   7.77:1 on canvas */
-    --ink-faint: oklch(0.6184 0.0146 82.39);    /* #8A857C   5.01:1 on surface */
-
-    --line: oklch(0.2764 0.0053 286.05);        /* #2A2A2F */
-    --line-strong: oklch(0.9506 0.0035 91.45);  /* offsets are drawn in light ink */
-
-    /* Lime holds up on both canvases, so it does not change. One accent, one value. */
-    --positive: oklch(0.8003 0.1821 151.71);    /* #4ADE80 */
-    --warning: oklch(0.8451 0.1552 84.93);      /* #FBBF24 */
-    --critical: oklch(0.7106 0.1661 22.22);     /* #F87171 */
-
-    --brand: var(--ink);
-  }
+  --brand: var(--forge);
 }
 
 @theme inline {
@@ -138,8 +123,8 @@
   --color-ink-faint: var(--ink-faint);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
-  --color-accent-action: var(--accent);
-  --color-accent-press: var(--accent-press);
+  --color-forge: var(--forge);
+  --color-violet-text: var(--violet-text);
   --color-positive: var(--positive);
   --color-warning: var(--warning);
   --color-critical: var(--critical);
@@ -151,12 +136,10 @@
   --color-border: var(--border);
   --color-brand: var(--brand);
 
-  /* Two families: Space Grotesk carries the personality, Public Sans carries the reading.
-     next/font sets both custom properties on <html>; the literal stacks are the fallback so
-     the app still renders in a sane face if the font request fails. */
-  --font-sans: var(--font-public-sans, ui-sans-serif, system-ui, sans-serif);
-  --font-display: var(--font-space-grotesk, var(--font-public-sans, ui-sans-serif, system-ui));
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* next/font sets these on <html>; the literal stacks are the fallback. */
+  --font-sans: var(--font-source-sans, ui-sans-serif, system-ui, sans-serif);
+  --font-display: var(--font-jakarta, var(--font-source-sans, ui-sans-serif, system-ui));
+  --font-mono: var(--font-jetbrains, ui-monospace, SFMono-Regular, Menlo, monospace);
   --font-heading: var(--font-display);
 
   --color-sidebar-ring: var(--sidebar-ring);
@@ -188,11 +171,11 @@
 
   --radius-sm: var(--radius-tight);
   --radius-md: var(--radius-base);
-  --radius-lg: var(--radius-base);
-  --radius-xl: var(--radius-block);
-  --radius-2xl: var(--radius-block);
-  --radius-3xl: var(--radius-block);
-  --radius-4xl: var(--radius-block);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-2xl: var(--radius-xl);
+  --radius-3xl: var(--radius-xl);
+  --radius-4xl: var(--radius-pill);
 }
 
 @layer base {
@@ -202,10 +185,18 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    /*
+     * The parent site's signature texture: a 32px indigo grid at 4% alpha, the same
+     * #6366f10a it uses. Fixed so it reads as the surface the page sits on rather than
+     * something that scrolls with the content.
+     */
+    background-image:
+      linear-gradient(oklch(0.5854 0.2041 277.12 / 4%) 1px, transparent 1px),
+      linear-gradient(90deg, oklch(0.5854 0.2041 277.12 / 4%) 1px, transparent 1px);
+    background-size: 32px 32px;
+    background-attachment: fixed;
   }
 
-  /* Display face on every heading, with the tracking the scale calls for. Set here rather
-     than per-component so a new page cannot forget it and quietly land in body type. */
   h1,
   h2,
   h3 {
@@ -213,72 +204,89 @@
     font-weight: 700;
   }
   h1 {
-    letter-spacing: -0.028em;
+    letter-spacing: -0.02em;
   }
   h2 {
-    letter-spacing: -0.02em;
+    letter-spacing: -0.015em;
   }
   h3 {
     letter-spacing: -0.01em;
   }
 
-  /* Money, counts and capacities are compared down a column. Proportional digits make
-     them jitter, and a number that jitters reads as a number that is not to be trusted. */
+  /*
+   * Every number goes through JetBrains Mono. Prices, seat counts, ticket codes, order
+   * references — anything a buyer or organizer compares down a column. Genuinely tabular, and
+   * a ticket code in mono reads as a code rather than as prose.
+   */
   [data-numeric],
   .numeric {
-    font-family: var(--font-display);
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum";
+    letter-spacing: -0.02em;
   }
 }
 
 @layer components {
   /*
-   * ── The block system ────────────────────────────────────────────────────
-   * Depth in this product is a solid offset, never a blur. `.block-edge` is the static
-   * form; `.block-press` adds the signature interaction — the surface slides into its own
-   * shadow on hover and sits flush when pressed. Transform and box-shadow only, so it
-   * composites without touching layout.
+   * ── Elevation ───────────────────────────────────────────────────────────
+   * Dark-on-dark shadows work mostly by darkening the gap beneath an element, so every level
+   * also steps the surface luminance. A panel that is only shadowed and not lightened
+   * disappears.
    */
-  .block-edge {
-    border: 1.5px solid var(--line-strong);
-    box-shadow: var(--block-shadow);
+  .surface-raised {
+    background-color: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-raised);
   }
 
-  .block-edge-raised {
-    border: 1.5px solid var(--line-strong);
-    box-shadow: var(--block-shadow-raised);
+  /** Level 3. One per screen — more and none of them read as focal. */
+  .surface-lit {
+    background-color: var(--surface);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-raised), var(--shadow-lit);
   }
 
-  .block-press {
-    transition-property: transform, box-shadow;
+  /** The signature interaction: lift into a coloured glow. Transform + shadow only. */
+  .lift {
+    transition-property: transform, box-shadow, background-color, border-color;
     transition-duration: var(--dur);
     transition-timing-function: var(--ease);
   }
-  .block-press:hover {
-    transform: translate(1px, 1px);
-    box-shadow: var(--block-shadow-pressed);
+  .lift:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-raised), var(--shadow-lit);
+    border-color: var(--line-strong);
   }
-  .block-press:active {
-    transform: translate(3px, 3px);
-    box-shadow: 0 0 0 var(--line-strong);
+  .lift:active {
+    transform: translateY(0) scale(0.99);
   }
 
-  .block-press-raised:hover {
-    transform: translate(2px, 2px);
-    box-shadow: var(--block-shadow-pressed);
+  /** The brand's primary fill. */
+  .grad-primary {
+    background-image: linear-gradient(135deg, var(--violet-from), var(--violet-to));
   }
-  .block-press-raised:active {
-    transform: translate(4px, 4px);
-    box-shadow: 0 0 0 var(--line-strong);
+
+  /**
+   * A soft radial bloom behind a focal element, matching the parent site's hero. Decorative
+   * and `aria-hidden` at every call site.
+   */
+  .bloom {
+    position: absolute;
+    border-radius: var(--radius-pill);
+    background: radial-gradient(circle, var(--violet-glow) 0%, transparent 70%);
+    opacity: 0.18;
+    filter: blur(64px);
+    pointer-events: none;
   }
 
   /*
    * ── Category colours ────────────────────────────────────────────────────
-   * Authored as plain CSS classes, not Tailwind utilities, and referenced from a static
-   * lookup map in src/lib/categories.ts. A Tailwind v4 `@theme` colour addressed as
-   * `bg-cat-${slug}` would be generated JIT, never appear in scanned source, and be purged
-   * — the styles would vanish in production and nowhere else.
+   * Hand-authored classes, referenced from a static map in src/lib/categories.ts. A Tailwind
+   * v4 colour addressed as `bg-cat-${slug}` is generated JIT, never appears in scanned source,
+   * and is purged silently in production and nowhere else.
+   *
+   * All nine carry ink text on the new canvas and clear 7.5:1.
    */
   .cat {
     background-color: var(--cat);
@@ -288,128 +296,67 @@
     background-color: var(--cat);
   }
   .cat-text {
-    color: var(--cat-ink);
+    color: var(--cat);
   }
 
   .cat-entertainment {
-    --cat: #b3005e;
-    --cat-fg: #ffffff;
-    --cat-ink: #b3005e;
+    --cat: #ff6fb0;
+    --cat-fg: #0a0b1e;
   }
   .cat-tech {
-    --cat: #1d4ed8;
-    --cat-fg: #ffffff;
-    --cat-ink: #1d4ed8;
+    --cat: #7ca5ff;
+    --cat-fg: #0a0b1e;
   }
   .cat-business {
-    --cat: #0f766e;
-    --cat-fg: #ffffff;
-    --cat-ink: #0f766e;
+    --cat: #5edccb;
+    --cat-fg: #0a0b1e;
   }
   .cat-workshop {
-    --cat: #6d28d9;
-    --cat-fg: #ffffff;
-    --cat-ink: #6d28d9;
+    --cat: #b79bff;
+    --cat-fg: #0a0b1e;
   }
   .cat-sports {
-    --cat: #ffb300;
-    --cat-fg: #0c0b0a;
-    --cat-ink: #8a5c00;
+    --cat: #ffc94d;
+    --cat-fg: #0a0b1e;
   }
   .cat-travel {
-    --cat: #15803d;
-    --cat-fg: #ffffff;
-    --cat-ink: #15803d;
+    --cat: #5fd98a;
+    --cat-fg: #0a0b1e;
   }
   .cat-community {
-    --cat: #c2410c;
-    --cat-fg: #ffffff;
-    --cat-ink: #c2410c;
+    --cat: #ff9257;
+    --cat-fg: #0a0b1e;
   }
   .cat-education {
-    --cat: #334155;
-    --cat-fg: #ffffff;
-    --cat-ink: #334155;
+    --cat: #9fb0c4;
+    --cat-fg: #0a0b1e;
   }
   .cat-other {
-    --cat: #1c1917;
-    --cat-fg: #ffffff;
-    --cat-ink: #1c1917;
+    --cat: #bdb8b0;
+    --cat-fg: #0a0b1e;
   }
 
-  @media (prefers-color-scheme: dark) {
-    .cat-entertainment {
-      --cat: #ff6fb0;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #ff6fb0;
-    }
-    .cat-tech {
-      --cat: #7ca5ff;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #7ca5ff;
-    }
-    .cat-business {
-      --cat: #5edccb;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #5edccb;
-    }
-    .cat-workshop {
-      --cat: #b79bff;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #b79bff;
-    }
-    .cat-sports {
-      --cat: #ffc94d;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #ffc94d;
-    }
-    .cat-travel {
-      --cat: #5fd98a;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #5fd98a;
-    }
-    .cat-community {
-      --cat: #ff9257;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #ff9257;
-    }
-    .cat-education {
-      --cat: #9fb0c4;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #9fb0c4;
-    }
-    .cat-other {
-      --cat: #bdb8b0;
-      --cat-fg: #0c0b0a;
-      --cat-ink: #bdb8b0;
-    }
-  }
-
-  /* Uppercase micro-label. Used for section eyebrows, table headers and status text. */
   .label-caps {
     font-family: var(--font-sans);
     font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.12em;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
     line-height: 1.2;
   }
 }
 
 /*
- * The block shift is the only motion in the product, which makes it the only thing to
- * remove here. Offsets and borders stay — they are structure, not decoration, and stripping
- * them would flatten the hierarchy rather than calm it.
+ * The lift-and-glow is the only motion in the product, which makes it the only thing to
+ * remove. Surfaces, borders and the grid stay — they are structure, and stripping them would
+ * flatten the hierarchy rather than calm it.
  */
 @media (prefers-reduced-motion: reduce) {
-  .block-press,
-  .block-press-raised {
+  .lift {
     transition: none;
   }
-  .block-press:hover,
-  .block-press:active,
-  .block-press-raised:hover,
-  .block-press-raised:active {
+  .lift:hover,
+  .lift:active {
     transform: none;
   }
 }

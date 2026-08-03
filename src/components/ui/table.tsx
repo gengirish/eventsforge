@@ -59,7 +59,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
       className={cn(
         // No zebra striping — DESIGN.md §4. Rows are separated by a hairline and the hover
         // step is the only fill, so a scanned column stays a column rather than a ladder.
-        "border-b border-[var(--line)] transition-colors duration-[var(--dur)] ease-[var(--ease)] hover:bg-[var(--surface-sunk)] has-aria-expanded:bg-[var(--surface-sunk)] data-[state=selected]:bg-[var(--surface-sunk)]",
+        "border-b border-[var(--line)] transition-colors duration-[var(--dur)] ease-[var(--ease)] hover:bg-[var(--surface-raised)] has-aria-expanded:bg-[var(--surface-raised)] data-[state=selected]:bg-[var(--surface-raised)]",
         className
       )}
       {...props}
@@ -72,7 +72,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "label-caps h-11 bg-[var(--surface-sunk)] px-3 text-left align-middle whitespace-nowrap text-[var(--ink-muted)] [&:has([role=checkbox])]:pr-0",
+        "label-caps h-11 bg-[var(--surface-sunk)] px-3.5 text-left align-middle whitespace-nowrap text-[var(--ink-muted)] [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
@@ -85,7 +85,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "px-3 py-3.5 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "px-3.5 py-3.5 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}

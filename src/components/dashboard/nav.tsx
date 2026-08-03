@@ -48,12 +48,12 @@ export function DashboardNav({
     // The dashboard is an app shell, so surface separation is a background step, not a hero
     // treatment (DESIGN.md §7.8): `surface` header against the `canvas` body, plus the 3px
     // ink rule that ties it to the public chrome.
-    <header className="border-b-[3px] border-[var(--line-strong)] bg-[var(--surface)]">
+    <header className="border-b border-[var(--line)] bg-[var(--surface)]">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-6 gap-y-3 px-5 py-3 sm:px-8">
         <div className="min-w-0">
           <Link
             href="/dashboard"
-            className="block truncate font-[family-name:var(--font-display)] text-base font-bold tracking-[-0.02em] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+            className="block truncate font-[family-name:var(--font-display)] text-base font-bold tracking-[-0.02em] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
           >
             {orgName}
           </Link>
@@ -81,12 +81,12 @@ export function DashboardNav({
                     href={item.href}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-base)] px-3 text-sm font-semibold whitespace-nowrap transition-colors duration-[var(--dur)] ease-[var(--ease)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none",
+                      "inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-base)] px-3 text-sm font-semibold whitespace-nowrap transition-colors duration-[var(--dur)] ease-[var(--ease)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none",
                       // Weight and a solid fill carry the active state alongside colour, so it
                       // survives a monochrome display and a colour-blind reader.
                       active
-                        ? "bg-[var(--ink)] text-[var(--canvas)]"
-                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-sunk)] hover:text-[var(--ink)]"
+                        ? "grad-primary text-white shadow-[0_1px_2px_oklch(0_0_0/40%)]"
+                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink)]"
                     )}
                   >
                     <Icon aria-hidden="true" className="size-4" />

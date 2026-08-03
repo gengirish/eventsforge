@@ -25,7 +25,7 @@ export default function TicketNotFound() {
           opening it again from the original message, or ask the organizer to resend it.
         </p>
         <div className="mt-8 flex justify-center">
-          <Button asChild variant="accent" size="lg">
+          <Button asChild variant="default" size="lg">
             <Link href="/">Browse upcoming events</Link>
           </Button>
         </div>

@@ -23,7 +23,7 @@ export default function EventNotFound() {
           The link may be mistyped, or the event may no longer be on sale.
         </p>
         <div className="mt-8 flex justify-center">
-          <Button asChild variant="accent" size="lg">
+          <Button asChild variant="default" size="lg">
             <Link href="/">Browse upcoming events</Link>
           </Button>
         </div>

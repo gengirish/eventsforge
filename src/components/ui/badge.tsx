@@ -9,26 +9,25 @@ import { cn } from "@/lib/utils"
  *
  * Status in this product is read at a venue door, in sunlight, on a cheap screen, and
  * sometimes by someone who cannot distinguish red from green. So a badge is always a **word
- * plus a colour**, never a bare dot, and the colour is carried by a 1.5px border and a 10%
- * fill rather than a saturated block — a wall of solid status pills competes with the
+ * plus a colour**, never a bare dot, and the colour is carried by a 1px border over a 12%
+ * fill rather than a saturated block — a wall of solid status pills would compete with the
  * category system, which is the one place saturated colour is allowed to shout.
  *
- * Radius is `tight`, not the old `rounded-4xl` pill: pills are reserved for filter chips and
- * live indicators (DESIGN.md §5), and a squarer badge sits better beside the blocky cards.
+ * Pill radius, matching the parent brand's chip geometry (DESIGN.md §5).
  */
 const badgeVariants = cva(
-  "group/badge label-caps inline-flex w-fit shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-tight)] border-[1.5px] px-2 py-1 whitespace-nowrap [&>svg]:pointer-events-none [&>svg]:size-3!",
+  "group/badge label-caps inline-flex w-fit shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-pill)] border px-2.5 py-1 whitespace-nowrap [&>svg]:pointer-events-none [&>svg]:size-3!",
   {
     variants: {
       variant: {
-        default: "border-[var(--line-strong)] bg-[var(--ink)] text-[var(--canvas)]",
-        outline: "border-[var(--line)] bg-transparent text-[var(--ink-muted)]",
+        default: "border-[var(--line-strong)] bg-[var(--surface-raised)] text-[var(--ink)]",
+        outline: "border-[var(--line-strong)] bg-transparent text-[var(--ink-muted)]",
         positive:
-          "border-[var(--positive)] bg-[color-mix(in_oklch,var(--positive),transparent_90%)] text-[var(--positive)]",
+          "border-[var(--positive)] bg-[color-mix(in_oklch,var(--positive),transparent_88%)] text-[var(--positive)]",
         warning:
-          "border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_90%)] text-[var(--warning)]",
+          "border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_88%)] text-[var(--warning)]",
         destructive:
-          "border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_90%)] text-[var(--critical)]",
+          "border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_88%)] text-[var(--critical)]",
         secondary: "border-[var(--line)] bg-[var(--surface-sunk)] text-[var(--ink-muted)]",
         /** Takes its colour from an ancestor `cat-*` class. Used for the category chip. */
         category: "border-transparent cat",

@@ -12,10 +12,11 @@ function Card({
       data-slot="card"
       data-size={size}
       className={cn(
-        // `ring-1 ring-foreground/10` was invisible on a near-white canvas — the exact
-        // "white card on white background" failure DESIGN.md §6 rules out. Depth here is a
-        // hard border plus a solid offset block, so a card reads as raised in both modes.
-        "group/card flex flex-col gap-(--card-spacing) overflow-hidden rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-card py-(--card-spacing) text-sm text-card-foreground shadow-[var(--block-shadow)] [--card-spacing:--spacing(5)] has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(4)] data-[size=sm]:has-data-[slot=card-footer]:pb-0",
+        // Level 2 elevation (DESIGN.md §6): the surface steps brighter than the canvas *and*
+        // casts a shadow. On a dark canvas a shadow alone does almost nothing — it darkens the
+        // gap beneath, which is invisible against near-black — so the luminance step is what
+        // actually separates the card from the page.
+        "group/card surface-raised flex flex-col gap-(--card-spacing) overflow-hidden rounded-[var(--radius-lg)] py-(--card-spacing) text-sm text-card-foreground [--card-spacing:--spacing(5)] has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(4)] data-[size=sm]:has-data-[slot=card-footer]:pb-0",
         className
       )}
       {...props}

@@ -111,7 +111,7 @@ export function TierPicker({
   return (
     // The one raised block on the page. This is where money is decided, so it is the surface
     // that sits highest — DESIGN.md §6 level 3, one per screen.
-    <div className="space-y-5 rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--surface)] p-5 shadow-[var(--block-shadow-raised)]">
+    <div className="space-y-5 rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)] p-5 shadow-[var(--shadow-raised)]">
       {/*
         The tier list stays visible and readable during checkout, but stops being interactive:
         changing the tier mid-form would silently invalidate the per-ticket fields already
@@ -128,7 +128,7 @@ export function TierPicker({
             <div
               key={tier.id}
               className={cn(
-                "rounded-[var(--radius-base)] border-[1.5px] transition-[border-color,background-color] duration-[var(--dur)] ease-[var(--ease)]",
+                "rounded-[var(--radius-base)] border transition-[border-color,background-color] duration-[var(--dur)] ease-[var(--ease)]",
                 // Selection is carried by the checked radio and the border weight, not by a
                 // colour alone — a monochrome or colour-blind reader still sees which row is
                 // active because the radio itself is filled.
@@ -155,7 +155,7 @@ export function TierPicker({
                   checked={checked}
                   disabled={disabled}
                   onChange={() => selectTier(tier)}
-                  className="mt-1 size-4 accent-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+                  className="mt-1 size-4 accent-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block font-[family-name:var(--font-display)] text-[17px] font-bold tracking-[-0.01em] [overflow-wrap:anywhere]">
@@ -187,7 +187,7 @@ export function TierPicker({
       </fieldset>
 
       {selected && range && checkingOut ? (
-        <div className="space-y-4 border-t-[1.5px] border-[var(--line)] pt-5">
+        <div className="space-y-4 border-t border-[var(--line)] pt-5">
           <p className="text-sm text-[var(--ink-muted)]">
             <span className="numeric font-bold text-[var(--ink)]">{quantity}</span> ×{" "}
             <span className="font-semibold text-[var(--ink)]">{selected.name}</span>
@@ -204,7 +204,7 @@ export function TierPicker({
           />
         </div>
       ) : selected && range ? (
-        <div className="space-y-4 border-t-[1.5px] border-[var(--line)] pt-5">
+        <div className="space-y-4 border-t border-[var(--line)] pt-5">
           <div className="space-y-2">
             <label htmlFor={`${groupId}-qty`} className="label-caps block text-[var(--ink-muted)]">
               Quantity
@@ -233,7 +233,7 @@ export function TierPicker({
                   if (!Number.isFinite(n)) return;
                   setQuantity(Math.min(Math.max(Math.trunc(n), range.min), range.max));
                 }}
-                className="numeric h-11 w-16 rounded-[var(--radius-base)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] px-2 text-center text-base font-bold focus-visible:border-[var(--line-strong)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+                className="numeric h-11 w-16 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface)] px-2 text-center text-base font-bold focus-visible:border-[var(--line-strong)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
               />
               <Button
                 type="button"
@@ -255,7 +255,7 @@ export function TierPicker({
 
           <Button
             type="button"
-            variant="accent"
+            variant="default"
             size="lg"
             className="w-full"
             onClick={() => setCheckingOut(true)}
@@ -264,7 +264,7 @@ export function TierPicker({
           </Button>
         </div>
       ) : (
-        <p className="rounded-[var(--radius-base)] border-[1.5px] border-dashed border-[var(--line)] px-4 py-6 text-center text-sm text-[var(--ink-muted)]">
+        <p className="rounded-[var(--radius-base)] border border-dashed border-[var(--line)] px-4 py-6 text-center text-sm text-[var(--ink-muted)]">
           No ticket type is on sale right now.
         </p>
       )}

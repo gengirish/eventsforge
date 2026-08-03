@@ -2,17 +2,36 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **Status: blueprint only.** [BLUEPRINT.md](BLUEPRINT.md) and
-> [prisma/schema.prisma](prisma/schema.prisma) exist; the app does not yet. This file
-> documents the conventions to build *into* the repo, so it will read as prescriptive until
-> phase 0 lands.
->
 > - **What to build and why** → [BLUEPRINT.md](BLUEPRINT.md)
 > - **Who builds it, in what order, and what runs in parallel** → [BUILD-PLAN.md](BUILD-PLAN.md)
+> - **The visual contract** → [DESIGN.md](DESIGN.md)
 > - **Subagent roles and their hard constraints** → [.claude/agents/](.claude/agents/)
 >
 > Before dispatching parallel subagents, read BUILD-PLAN.md §0 and §1 — agents are
 > partitioned by file ownership, and `prisma/` has exactly one writer.
+
+## What exists
+
+The money path is built end to end: discovery → event page → hold → Razorpay → mint →
+signed QR → wallet page → email. Landed under `src/`:
+
+| Area | Files |
+|---|---|
+| Inventory, checkout, promo, fees | `src/lib/{inventory,checkout,promo}.ts` |
+| Payment surface | `api/checkout/{hold,confirm}`, `api/webhooks/razorpay` |
+| Org / event / tier / field CRUD | `api/org/*`, `api/events/*` |
+| Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
+| Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
+
+**Not built yet — do not assume these exist when reading a doc comment that names them:**
+the scanner PWA (`/scan/*`) and `POST /api/tickets/*/checkin`; refunds (`/api/refunds/*`);
+every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints that
+`src/lib/checkout.ts` refers to by name; `src/lib/whatsapp-hub.ts`; PDF rendering;
+`/[city]` and `/[city]/[category]` discovery pages.
+
+`vercel.json` declares four crons but only `/api/cron/release-holds` has a handler — the
+other three (`reconcile-orders`, `event-reminder`, `post-event`) are scheduled against
+routes that 404. Add the handler in the same change as any work that depends on them.
 
 ## Commands
 
@@ -26,7 +45,7 @@ npm test                 # vitest run
 npx vitest run tests/unit/inventory.test.ts     # single unit test file
 npx vitest run -t "test name"                   # single test by name
 
-npm run test:e2e         # Playwright — boots its own dev server
+npm run test:e2e         # Playwright — boots its own dev server on :3100
 npx playwright test tests/e2e/checkout.spec.ts  # single spec
 npx playwright test -g "rejects duplicate scan" # single test by name
 
@@ -36,14 +55,21 @@ npm run db:seed          # prisma/seed.ts
 npm run db:studio
 ```
 
-CI runs, in order: **lint → typecheck → unit → build → e2e**. Match that sequence locally
-before pushing.
+CI (`.github/workflows/ci.yml`) runs **two** jobs, and green on one is not green on both:
 
-Env vars live in `.env.local` (not `.env`) — every `db:*` script and the Playwright config
-read that file explicitly. See BLUEPRINT.md §7 for the full variable list.
+- **bare** — every integration unset, `lint → typecheck → unit → build → e2e`. Proves the
+  `isXConfigured()` guards hold and the app boots on a fresh clone with no secrets.
+- **integration** — a throwaway Postgres 17 service container:
+  `migrate deploy → verify-constraints → unit → e2e`. Without it the DB-gated tests skip
+  themselves and CI reports green over the entire inventory concurrency suite.
 
-`scripts/*.mjs` maintenance scripts are dry-run by default and require `--execute` to write;
-run with `node --env-file=.env.local scripts/<name>.mjs`.
+Env vars live in `.env.local` (not `.env`) — every `db:*` script and `playwright.config.ts`
+read that file explicitly. See BLUEPRINT.md §7 for the full list.
+
+`scripts/*.mjs` are dry-run by default and require `--execute` to write; run with
+`node --env-file=.env.local scripts/<name>.mjs`. Three exist: `purge-e2e-records.mjs`,
+`verify-constraints.mjs` (asserts the DB-level CHECK/FK invariants, also run in CI),
+`verify-phase1.mjs`.
 
 ## Architecture
 
@@ -56,50 +82,126 @@ A route handler does four things and nothing else: parse → authorize → deleg
 `src/lib/` → shape the response. If a handler contains a `prisma.$transaction`, the logic is
 in the wrong file.
 
+Every handler is wrapped in `withApiErrors()` (`src/lib/auth.ts`), which is what makes
+"you cannot forget the session check" true: `requireRole()` *throws*, and the wrapper is the
+only thing that turns a throw into a response. It maps `AuthError` → 401/403, Prisma `P2002`
+→ 409, `P2025` → 404, and anything else → a generic 500 with the detail logged server-side.
+Handlers return via `apiOk(data)` / `apiError(message, status)` from the same module; the
+`ApiResponse<T>` discriminated union itself lives in `src/lib/api-response.ts`.
+
 ### Inventory — read this before touching TicketType
 
 `TicketType.quantityTotal / quantityHeld / quantitySold` are mutated **only** through
-`src/lib/inventory.ts`. Holds are taken with a single conditional UPDATE that Postgres
-serializes on the row:
+`src/lib/inventory.ts`. There are exactly three primitives and all three are one SQL
+statement, because Postgres serializes concurrent writers on the row and re-evaluates the
+`WHERE` clause against the committed row version (READ COMMITTED / EvalPlanQual):
 
 ```sql
 UPDATE "TicketType" SET "quantityHeld" = "quantityHeld" + $qty
 WHERE id = $id AND "quantityTotal" - "quantitySold" - "quantityHeld" >= $qty
 ```
 
-Zero rows affected means sold out. There is no lock, no retry loop, and no application-level
-mutex — do not add one. A `CHECK` constraint backs this at the DB level, so a bug that tries
-to oversell fails loudly instead of issuing a ticket for a seat that does not exist.
+Zero rows affected means sold out. Every seat *return* is likewise gated on a one-shot
+`Hold` state transition (`WHERE status = 'ACTIVE'`) **inside the same statement as the
+decrement** — that is what stops two reapers, or a reaper racing a release, from
+decrementing twice and silently overselling. There is no lock, no `SERIALIZABLE` retry loop,
+and no application-level mutex. Do not add one. `TicketType_quantity_check` (migration 0001)
+backs all of it at the DB level.
 
-`cron/release-holds` runs every minute and is a **safety net, not the primary path** — a hold
-is also released the moment its order is cancelled or fails.
+**Release-on-read is the primary path, not the cron.** Sub-daily Vercel crons need a Pro
+plan, so `reapExpiredHolds()` runs inline at the start of every `takeHold()` and every
+`getAvailability()`. `cron/release-holds` is a backstop. The inline call goes through
+`reapInline()`, which never throws — a failed backstop degrades to *staleness* (which can
+only under-report availability) rather than 500-ing a buyer over somebody else's corrupt
+tier.
+
+Reaps are scoped (`ReapScope.ticketTypeIds`) because the candidate set is
+`ORDER BY expiresAt ASC LIMIT 500`: unscoped, a sibling tier's backlog spends the whole
+batch and a completely free tier reports `SOLD_OUT`. The decrement is clamped
+`GREATEST(0, …)` and the clamp is *counted* (`ReapResult.tiersClamped`) — the clamp bounds
+the blast radius, the counter is what stops it from hiding corruption.
+
+`consumeHold(holdId, tx)` deliberately does **not** check `expiresAt`. An expired-but-
+unreaped hold still owns its seats, so converting them cannot oversell; reaping first would
+hand a paying buyer's seats to someone else.
 
 ### Payment — dual-path idempotency
 
-Modelled on `intelliforge-bootcamp/src/lib/sprint-payment.ts`. Payment is confirmed by two
-independent paths that must both stay idempotent:
+Payment is confirmed by two independent paths that must both stay idempotent:
 
 - `POST /api/webhooks/razorpay` — HMAC-verified against `RAZORPAY_WEBHOOK_SECRET`, authoritative;
 - `POST /api/checkout/confirm` — client fallback, verifies the `order|payment` signature or
   re-fetches the payment from Razorpay.
 
-Both funnel into `markOrderPaid()` in `src/lib/checkout.ts`, which **short-circuits when
-`status === "PAID"`**. Preserve that guard when editing — it is the only thing between a
-duplicate webhook and a double-issued ticket batch. Every Razorpay event id is also
-insert-first-process-second into `WebhookEvent` (unique index).
+Both funnel into `markOrderPaid()` in `src/lib/checkout.ts`.
 
-**Ticket minting is transactional with the status flip; delivery is best-effort.** An email
-or WhatsApp failure is written to `Order.deliveryError` and retried via
-`POST /api/admin/retry-delivery` — it must never roll back a paid order.
+**The guard is the conditional UPDATE, not the status read.** The `findUnique` at the top of
+`markOrderPaid()` that returns early on `status === "PAID"` is an *optimisation* for the tenth
+webhook retry — deleting it costs latency, not correctness. The actual guard is the first
+statement inside the transaction:
+
+```sql
+UPDATE "Order" SET status = 'PAID', … WHERE id = $1 AND status = 'PENDING' RETURNING id
+```
+
+Two callers racing both read `PENDING` from their own snapshot; only one gets `rowCount = 1`,
+and every mint is downstream of that claim. If you replace the claim with a read-then-write,
+you have reintroduced double-issuance. Third line of defence: `Ticket.code` is
+`${order.reference}-NN`, deterministic and unique-indexed, so a second batch is rejected by
+Postgres. Every Razorpay event id is also insert-first-process-second into `WebhookEvent`.
 
 **The payment transaction is a lock window.** `consumeHold()` holds the `TicketType` row lock
-until the caller commits, so everything inside that transaction blocks every concurrent buyer
-on that tier — measured, not theorised: a 6s body stalled all of them for 6s. Call
-`consumeHold()` last, mint with a single bulk `createMany`, and keep QR/PDF/email/HTTP
-strictly outside. See BLUEPRINT §4.2 "The payment transaction is a lock window".
+until the caller commits, so everything inside blocks every concurrent buyer on that tier —
+measured, not theorised: a 6s body stalled all of them for 6s. The body is exactly four
+statements, in this order, and nothing else:
 
-A ₹0 total skips Razorpay entirely and enters `markOrderPaid()` with `reason: 'FREE'`. Every
-downstream path treats free and paid orders identically.
+```
+1. claim    — one conditional UPDATE on "Order"
+2. mint     — ONE bulk createMany of "Ticket"
+3. answers  — persistAnswers (a loop of upserts, deliberately before the tier lock)
+4. consumeHold(holdId, tx)   ← LAST
+```
+
+Every row those statements write — ticket ids, tokens, codes, the whole `RegistrationAnswer`
+set — is computed *before* `$transaction(` opens. No QR, PDF, HTTP, email or blob upload may
+appear between the braces.
+
+**Minting is transactional with the status flip; delivery is best-effort.** `fulfillOrder()`
+runs after the commit, cannot throw, and writes failures to `Order.deliveryError` while
+leaving the tickets valid at `/t/[token]`. It dispatches through a registry
+(`setOrderDeliveryHandler`), not an import — `src/lib/ticket-delivery.ts` registers itself as
+a side effect of being imported from `src/instrumentation.ts`, so the money path never drags
+the email SDK into a checkout unit test.
+
+**When the seats are gone, escalate — never mint.** `consumeHold()` returning `HOLD_EXPIRED`
+/ `HOLD_EMPTY`, or an order with no hold at all, rolls the whole transaction back (order
+stays PENDING, no ticket exists, no counter moved) and then calls
+`escalateUnfulfillablePayment()`: the payment is recorded, `deliveryError` names the
+condition, and a PENDING full-value `Refund` row is queued.
+
+A ₹0 total skips Razorpay entirely and enters `markOrderPaid()` with `reason: 'FREE'`.
+`MarkPaidReason` is recorded for diagnostics only — **nothing downstream may branch on it**;
+free, webhook-confirmed, client-confirmed and manual orders must be indistinguishable to
+every later query, export and check-in.
+
+### Fees and promos
+
+Fee components are stored per order in paise and snapshotted from `Organization` at order
+time (`platformFeeBpsSnapshot`, `feeBearerSnapshot`). **Never recompute a historical fee from
+current org settings.** `computeOrderMoney()` is pure and is the whole of the rule:
+
+```
+platformFee = net === 0 ? 0 : roundHalfUp(net × bps / 10000) + flat × paidTicketCount
+total       = feeBearer === BUYER ? net + platformFee : net
+```
+
+The bps component is charged on the **discounted** subtotal; the flat component applies only
+to tickets on **paid** tiers; a net of zero carries no fee at all, which is what makes a 100%
+promo code skip the gateway instead of routing a buyer to Razorpay for ₹3. `ORGANIZER` fee
+bearing never changes the buyer's total — it comes out of `organizerNetPaise()`.
+
+Promo codes are redeemed at **order creation**, in the same transaction as the `Order` row,
+not at payment. Redeeming at payment fails after the buyer has already been charged.
 
 ### Check-in
 
@@ -113,13 +215,21 @@ WHERE id = $id AND "checkedInAt" IS NULL AND status = 'ISSUED'
 Zero rows affected → already scanned, and the scanner must show *when* and *by whom*, not a
 generic error. That distinction is the whole replay defence at the door.
 
-QR payload is `{ticketId}.{HMAC-SHA256(ticketId, TICKET_SIGNING_SECRET)}` — signed, not
-encrypted, and carries no PII. Rotating `TICKET_SIGNING_SECRET` invalidates every issued QR;
-the payload carries a key-version prefix so a rotation can accept both.
+QR payload is `{keyVersion}.{ticketId}.{HMAC-SHA256(keyVersion.ticketId)}` — signed, not
+encrypted, and carrying no PII. It is separate from `Ticket.token`, the bearer credential for
+the wallet page, which never appears in the QR. `TICKET_SIGNING_SECRET` accepts two shapes:
 
-The scanner PWA caches a signed manifest and queues check-ins in IndexedDB. Venue wifi is
-reliably bad — a scanner that stops working at the door is a worse failure than a
-double-entry.
+```
+"abc123…"                     → one key, version "v1" (what production holds)
+"v2:newsecret,v1:oldsecret"   → rotation in progress
+```
+
+The first entry signs; every entry verifies. Rotation is prepend → deploy → wait out the old
+QRs → drop. `signTicketQr()` returns `null` rather than throwing when no key is configured.
+
+The scanner PWA (not built) caches a signed manifest and queues check-ins in IndexedDB.
+Venue wifi is reliably bad — a scanner that stops working at the door is a worse failure than
+a double-entry.
 
 ### Multi-tenant isolation
 
@@ -133,25 +243,34 @@ away from being bypassed silently, and an explicit clause is greppable.
 
 ### Auth boundaries
 
-`src/middleware.ts` is the single choke point. Public: `/`, `/[city]`, `/e/*`, `/t/*`,
-`/o/*`, `/api/webhooks/*`, `/api/checkout/*`. Clerk-required: `/dashboard/*`, `/scan/*`, and
-the org-scoped API routes.
+`src/middleware.ts` decides exactly one thing: does this request need a signed-in Clerk user.
+It uses `createRouteMatcher`, but only for that question — **authorization never happens
+there**, because a path pattern that drifts from real routing leaves a route silently
+unguarded (BLUEPRINT §3.2 "Amended 2026-08-01"). Default posture is PUBLIC; the protected set
+is explicit and everything else falls through. Signed-out browsers get a redirect to
+`/sign-in`; signed-out API calls get the same JSON 401 shape as every other error.
 
-**Authentication is in middleware; authorization is in `requireRole()`** (`src/lib/auth.ts`).
-Clerk 7 deprecates `createRouteMatcher` because path patterns can diverge from Next's real
-routing, and an uncovered route would then be silently unguarded — see BLUEPRINT §3.2
-"Amended 2026-08-01" for the reasoning.
+Authorization is `requireRole()` in `src/lib/auth.ts`, called as the **first statement** of
+every protected handler:
 
-Every protected handler starts with `const session = await requireRole(req, "OWNER")`.
-`SCANNER` admins reach only `/scan/*` and `POST /api/tickets/*/checkin`; only `OWNER` may
-touch `/api/refunds/*`, `/api/org`, `/dashboard/billing`, and admin invites.
+```ts
+const session = await requireRole("MANAGER");   // no request argument
+```
 
-`grep -rn "requireRole" src/app/api/` enumerates every guarded route — a handler without one
-is visibly missing its guard. **When adding a new admin-only mutation, `requireRole()` is the
-first statement in the handler.**
+Roles are ranked, not compared for equality: `OWNER (3) > MANAGER (2) > SCANNER (1)`, so
+`requireRole("MANAGER")` admits OWNER and MANAGER. `requireRole("SCANNER")` is the "any
+admin" floor (used by `GET /api/org`). A new role added to the enum without a rank is a type
+error, not a silent bypass. The `Admin` row — not a Clerk session claim — is the source of
+truth for role and org, because claims are cached in the token and go stale for up to a
+minute after a demotion.
+
+`grep -rn "requireRole\|requireSession" src/app/api/` enumerates every guarded route; a
+handler without one is a visible omission. `POST /api/org/bootstrap` is the sole exception —
+its whole point is a Clerk user who has no `Admin` row yet — and it is rate-limited instead.
 
 Webhook and cron routes are public in middleware and verify themselves: cron checks
-`Authorization: Bearer ${CRON_SECRET}`, Razorpay checks its HMAC.
+`Authorization: Bearer ${CRON_SECRET}`, Razorpay checks its HMAC, `/api/admin/*` will check
+`ADMIN_SECRET`.
 
 Attendees have **no accounts**. A ticket is a bearer token at `/t/[token]` — 32 random bytes,
 unguessable, revocable by regeneration. Do not add attendee auth without revisiting
@@ -160,28 +279,56 @@ BLUEPRINT.md §2.
 ### Registration forms
 
 `RegistrationField` rows are **archived, never deleted** (`archivedAt`) — hard-deleting a
-field orphans answers already collected. The field schema is snapshotted onto
-`Order.formSnapshot` at checkout, and exports render from the snapshot, not the live field
-list. Validation Zod schemas are generated from the field list by
+field orphans answers already collected. `TicketType` follows the same rule. The field schema
+is snapshotted onto `Order.formSnapshot` at checkout, and exports render from the snapshot,
+not the live field list. Validation Zod schemas are generated from the field list by
 `src/lib/registration-forms.ts`; client and server call the same function so they cannot
 disagree.
+
+`Order.formSnapshot` also carries a `checkout` envelope (the ticket plan, attendee list and
+validated submission) — everything `markOrderPaid()` needs that a Razorpay webhook cannot
+possibly supply. `restoreForm()` parses non-strictly and strips it, so the snapshot round trip
+is unaffected; `tests/unit/checkout.test.ts` asserts that rather than assuming it.
 
 ### Notifications
 
 All outbound attendee communication goes through the single orchestrator
-`notify(recipient, type, data)` in `src/lib/notifications.ts`, which fans out to email
-(AgentMail) and WhatsApp (hub), respects opt-in, and writes a `NotificationLog` row.
-**Never call the AgentMail or WhatsApp client directly from a route or cron job.**
+`notify(recipient, type, message, context)` in `src/lib/notifications.ts`, which fans out to
+email (AgentMail) and WhatsApp, respects opt-in, and writes a `NotificationLog` row.
+**Never call the AgentMail client directly from a route or cron job.** It never throws —
+callers are payment paths where an exception is the expensive failure.
 
-The app holds no Meta secrets — it is tenant `events` of the central WhatsApp hub on Fly,
-reached through `src/lib/whatsapp-hub.ts`. The hub requires opt-in before it will send.
+The log row is written `PENDING` *before* the send and finalised `SENT`/`FAILED` after. A
+crash then leaves a visible "we may have sent this", which beats the opposite ordering's "a
+real email reached a real person and there is no record of it".
 
-### Fees
+WhatsApp is modelled but unimplemented: `deliverWhatsApp()` logs and returns `NOT_CONFIGURED`
+because `src/lib/whatsapp-hub.ts` does not exist. The app holds no Meta secrets — it is
+tenant `events` of the central hub on Fly, and the hub requires opt-in before it will send.
 
-Fee components are stored per order in paise and snapshotted from `Organization` at order
-time (`platformFeeBpsSnapshot`, `feeBearerSnapshot`). **Never recompute a historical fee from
-current org settings** — that is how organizers end up disputing numbers you cannot
-reproduce.
+## Testing
+
+`E2E_BYPASS_CLERK=1` swaps the middleware for a pass-through, because Playwright cannot drive
+Clerk's hosted UI. In that mode `src/lib/auth.ts` reads identity from an `x-e2e-clerk-user-id`
+header instead — behind **two** locks (`NODE_ENV !== "production"` *and* the flag), and even
+then the `Admin` row must already exist, so the bypass grants no role that was not seeded.
+Client components pick their stub through `NEXT_PUBLIC_E2E_BYPASS=1` — the `X / XClerk /
+XStub` component triple (`src/components/clerk-boundary.tsx`).
+
+`playwright.config.ts` and `tests/setup-env.ts` both **blank live credentials to `""` rather
+than deleting them** — `next dev` reads `.env.local` off disk itself, so a merely-absent key
+is read straight back. Live `rzp_live_…` keys and `AGENTMAIL_API_KEY` are withheld from every
+test run; a paid-cart spec would otherwise create real orders on a real merchant account, and
+fixture recipients on non-existent domains would hard-bounce against the sending domain.
+
+Tests that need a real dependency (`DATABASE_URL`, `RAZORPAY_KEY_SECRET`) are **skipped, not
+failed**, when it is absent — which is why the integration CI job exists.
+
+After running Playwright against a shared DB, purge test rows:
+`node --env-file=.env.local scripts/purge-e2e-records.mjs --execute`. Delete the
+*organization*, never just the orders: `Hold.orderId` is `ON DELETE SET NULL`, so an
+order-only cleanup leaves a CONSUMED orphan hold propping up `quantitySold` on a tier that no
+longer has a matching order — a permanently oversold event.
 
 ## Conventions
 
@@ -190,19 +337,22 @@ reproduce.
   with an explicit `timezone` column.
 - Phone: normalized to E.164 (`+91XXXXXXXXXX`).
 - Migrations: `prisma migrate deploy` in production, never `db push`.
-- Rate limiting: `rateLimitAsync()` from `src/lib/rate-limit.ts` on every public POST.
-  `/api/checkout/hold` is the DoS-shaped endpoint — it mutates inventory before any payment.
-- API responses use the `ApiResponse<T>` discriminated union from `src/lib/api-response.ts`.
+- Rate limiting: `rateLimitAsync()` from `src/lib/rate-limit.ts` on every public POST
+  (Upstash Redis when configured, in-memory otherwise). `/api/checkout/hold` is the
+  DoS-shaped endpoint — it mutates inventory before any payment. Use `getClientIp()`, which
+  prefers `x-vercel-forwarded-for` / `x-real-ip`; the leading entry of `x-forwarded-for` is
+  caller-controlled and rotating it would give an attacker a fresh bucket per request.
 - External clients expose `isXConfigured()` and return null config rather than throwing at
   import time, so the app boots with the integration unset. Check the guard before calling.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
   `src/lib/constants.ts`, not inlined in components.
-- Tests that need a real dependency are **skipped, not failed**, when it is absent.
-- After running Playwright against a shared DB, purge test rows:
-  `node --env-file=.env.local scripts/purge-e2e-records.mjs --execute`.
+- Styling is **Tailwind v4 only** — no CSS Modules, no CSS-in-JS, no inline `style` for
+  anything themeable. Category colours are static class strings in a lookup map; a class built
+  as `` `bg-cat-${slug}` `` is purged silently. See DESIGN.md.
 
 ## Related repos
 
 Patterns here are lifted from sibling IntelliForge projects — see BLUEPRINT.md appendix for
-the file-by-file list. `hrms-intelliforge` is Next 14 / React 18 / Prisma 5, a generation
-behind; copy its *logic* (rate-limit, notifications, PDF), not its stack choices.
+the file-by-file list. `intelliforge-bootcamp/src/lib/sprint-payment.ts` is the model for the
+dual-path payment idempotency. `hrms-intelliforge` is Next 14 / React 18 / Prisma 5, a
+generation behind; copy its *logic* (rate-limit, notifications, PDF), not its stack choices.

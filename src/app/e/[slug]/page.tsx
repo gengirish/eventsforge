@@ -181,7 +181,7 @@ export default async function EventPage({ params }: Props) {
             src={event.bannerUrl}
             alt={`Banner for ${event.title}`}
             priority
-            className="aspect-[16/7] w-full rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] object-cover shadow-[var(--block-shadow-raised)]"
+            className="aspect-[16/7] w-full rounded-[var(--radius-lg)] border border-[var(--line-strong)] object-cover shadow-[var(--shadow-raised)]"
           />
         ) : null}
 
@@ -208,7 +208,7 @@ export default async function EventPage({ params }: Props) {
             <span className="text-[var(--ink-muted)]">Organised by </span>
             <Link
               href={`/o/${event.org.slug}`}
-              className="font-semibold underline decoration-[1.5px] underline-offset-4 focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+              className="font-semibold underline decoration-[1.5px] underline-offset-4 focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
             >
               {event.org.name}
             </Link>
@@ -225,7 +225,7 @@ export default async function EventPage({ params }: Props) {
           <div className="min-w-0 space-y-8">
             <section
               aria-labelledby="when-where"
-              className="space-y-5 rounded-[var(--radius-block)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] p-6"
+              className="space-y-5 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-6"
             >
               <h2 id="when-where" className="sr-only">
                 When and where
@@ -284,7 +284,7 @@ export default async function EventPage({ params }: Props) {
               Tickets
             </h2>
             {ended ? (
-              <p className="rounded-[var(--radius-block)] border-[1.5px] border-dashed border-[var(--line)] px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
+              <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--line)] px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
                 This event has ended. Tickets are no longer on sale.
               </p>
             ) : (

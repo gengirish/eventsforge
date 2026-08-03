@@ -3,231 +3,228 @@
 The visual contract. Written before the rework so that "it drifted back to a default" is a
 diff against this file rather than a matter of opinion.
 
-**Direction, in one sentence:** bold colour-blocking on warm paper — black ink, a single
-electric-lime action colour, and a nine-hue category system, with depth carried by hard
-offset blocks instead of blurred shadows.
+**Direction, in one sentence:** EventsForge wears the IntelliForge brand — a deep navy canvas
+lit by an indigo→violet gradient, with amber as the signature highlight, soft glow depth, and
+pill geometry.
 
-**CSS strategy: Tailwind v4 only.** No CSS Modules, no CSS-in-JS, no inline `style` for
-anything themeable. Category colours are declared as **static** class strings in a lookup
-map — Tailwind v4 `@theme` utilities are generated JIT and a class built as
-`` `bg-cat-${slug}` `` is purged silently.
+**This replaces the previous light "colour-blocking on warm paper" system entirely.** Every
+value below was lifted from `intelliforge.tech`'s own stylesheet rather than approximated:
+`--color-background: #0a0b1e`, `--color-forge: #f59e0b`, `linear-gradient(135deg,#6366f1,#8b5cf6)`,
+Plus Jakarta Sans / Source Sans 3 / JetBrains Mono.
+
+**Dark only.** There is no light mode and no `prefers-color-scheme` branching. A single
+committed surface is the point of adopting a parent brand; two half-resolved ones is how a
+product ends up looking like neither.
+
+**CSS strategy: Tailwind v4 only.** Category colours stay **static** class strings — a v4
+`@theme` utility built as `` `bg-cat-${slug}` `` is generated JIT, never appears in scanned
+source, and is purged silently in production.
 
 ---
 
 ## 1. Visual Theme and Atmosphere
 
-Energetic, blocky, and confident. Dense enough that a listings page feels like a market with
-things actually happening, not a marketing site with three feature cards. The page is warm
-paper rather than SaaS white, the type is heavy and tightly tracked, and colour arrives in
-large flat areas rather than as tints and gradients.
+Engineered and premium, not playful. The canvas is near-black navy with a barely-there indigo
+grid and soft radial glows behind focal points — the same atmosphere as the parent site, which
+reads as "infrastructure that works" rather than "consumer marketplace".
 
-Nothing glows, nothing blurs, nothing fades into a gradient. If an element looks raised, it
-is because a solid block sits behind it, offset by a few pixels — the same logic as a
-screen-printed poster.
+Depth is **light**, not geometry: surfaces lift by getting fractionally brighter and by casting
+a coloured glow, never by hard borders or offset blocks. Nothing on this canvas has a 1.5px
+black outline.
+
+**The one deliberate exception is the ticket QR.** It sits on a solid white plate at full
+opacity, because it is scanned at a venue door in daylight by a cheap camera, and a QR on a
+dark translucent surface is a QR that fails when it matters most. Brand yields to the scanner
+exactly once, and this is where.
 
 ## 2. Colour Palette and Roles
 
-Light is primary. Dark is fully supported through `prefers-color-scheme`, not a class toggle
-(the app has no theme switcher).
+| Token | Value | Role |
+|---|---|---|
+| `--canvas` | `#0a0b1e` | Page background. The parent brand's exact `--color-background`. |
+| `--surface` | `#111827` | Cards, panels. Their `--color-navy-light`. |
+| `--surface-sunk` | `#080915` | Wells, table headers, inset areas. |
+| `--surface-raised` | `rgba(255,255,255,0.04)` | Overlay elevation on top of any surface. |
+| `--ink` | `#e5e7eb` | Primary text. 15.71:1 on canvas. |
+| `--ink-muted` | `#a8b0c0` | Secondary text, metadata. 8.93:1. |
+| `--ink-faint` | `#8a93a6` | Placeholders, disabled. 6.30:1 — still readable, unlike a true faint. |
+| `--line` | `rgba(255,255,255,0.08)` | Hairlines. |
+| `--line-strong` | `rgba(255,255,255,0.14)` | Container borders, focused inputs. |
+| `--violet-from` | `#4f46e5` | Primary gradient start. |
+| `--violet-to` | `#7c3aed` | Primary gradient end. |
+| `--violet-glow` | `#6366f1` | Glows, focus rings, grid lines. Never carries text. |
+| `--violet-text` | `#a685ff` | Violet *as text* on dark. 6.87:1. |
+| `--forge` | `#f59e0b` | **The signature.** Wordmark, key highlights, one accent per screen. |
+| `--positive` | `#00c758` | On sale, paid, checked in. 8.62:1. |
+| `--warning` | `#f99c00` | Low stock, expiring hold. 9.06:1. |
+| `--critical` | `#ff6568` | Sold out, failed, destructive. 6.77:1. |
 
-| Token | Light | Dark | Role |
-|---|---|---|---|
-| `--canvas` | `#F6F5F1` | `#0B0B0D` | Page background. Warm paper, never pure white. |
-| `--surface` | `#FFFFFF` | `#141417` | Cards, panels, sheets. |
-| `--surface-sunk` | `#EDEBE4` | `#0F0F12` | Wells, table headers, inactive tabs. |
-| `--ink` | `#0C0B0A` | `#F2F0EC` | Primary text, and the colour of every offset block. |
-| `--ink-muted` | `#56524C` | `#A8A29A` | Secondary text, metadata, helper copy. |
-| `--ink-faint` | `#8A857C` | `#726D65` | Placeholders, disabled labels. |
-| `--line` | `#DDD9D0` | `#2A2A2F` | Hairlines and container borders. |
-| `--line-strong` | `#0C0B0A` | `#F2F0EC` | Borders on blocks that carry an offset shadow. |
-| `--accent` | `#C6F24E` | `#C6F24E` | The one action colour. Always with `--ink` text on top. |
-| `--accent-press` | `#B2DE3A` | `#B2DE3A` | Accent, pressed. |
-| `--positive` | `#15803D` | `#4ADE80` | On sale, paid, checked in. |
-| `--warning` | `#B45309` | `#FBBF24` | Low stock, expiring hold. |
-| `--critical` | `#B91C1C` | `#F87171` | Sold out, failed, destructive. |
+**Why the gradient is not the brand's exact `#6366f1 → #8b5cf6`.** White on those measures
+4.47:1 and 4.23:1 — below 4.5:1, and button labels at 15px semibold do not qualify as WCAG
+large text. `#4f46e5 → #7c3aed` is one step darker on the same indigo→violet ramp, visually
+indistinguishable as a gradient on dark, and measures 6.29:1 and 5.70:1. The lighter brand
+values are retained for glows and for violet *text*, where they are measured the other way and
+pass comfortably.
 
-**Accent discipline.** Lime is the *action* colour and nothing else. It is used for primary
-buttons and for the "on sale" pulse. It is never a background wash, never a heading colour,
-never a border. One accent, used sparingly, reads as a decision; used everywhere it reads as
-a theme.
+**Two accents, two jobs.** Violet is the primary action — buttons, focus, selection. Amber is
+the signature — the wordmark, the one number worth looking at, the "on sale now" pulse. If a
+screen has two amber elements, one of them is wrong.
 
-**Category system** — nine hues, one per `EventCategory`. This is the memorable thing: a
-category is recognisable by its block before the label is read. Every pair meets 4.5:1 with
-its own foreground.
+**Category system** — nine hues, unchanged in intent from the previous system and re-measured
+against `#0a0b1e`. All nine carry **ink text** (`#0a0b1e`) and clear 7.5:1.
 
-| Category | Light | FG | Dark | FG |
-|---|---|---|---|---|
-| `ENTERTAINMENT` | `#B3005E` | white | `#FF6FB0` | ink |
-| `TECH` | `#1D4ED8` | white | `#7CA5FF` | ink |
-| `BUSINESS` | `#0F766E` | white | `#5EDCCB` | ink |
-| `WORKSHOP` | `#6D28D9` | white | `#B79BFF` | ink |
-| `SPORTS_FITNESS` | `#FFB300` | ink | `#FFC94D` | ink |
-| `TRAVEL_ADVENTURE` | `#15803D` | white | `#5FD98A` | ink |
-| `COMMUNITY` | `#C2410C` | white | `#FF9257` | ink |
-| `EDUCATION` | `#334155` | white | `#9FB0C4` | ink |
-| `OTHER` | `#1C1917` | white | `#BDB8B0` | ink |
+`ENTERTAINMENT #FF6FB0` · `TECH #7CA5FF` · `BUSINESS #5EDCCB` · `WORKSHOP #B79BFF`
+`SPORTS_FITNESS #FFC94D` · `TRAVEL_ADVENTURE #5FD98A` · `COMMUNITY #FF9257`
+`EDUCATION #9FB0C4` · `OTHER #BDB8B0`
 
 ## 3. Typography Rules
 
-Two families, one display and one workhorse. Neither is a reflex font.
+Three families, exactly as the parent brand ships them.
 
-- **Display — Space Grotesk**, weights 500/700. Headings, prices, numbers, nav brand. Its
-  odd `g`, `a` and single-storey `t` give the product a face; at 700 with tight tracking it
-  carries the blocky direction on its own.
-- **Body — Public Sans**, weights 400/500/600/700. Everything else. Chosen for legibility at
-  13–16px in dense tables and forms, where Space Grotesk gets noisy.
+- **Display — Plus Jakarta Sans**, 700/800. Headings and the wordmark.
+- **Body — Source Sans 3**, 400/600. Everything read rather than scanned.
+- **Mono — JetBrains Mono**, 500/700. **Every number**: prices, seat counts, ticket codes,
+  order references, dates. This replaces the previous system's use of the display face for
+  numerals and is a straight upgrade — JetBrains Mono is genuinely tabular, and a ticket code
+  in mono reads as a code rather than as prose.
 
 | Level | Family | Size (mobile → desktop) | Weight | Tracking | Leading |
 |---|---|---|---|---|---|
-| Display | Space Grotesk | 40px → 68px | 700 | `-0.035em` | 0.95 |
-| H1 | Space Grotesk | 30px → 40px | 700 | `-0.028em` | 1.05 |
-| H2 | Space Grotesk | 22px → 26px | 700 | `-0.02em` | 1.15 |
-| H3 | Space Grotesk | 17px → 19px | 700 | `-0.01em` | 1.25 |
-| Body-lg | Public Sans | 17px → 18px | 400 | `0` | 1.6 |
-| Body | Public Sans | 15px → 16px | 400 | `0` | 1.6 |
-| Small | Public Sans | 13px | 400/500 | `0` | 1.5 |
-| Label | Public Sans | 11px | 700 | `0.12em` uppercase | 1.2 |
-| Numeric | Space Grotesk | inherit | 500/700 | `0` | — |
-
-**Every price, count, capacity and date uses `tabular-nums`.** Money that jitters as it
-updates reads as untrustworthy, and this product is about money.
+| Display | Plus Jakarta Sans | 40px → 68px | 800 | `-0.03em` | 1.02 |
+| H1 | Plus Jakarta Sans | 30px → 40px | 700 | `-0.02em` | 1.1 |
+| H2 | Plus Jakarta Sans | 22px → 26px | 700 | `-0.015em` | 1.2 |
+| H3 | Plus Jakarta Sans | 17px → 19px | 700 | `-0.01em` | 1.3 |
+| Body | Source Sans 3 | 15px → 16px | 400 | `0` | 1.65 |
+| Small | Source Sans 3 | 13px | 400/600 | `0` | 1.5 |
+| Label | Source Sans 3 | 11px | 700 | `0.1em` uppercase | 1.2 |
+| Numeric | JetBrains Mono | inherit | 500/700 | `-0.02em` | — |
 
 ## 4. Component Stylings
 
-**Button — primary.** `--accent` fill, `--ink` text, weight 700, 1.5px `--line-strong`
-border, radius `base`, offset block `3px 3px 0 var(--ink)`.
-- hover: `translate(1px,1px)`, offset shrinks to `2px 2px`
-- active: `translate(3px,3px)`, offset `0 0`, `scale(0.99)`
-- focus-visible: 3px ring at `--ink` with 2px offset — the ring is never removed
-- disabled: `--surface-sunk` fill, `--ink-faint` text, no offset, no translate
+**Button — primary.** `linear-gradient(135deg, var(--violet-from), var(--violet-to))`, white
+text 600, **pill** radius, no border. Rest: `0 1px 2px rgba(0,0,0,.4)`. Hover:
+`translateY(-1px)` plus a violet glow `0 6px 20px -6px var(--violet-glow)`. Active:
+`translateY(0) scale(.98)`. Focus-visible: 3px `--violet-glow` ring at 2px offset.
 
-**Button — secondary.** `--surface` fill, `--ink` text and border, same offset mechanics.
-**Button — ghost.** No border, no offset; background steps to `--surface-sunk` on hover.
+**Button — signature.** Solid `--forge`, ink text. Same geometry. One per screen at most.
+**Button — outline.** Transparent fill, `--line-strong` border, ink text; hover raises to
+`--surface-raised`.
+**Button — ghost.** No border; hover background only.
+All sizes ≥44px tall. `sm` (36px) is for dense dashboard toolbars only.
 
-**Event card.** `--surface`, 1.5px `--line-strong` border, radius `block`, offset
-`4px 4px 0 var(--ink)`. A full-bleed category colour bar runs down the left edge at 6px. On
-hover the whole card shifts `2px 2px` and the offset halves. The date sits in its own
-bordered block, top-left, in Space Grotesk 700.
+**Card / panel.** `--surface`, 1px `--line`, radius `lg` (16px), `0 1px 3px rgba(0,0,0,.5)`.
+Interactive cards add a violet glow and `translateY(-2px)` on hover.
 
-**Category block.** Solid category fill, category foreground, radius `block`, label in
-Label style. Acts as a filter toggle on the landing page; selected state inverts to `--ink`
-fill with a 3px accent underline.
+**Event card.** As above plus a 3px full-height category bar down the left edge and, when there
+is no banner, a 56px category band. The date block is JetBrains Mono 700 on `--surface-sunk`.
 
-**Input.** `--surface`, 1.5px `--line`, radius `base`, 44px min height. Focus: border becomes
-`--line-strong` plus a 3px `--accent` ring. Errors: `--critical` border with the message
-below the field, never only at the top of the form.
+**Input.** `--surface-sunk`, 1px `--line`, radius `md` (12px), 44px min height, `text-base` at
+every breakpoint (under 16px triggers iOS zoom-on-focus that never reverses). Focus: border to
+`--line-strong` plus a 3px `--violet-glow` ring. Error: `--critical` border, message below the
+field.
 
-**Table.** Header row `--surface-sunk`, Label typography. Rows separated by 1px `--line`,
-no zebra striping. Row hover steps the background to `--surface-sunk`. Numeric columns are
-right-aligned and tabular.
+**Table.** Header `--surface-sunk` in Label style. Rows separated by 1px `--line`, no zebra.
+Hover raises to `--surface-raised`. Numeric columns right-aligned JetBrains Mono.
 
-**Badge / status.** Radius `tight`, Label typography, 1.5px border in its own colour at 30%
-plus a 10% fill. Status is always word + colour, never colour alone.
+**Badge.** Pill, Label style, 1px border in its own colour over a 12% fill. Status is always
+word + colour, never colour alone.
 
 ## 5. Layout Principles
 
 - Spacing scale: `4 · 8 · 12 · 16 · 24 · 32 · 48 · 64 · 96`. Nothing between.
-- Section rhythm on public pages: **64px** mobile, **96px** desktop. The style calls for
-  large blocks and generous gaps; cramped sections kill it.
-- Content width: 1200px public, 1440px dashboard. Text columns never exceed 68ch.
-- Grid: listings are 1 col → 2 col @768px → 3 col @1152px. Category blocks 2 → 3 → 5.
-- Radius scale, committed, four tiers only: `tight 6px`, `base 12px`, `block 24px`, `pill`.
-  `pill` is reserved for status dots and filter chips. Nothing else invents a radius.
+- Section rhythm: 64px mobile, 96px desktop.
+- Content width 1200px public, 1440px dashboard. Text columns ≤68ch.
+- Listings 1 → 2 @768px → 3 @1152px.
+- **Radius scale, four tiers:** `sm 8px` · `md 12px` · `lg 16px` · `xl 24px`, plus `pill`.
+  Pill is for buttons, chips and badges — that is the parent brand's geometry and it is not
+  optional. Surfaces use `lg`/`xl`. Nothing invents a fifth value.
 
 ## 6. Depth and Elevation
 
-There is no blur in this system. Four levels:
+Light, not geometry. Four levels:
 
-0. **Flush** — no border, no offset. Body text, table rows.
-1. **Outlined** — 1px `--line`. Static containers, form groups.
-2. **Block** — 1.5px `--line-strong` + `3px 3px 0` offset. Anything interactive.
-3. **Raised block** — 1.5px `--line-strong` + `4px 4px 0` offset. Event cards, the checkout
-   panel, the one primary CTA per screen.
+0. **Flush** — no border, no shadow. Body text, table rows.
+1. **Outlined** — 1px `--line`. Static containers.
+2. **Raised** — `--surface` + 1px `--line` + `0 1px 3px rgba(0,0,0,.5)`. Cards, panels.
+3. **Lit** — level 2 plus a coloured glow `0 8px 32px -8px var(--violet-glow)`. Reserved for
+   the one focal surface per screen: the ticket panel, the primary CTA, the checkout summary.
 
-Dark mode keeps the offsets but draws them in `--ink` (light in dark mode), so the block
-still reads. Surface separation in dark mode comes from luminance steps
-(`canvas → surface → surface-sunk`), because dark-on-dark shadows are invisible.
+Dark-on-dark drop shadows do most of their work by darkening the gap beneath an element, so
+each level also steps the surface luminance. A panel that is only shadowed and not lightened
+will disappear.
 
 ## 7. Do's and Don'ts
 
-1. **Do** give every event card its category colour on the left edge. It is the fastest
-   scan cue on a listings page and the reason the palette exists.
-2. **Don't** use lime for anything that is not an action. No lime headings, no lime borders.
-3. **Do** keep `tabular-nums` on every number a buyer or organizer might compare.
-4. **Don't** add a blurred `box-shadow` anywhere. If something needs elevation it gets an
-   offset block; if that looks wrong, it did not need elevation.
-5. **Do** state status as a word. "Sold out", not a red dot. The check-in screen and the
-   tier picker both depend on this being readable in bright sun on a cheap phone.
-6. **Don't** ship a control that does not work yet. City chips stay non-interactive text
-   until `/[city]` exists — a link that 404s is worse than an honest label.
-7. **Do** keep the 44×44px touch minimum on the tier stepper and every scanner control.
-   These are used one-handed at a venue door.
-8. **Don't** let the dashboard borrow the public hero rhythm. Dashboard surfaces open with
-   orientation and status, never a hero.
-9. **Do** respect `prefers-reduced-motion` — the block shift is the only motion in the
-   product and it must be removable.
+1. **Do** put the QR on solid white at full opacity. It is scanned in daylight; brand loses
+   here.
+2. **Don't** use amber for anything that is not the signature. No amber body text, no amber
+   borders, no second amber button.
+3. **Do** set every number in JetBrains Mono with `tabular-nums`.
+4. **Don't** reintroduce hard offset blocks or 1.5px black borders. That was the previous
+   system and mixing the two reads as an unfinished migration.
+5. **Do** keep the category bar on event cards — it is still the fastest scan cue on a
+   listings page, and the hues were re-measured against the new canvas.
+6. **Don't** ship a control that does not work yet. City chips stay non-interactive text until
+   `/[city]` exists.
+7. **Do** keep 44×44px touch targets on the tier stepper and every scanner control.
+8. **Don't** let a glow become decoration. One lit surface per screen; more and none of them
+   read as focal.
+9. **Do** respect `prefers-reduced-motion` — the lift-and-glow is the only motion and must be
+   removable.
 
 ## 8. Responsive Behaviour
 
-- Breakpoints: 375 / 768 / 1024 / 1440. 375px is a first-class target, not a fallback —
-  most Indian ticket traffic arrives from a shared WhatsApp link on a mid-range Android.
-- Public header collapses to brand + single action at <768px; the city selector drops out.
-- Dashboard nav becomes a horizontally scrollable tab strip under the header at <1024px,
-  with `scroll-snap` and no hidden overflow.
-- The `/e/[slug]` ticket panel is a sticky sidebar ≥1024px and a bottom-anchored summary bar
-  below it, so the price and the buy action are never scrolled away on a phone.
-- Touch targets ≥44×44px, spacing between adjacent targets ≥8px.
-- Tables never scroll the page horizontally; they scroll inside their own container.
+- Breakpoints 375 / 768 / 1024 / 1440. 375px is first-class — most traffic is a shared
+  WhatsApp link on a mid-range Android.
+- Public header collapses to wordmark + one action below 768px.
+- Dashboard nav becomes a horizontally scrolling snap strip below 1024px.
+- `/e/[slug]` ticket panel is sticky ≥1024px, inline below.
+- Touch targets ≥44×44px, ≥8px apart.
+- Tables scroll inside their own container; the page never scrolls sideways.
 
 ## 9. Agent Prompt Guide
 
 ```
-canvas #F6F5F1   surface #FFFFFF   surface-sunk #EDEBE4
-ink #0C0B0A      ink-muted #56524C ink-faint #8A857C
-line #DDD9D0     line-strong #0C0B0A
-accent #C6F24E   accent-press #B2DE3A
-positive #15803D warning #B45309   critical #B91C1C
-radius: tight 6px · base 12px · block 24px · pill 999px
-motion: 180ms cubic-bezier(0.2, 0, 0, 1), transform+box-shadow only
+canvas #0a0b1e   surface #111827   surface-sunk #080915
+ink #e5e7eb      ink-muted #a8b0c0 ink-faint #8a93a6
+line rgba(255,255,255,.08)   line-strong rgba(255,255,255,.14)
+gradient 135deg #4f46e5 → #7c3aed    glow #6366f1    violet-text #a685ff
+forge #f59e0b    positive #00c758    warning #f99c00   critical #ff6568
+radius: sm 8 · md 12 · lg 16 · xl 24 · pill 999
+motion: 180ms cubic-bezier(.2,0,0,1), transform + box-shadow only
 ```
 
-Paste-ready prompts:
+1. "Hero on `#0a0b1e` with a faint `#6366f10a` 32px grid and a violet radial glow behind the
+   headline: eyebrow Source Sans 3 11px/700 uppercase `.1em` `#a8b0c0`; headline Plus Jakarta
+   Sans 800 clamp(2.5rem,8vw,4.25rem) line-height 1.02 tracking -0.03em `#e5e7eb` max-width
+   14ch; body Source Sans 3 18px/1.65 `#a8b0c0` max-width 52ch; CTA pill filled
+   `linear-gradient(135deg,#4f46e5,#7c3aed)` white 600, hover translateY(-1px) with
+   `0 6px 20px -6px #6366f1`, 180ms."
 
-1. "Build the landing hero on `#F6F5F1`: eyebrow in Public Sans 11px/700 uppercase
-   letter-spacing 0.12em `#56524C`; headline in Space Grotesk 700 at 40px mobile → 68px
-   desktop, line-height 0.95, letter-spacing -0.035em, colour `#0C0B0A`, max-width 16ch;
-   supporting line Public Sans 18px/1.6 `#56524C` max-width 52ch; primary CTA fill
-   `#C6F24E`, text `#0C0B0A` 700, border 1.5px `#0C0B0A`, radius 12px, box-shadow
-   `3px 3px 0 #0C0B0A`, hover translate(1px,1px) shadow `2px 2px 0`, 180ms."
+2. "Event card: `#111827`, 1px `rgba(255,255,255,.08)`, radius 16px, shadow
+   `0 1px 3px rgba(0,0,0,.5)`; 3px full-height category bar on the left; date block JetBrains
+   Mono 700 28px on `#080915` radius 8px; title Plus Jakarta Sans 700 19px tracking -0.01em;
+   meta Source Sans 3 13px `#a8b0c0`; price JetBrains Mono 700; hover translateY(-2px) plus
+   `0 8px 32px -8px #6366f1`."
 
-2. "Build an event card: `#FFFFFF`, border 1.5px `#0C0B0A`, radius 24px, box-shadow
-   `4px 4px 0 #0C0B0A`, 6px full-height category bar on the left edge using the static
-   category class; date block top-left in Space Grotesk 700 20px tabular-nums; title
-   Space Grotesk 700 19px letter-spacing -0.01em; venue and city Public Sans 13px
-   `#56524C`; price row Space Grotesk 500 tabular-nums; hover translate(2px,2px) with
-   box-shadow `2px 2px 0 #0C0B0A` over 180ms."
+3. "Ticket panel: `#111827`, 1px `rgba(255,255,255,.14)`, radius 24px, glow
+   `0 8px 32px -8px #6366f1`, sticky top 32px ≥1024px. Tier rows are native radios with 44px
+   hit areas, name Plus Jakarta Sans 700 17px, price right-aligned JetBrains Mono 700, sold-out
+   rows `#ff6568` plus the word 'Sold out'."
 
-3. "Build the tier picker panel: `#FFFFFF`, border 1.5px `#0C0B0A`, radius 24px, box-shadow
-   `4px 4px 0 #0C0B0A`, sticky at top 32px ≥1024px. Each tier is a native radio row with a
-   44px hit area, name in Space Grotesk 700 17px, price right-aligned tabular-nums,
-   availability in Public Sans 13px `#56524C`; sold-out rows use `#B91C1C` text plus the
-   word 'Sold out' and `aria-disabled`."
+4. "Ticket QR plate: solid `#ffffff`, radius 12px, 16px padding, 224px square minimum, centred
+   on `#111827`. No opacity, no blend mode, no dark QR modules on a tinted plate — it is
+   scanned in daylight."
 
-4. "Build the dashboard events table: header row `#EDEBE4` with Public Sans 11px/700
-   uppercase letter-spacing 0.12em; body rows separated by 1px `#DDD9D0`, no zebra; hover
-   background `#EDEBE4`; status as a badge with radius 6px, 1.5px border in its own colour;
-   sold/capacity column right-aligned Space Grotesk 500 tabular-nums."
-
-5. "Build the category filter strip: 9 blocks, each solid in its category colour with its
-   own foreground, radius 24px, Public Sans 11px/700 uppercase letter-spacing 0.12em,
-   min-height 44px, `aria-pressed` toggle; selected inverts to `#0C0B0A` fill with a 3px
-   `#C6F24E` bottom border; all class names static, never interpolated."
+5. "Dashboard table: header `#080915` Source Sans 3 11px/700 uppercase `.1em` `#a8b0c0`; rows
+   split by 1px `rgba(255,255,255,.08)`, no zebra; hover `rgba(255,255,255,.04)`; status as a
+   pill badge with 1px border in its own colour over a 12% fill; sold/capacity right-aligned
+   JetBrains Mono 500."
 ```
 
 ---
 
-**Replacing placeholder content:** event banners currently fall back to a flat category
-block when `bannerUrl` is null — that is intentional, not a placeholder. Real organizer
-banners land through Vercel Blob and should be 16:7. The only true placeholder is the
-wordmark, which is set in Space Grotesk 700 and should be replaced with a real logotype
-before launch.
+**Replacing placeholder content:** the wordmark is set in Plus Jakarta Sans 800 with "Forge" in
+`--forge`, mirroring intelliforge.tech. Swap for the real logotype when there is one. The
+category-block banner fallback is intentional, not a placeholder — real organizer banners land
+through Vercel Blob at 16:7.

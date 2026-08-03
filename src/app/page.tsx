@@ -51,10 +51,14 @@ export default async function Home() {
           milder version of. The measure is capped at ~14ch so the display face breaks into
           three heavy lines and reads as a poster rather than a paragraph.
         */}
-        <section className="grid gap-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-end">
-          <div className="space-y-6">
+        <section className="relative grid gap-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-end">
+          {/* The parent site's signature: a soft violet bloom behind the headline. Purely
+              atmospheric, so it is hidden from assistive tech and sits behind everything. */}
+          <span aria-hidden="true" className="bloom -top-24 -left-16 size-[26rem]" />
+
+          <div className="relative space-y-6">
             <p className="label-caps text-[var(--ink-muted)]">Ticketing for India</p>
-            <h1 className="max-w-[14ch] text-[clamp(2.5rem,8vw,4.25rem)] leading-[0.95] font-bold tracking-[-0.035em] text-balance">
+            <h1 className="max-w-[14ch] text-[clamp(2.5rem,8vw,4.25rem)] leading-[1.02] font-extrabold tracking-[-0.03em] text-balance">
               Sell tickets, scan at the door.
             </h1>
             <p className="max-w-[52ch] text-lg leading-relaxed text-[var(--ink-muted)] text-pretty">
@@ -62,7 +66,7 @@ export default async function Home() {
               registration details you need. Free events stay free.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
-              <Button asChild variant="accent" size="lg">
+              <Button asChild variant="default" size="lg">
                 <Link href="/dashboard">Publish your event</Link>
               </Button>
               <span className="text-sm text-[var(--ink-muted)]">
@@ -72,12 +76,13 @@ export default async function Home() {
           </div>
 
           {/*
-            The proof block. Three numbers in the display face, stacked in an ink block — the
-            one place on the page where the palette inverts, which is what stops the hero
-            from being a wall of paper. aria-hidden nothing here: these are real claims and a
-            screen reader should read them.
+            The proof block. Three numbers in JetBrains Mono, and the one place amber appears
+            on this page besides the wordmark — DESIGN.md §2 caps the signature at one use per
+            screen, and a real number is worth more than a decorative accent.
+
+            Nothing is aria-hidden: these are real claims and a screen reader should read them.
           */}
-          <dl className="grid grid-cols-3 gap-px overflow-hidden rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--line-strong)] shadow-[var(--block-shadow-raised)]">
+          <dl className="relative grid grid-cols-3 gap-px overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--line)] shadow-[var(--shadow-raised)]">
             {[
               // Every one of these is derived from something real — the city list, the
               // category enum, and the feed that is rendered directly below. A hero stat
@@ -86,15 +91,13 @@ export default async function Home() {
               { k: String(CATEGORIES.length), l: "categories" },
               { k: String(events.length), l: "on sale now" },
             ].map((stat) => (
-              <div key={stat.l} className="bg-[var(--ink)] px-4 py-6 text-center">
+              <div key={stat.l} className="bg-[var(--surface)] px-4 py-6 text-center">
                 <dt className="sr-only">{stat.l}</dt>
                 <dd>
-                  <span className="numeric block text-[32px] leading-none font-bold text-[var(--accent)]">
+                  <span className="numeric block text-[32px] leading-none font-bold text-[var(--forge)]">
                     {stat.k}
                   </span>
-                  <span className="label-caps mt-2 block text-[var(--canvas)] opacity-70">
-                    {stat.l}
-                  </span>
+                  <span className="label-caps mt-2 block text-[var(--ink-muted)]">{stat.l}</span>
                 </dd>
               </div>
             ))}
@@ -122,7 +125,7 @@ export default async function Home() {
             {CITIES.map((city) => (
               <li
                 key={city.slug}
-                className="label-caps rounded-[var(--radius-pill)] border-[1.5px] border-[var(--line)] px-3 py-2 text-[var(--ink-muted)]"
+                className="label-caps rounded-[var(--radius-pill)] border border-[var(--line)] px-3 py-2 text-[var(--ink-muted)]"
               >
                 {city.label}
               </li>
@@ -133,17 +136,24 @@ export default async function Home() {
           </p>
         </section>
 
-        {/* Closing CTA. One job: convert an organizer who scrolled the whole feed. */}
-        <section className="rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--ink)] px-6 py-12 shadow-[var(--block-shadow-raised)] sm:px-12 sm:py-16">
-          <div className="max-w-[46ch] space-y-5">
-            <h2 className="text-[clamp(1.75rem,4vw,2.5rem)] leading-[1.05] tracking-[-0.028em] text-[var(--canvas)] text-balance">
+        {/*
+          Closing CTA. One job: convert an organizer who scrolled the whole feed.
+
+          Under the old light system this inverted to an ink block. On a dark canvas there is
+          nothing to invert *to* — so it lifts instead, using level 3 elevation and a violet
+          bloom. This is the one lit surface on the page (DESIGN.md §6).
+        */}
+        <section className="surface-lit relative overflow-hidden rounded-[var(--radius-xl)] px-6 py-12 sm:px-12 sm:py-16">
+          <span aria-hidden="true" className="bloom -top-32 -right-24 size-[30rem]" />
+          <div className="relative max-w-[46ch] space-y-5">
+            <h2 className="text-[clamp(1.75rem,4vw,2.5rem)] leading-[1.1] tracking-[-0.02em] text-balance">
               Running something? Put it on sale today.
             </h2>
-            <p className="text-[var(--canvas)]/75">
+            <p className="text-[var(--ink-muted)]">
               Create an event, add your tiers, publish. Payments settle to your account and
               every ticket carries a signed QR your staff can scan offline.
             </p>
-            <Button asChild variant="accent" size="lg">
+            <Button asChild variant="default" size="lg">
               <Link href="/dashboard">Start selling</Link>
             </Button>
           </div>

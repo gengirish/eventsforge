@@ -65,7 +65,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="rounded-[var(--radius-block)] border-[1.5px] border-dashed border-[var(--line)] px-6 py-14 text-center">
+    <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--line)] px-6 py-14 text-center">
       <h2 className="text-[19px] tracking-[-0.01em]">{title}</h2>
       <p className="mx-auto mt-2 max-w-md text-sm text-[var(--ink-muted)]">{description}</p>
       {action ? <div className="mt-6 flex justify-center">{action}</div> : null}
@@ -78,7 +78,7 @@ export function ErrorPanel({ title, detail }: { title: string; detail?: string }
   return (
     <div
       role="alert"
-      className="flex gap-3 rounded-[var(--radius-base)] border-[1.5px] border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm"
+      className="flex gap-3 rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm"
     >
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--critical)]" />
       <div>
