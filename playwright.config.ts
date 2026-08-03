@@ -35,6 +35,53 @@ function loadEnvLocal(): Record<string, string> {
 
 const localEnv = loadEnvLocal();
 
+/**
+ * Strip live Razorpay credentials before they reach the dev server.
+ *
+ * `tests/setup-env.ts` does exactly this for Vitest and explains why; this is the same control
+ * for the e2e suite, which needed it the moment `/api/checkout/hold` existed. That route calls
+ * `attachRazorpayOrder()` for any non-zero cart, which calls the real Orders API. With
+ * `rzp_live_…` in the environment, a single e2e run against a paid event would create real
+ * orders on a real merchant account, and the evidence would surface in a settlement report
+ * rather than in CI.
+ *
+ * What the suite gets instead is `isRazorpayConfigured() === false`, which is a *better* test
+ * surface, not a worse one: the paid path's refusals (503 NOT_CONFIGURED, and confirm failing
+ * closed when it cannot verify) are exactly the branches that must never fall open, and the
+ * free path — which skips the gateway entirely by design — is unaffected.
+ *
+ * The webhook secret is forced to a fixed value rather than dropped: signature verification is
+ * pure HMAC with no network call, so the tests sign their own payloads and prove the receiver
+ * rejects a forgery. A test-mode key pair (`rzp_test_…`) is left alone.
+ */
+const LIVE_KEY_PREFIX = "rzp_live_";
+const hasLiveKeys = (localEnv.RAZORPAY_KEY_ID ?? localEnv.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? "").startsWith(
+  LIVE_KEY_PREFIX
+);
+
+if (hasLiveKeys) {
+  // **Set to empty, do not delete.** Deleting these keys from the object below achieves
+  // nothing: `next dev` loads `.env.local` from disk on its own (it prints
+  // "Environments: .env.local" on boot), so a key merely absent here is read straight off the
+  // filesystem anyway. The first version of this guard did delete them, and the paid-cart
+  // spec caught it — the route returned 502 GATEWAY_ERROR, meaning `isRazorpayConfigured()`
+  // was true and a live Orders API call had actually been attempted.
+  //
+  // An explicit empty string wins because Next gives precedence to variables already present
+  // in `process.env` over anything in a `.env` file, and `getRazorpayConfig()` treats "" as
+  // absent (`if (!keyId || !keySecret) return null`).
+  localEnv.RAZORPAY_KEY_ID = "";
+  localEnv.NEXT_PUBLIC_RAZORPAY_KEY_ID = "";
+  localEnv.RAZORPAY_KEY_SECRET = "";
+  console.warn(
+    "[e2e] Live Razorpay credentials detected and withheld from the dev server. " +
+      "The gateway is unconfigured for this run; supply rzp_test_ keys to exercise it."
+  );
+}
+
+/** Shared with the specs through the same name, so both sides sign with one value. */
+export const E2E_WEBHOOK_SECRET = "e2e_webhook_secret";
+
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: true,
@@ -62,8 +109,8 @@ export default defineConfig({
       // pick the *Stub variant of the X / XClerk / XStub component triple.
       E2E_BYPASS_CLERK: "1",
       NEXT_PUBLIC_E2E_BYPASS: "1",
-      RAZORPAY_WEBHOOK_SECRET:
-        localEnv.RAZORPAY_WEBHOOK_SECRET || "e2e_webhook_secret",
+      // Fixed, never the real one: the specs sign payloads with this exact value.
+      RAZORPAY_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET,
       TICKET_SIGNING_SECRET:
         localEnv.TICKET_SIGNING_SECRET || "e2e_ticket_signing_secret",
     },

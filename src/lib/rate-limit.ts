@@ -63,7 +63,26 @@ export async function rateLimitAsync(
   return success;
 }
 
+/**
+ * The client address to rate-limit on.
+ *
+ * **`x-forwarded-for` is caller-controlled and must not be trusted first.** It is a list that
+ * each proxy appends to, so the leading entry is whatever the original client sent — including
+ * a client that invented it. Reading `split(",")[0]` (which this did) lets an attacker rotate
+ * a header value per request and get a fresh bucket every time, which makes the limiter on
+ * `/api/checkout/hold` decorative: that endpoint reserves real inventory before any payment,
+ * so a bypass is a way to hold an event sold out for free.
+ *
+ * On Vercel, `x-vercel-forwarded-for` is set by the platform and cannot be spoofed by the
+ * caller, so it is preferred; `x-real-ip` is the equivalent behind most other proxies. The
+ * `x-forwarded-for` fallback is kept last for local development, where nothing sets either and
+ * where the e2e suite uses it deliberately to give each spec its own bucket.
+ */
 export function getClientIp(req: Request): string {
+  const platform =
+    req.headers.get("x-vercel-forwarded-for") ?? req.headers.get("x-real-ip");
+  if (platform?.trim()) return platform.trim();
+
   const forwarded = req.headers.get("x-forwarded-for");
   return forwarded?.split(",")[0]?.trim() || "unknown";
 }

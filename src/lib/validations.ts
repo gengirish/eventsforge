@@ -290,6 +290,108 @@ export const tierUpdateSchema = z
 export type TierUpdateInput = z.infer<typeof tierUpdateSchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Checkout — the only schemas here that parse input from an anonymous caller
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Everything below is stricter than the organizer schemas above, for one reason: an
+ * unauthenticated stranger on the public internet posts it, and `/api/checkout/hold` mutates
+ * inventory before any money changes hands. Bounds are the cheapest layer of the DoS defence
+ * — the rate limiter is the next one, and `takeHold()`'s conditional UPDATE is the last.
+ *
+ * Note what is deliberately *not* here: prices, fees, totals, orgId. The client sends what it
+ * wants to buy and who it is; every number is computed server-side from the tier rows
+ * (`computeOrderMoney`). A price arriving in a request body is a price a buyer can edit.
+ */
+
+/** E.164, matching the phone convention in CLAUDE.md. Optional throughout checkout. */
+const phoneSchema = z
+  .string()
+  .trim()
+  .regex(/^\+[1-9]\d{7,14}$/, "Enter a phone number in international format, e.g. +919876543210");
+
+const buyerSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(120, "Name is too long"),
+  email: z.string().trim().toLowerCase().email("Enter a valid email address").max(200),
+  phone: phoneSchema.optional().nullable(),
+});
+
+/**
+ * Per-line and per-cart caps. `maxPerOrder` on the tier is the real limit and `takeHold()`
+ * enforces it against the row; these exist so an absurd payload is rejected before it reaches
+ * a query at all.
+ */
+const cartItemSchema = z.object({
+  ticketTypeId: z.string().min(1, "Ticket type is required"),
+  quantity: z
+    .number()
+    .int("Quantity must be a whole number")
+    .min(1, "Quantity must be at least 1")
+    .max(50, "That is more tickets than any tier allows in one order"),
+});
+
+export const checkoutHoldSchema = z.object({
+  eventId: z.string().min(1, "Event is required"),
+  buyer: buyerSchema,
+  items: z
+    .array(cartItemSchema)
+    .min(1, "Choose at least one ticket")
+    .max(20, "Too many ticket types in one order"),
+  /**
+   * Registration answers, passed through untouched. Shape is per-event and unknowable here —
+   * `validateSubmission()` in src/lib/registration-forms.ts builds the real schema from the
+   * event's live `RegistrationField` rows, and `createPendingOrder` calls it before any seat
+   * is reserved.
+   */
+  form: z
+    .object({
+      order: z.unknown().optional(),
+      tickets: z.array(z.unknown()).max(1000).optional(),
+    })
+    .optional(),
+  attendees: z
+    .array(
+      z.object({
+        name: z.string().trim().max(120).optional().nullable(),
+        email: z.string().trim().toLowerCase().email().max(200).optional().nullable(),
+        phone: phoneSchema.optional().nullable(),
+      })
+    )
+    .max(1000)
+    .optional(),
+  promoCode: z.string().trim().max(64).optional().nullable(),
+});
+
+export type CheckoutHoldInput = z.infer<typeof checkoutHoldSchema>;
+
+/**
+ * The client fallback. Razorpay's Checkout handler hands back exactly these three fields, in
+ * this casing — they are kept snake_case because renaming them at the boundary is one more
+ * place a typo goes unnoticed until a real payment fails to confirm.
+ *
+ * All three are optional together: a ₹0 order never sees Razorpay and confirms on `orderId`
+ * alone (§4.7). When they are absent on a *paid* order the handler does not trust the caller —
+ * it re-fetches the payment from the gateway.
+ */
+export const checkoutConfirmSchema = z
+  .object({
+    orderId: z.string().min(1, "Order is required"),
+    razorpay_order_id: z.string().trim().min(1).max(200).optional(),
+    razorpay_payment_id: z.string().trim().min(1).max(200).optional(),
+    razorpay_signature: z.string().trim().min(1).max(500).optional(),
+  })
+  .refine(
+    (v) =>
+      // Either none of the gateway fields, or the order/payment pair. A signature on its own
+      // is meaningless and a payment id without an order id cannot be checked against the row.
+      (!v.razorpay_order_id && !v.razorpay_payment_id && !v.razorpay_signature) ||
+      Boolean(v.razorpay_order_id && v.razorpay_payment_id),
+    { message: "Provide both razorpay_order_id and razorpay_payment_id", path: ["razorpay_payment_id"] }
+  );
+
+export type CheckoutConfirmInput = z.infer<typeof checkoutConfirmSchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
