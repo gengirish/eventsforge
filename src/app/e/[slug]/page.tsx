@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BadgeCheck, CalendarDays, Clock, MapPin, Video } from "lucide-react";
 import { formatEventWindow, zoneLabel } from "@/components/format";
+import { hasUnsupportedField, loadEventFormFields } from "@/components/public/checkout-data";
 import { loadPublicEvent } from "@/components/public/data";
 import { EventBanner } from "@/components/public/event-card";
 import { eventDescription, eventJsonLd, jsonLdScript } from "@/components/public/jsonld";
@@ -148,6 +149,11 @@ export default async function EventPage({ params }: Props) {
   const event = await loadPublicEvent(slug);
   if (!event) notFound();
 
+  // The registration questions this event asks at checkout. Loaded here so the form renders
+  // from the same `FormFieldDef[]` the server validates against — client and server cannot
+  // disagree about what was asked (src/lib/registration-forms.ts).
+  const fields = await loadEventFormFields(event.id);
+
   // Resolved in the loader against the same `now` that decided each tier's sale state, rather
   // than from a second `Date.now()` here — one clock per render.
   const ended = event.ended;
@@ -282,7 +288,14 @@ export default async function EventPage({ params }: Props) {
                 This event has ended. Tickets are no longer on sale.
               </p>
             ) : (
-              <TierPicker tiers={event.tiers} timezone={event.timezone} />
+              <TierPicker
+                tiers={event.tiers}
+                timezone={event.timezone}
+                eventId={event.id}
+                eventTitle={event.title}
+                fields={fields}
+                unsupportedFields={hasUnsupportedField(fields)}
+              />
             )}
           </aside>
         </div>

@@ -3,7 +3,9 @@
 import { useId, useMemo, useState } from "react";
 import { Minus, Plus } from "lucide-react";
 import { formatDateTime } from "@/components/format";
+import { CheckoutForm } from "@/components/public/checkout-form";
 import { priceLabel, quantityRange, type PublicTier } from "@/components/public/model";
+import type { FormFieldDef } from "@/lib/registration-forms";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -52,12 +54,29 @@ function SaleNote({ tier, timezone }: { tier: PublicTier; timezone: string }) {
 export function TierPicker({
   tiers,
   timezone,
+  eventId,
+  eventTitle,
+  fields = [],
+  unsupportedFields = false,
 }: {
   tiers: PublicTier[];
   timezone: string;
+  eventId: string;
+  eventTitle: string;
+  fields?: FormFieldDef[];
+  unsupportedFields?: boolean;
 }) {
   const groupId = useId();
   const buyable = useMemo(() => tiers.filter((t) => t.sale.kind === "on-sale"), [tiers]);
+
+  /**
+   * Two steps in one panel rather than a modal.
+   *
+   * A dialog would trap the buyer away from the thing they are deciding about — the price, the
+   * date, what is left — and on a phone it would cover the whole page to show six fields. The
+   * tier list stays visible above the form, and "Back" returns without losing the selection.
+   */
+  const [checkingOut, setCheckingOut] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(
     buyable.length > 0 ? buyable[0].id : null
@@ -93,7 +112,12 @@ export function TierPicker({
     // The one raised block on the page. This is where money is decided, so it is the surface
     // that sits highest — DESIGN.md §6 level 3, one per screen.
     <div className="space-y-5 rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--surface)] p-5 shadow-[var(--block-shadow-raised)]">
-      <fieldset className="space-y-2">
+      {/*
+        The tier list stays visible and readable during checkout, but stops being interactive:
+        changing the tier mid-form would silently invalidate the per-ticket fields already
+        filled in against it.
+      */}
+      <fieldset className="space-y-2" disabled={checkingOut}>
         <legend className="sr-only">Choose a ticket type</legend>
 
         {tiers.map((tier) => {
@@ -162,7 +186,24 @@ export function TierPicker({
         })}
       </fieldset>
 
-      {selected && range ? (
+      {selected && range && checkingOut ? (
+        <div className="space-y-4 border-t-[1.5px] border-[var(--line)] pt-5">
+          <p className="text-sm text-[var(--ink-muted)]">
+            <span className="numeric font-bold text-[var(--ink)]">{quantity}</span> ×{" "}
+            <span className="font-semibold text-[var(--ink)]">{selected.name}</span>
+          </p>
+          <CheckoutForm
+            eventId={eventId}
+            eventTitle={eventTitle}
+            ticketTypeId={selected.id}
+            tierName={selected.name}
+            quantity={quantity}
+            fields={fields}
+            unsupported={unsupportedFields}
+            onCancel={() => setCheckingOut(false)}
+          />
+        </div>
+      ) : selected && range ? (
         <div className="space-y-4 border-t-[1.5px] border-[var(--line)] pt-5">
           <div className="space-y-2">
             <label htmlFor={`${groupId}-qty`} className="label-caps block text-[var(--ink-muted)]">
@@ -212,26 +253,15 @@ export function TierPicker({
             </p>
           </div>
 
-          <div className="space-y-2">
-            {/*
-              Deliberately inert, and deliberately not styled to look otherwise:
-              `/api/checkout/*` is phase 5 and this button has nothing to call. A control that
-              looks live and does nothing is worse than one that says what it is, so it is
-              `disabled` with the reason in text beside it rather than a lime CTA that lies.
-            */}
-            <Button
-              type="button"
-              size="lg"
-              disabled
-              className="w-full"
-              aria-describedby={`${groupId}-soon`}
-            >
-              Get tickets
-            </Button>
-            <p id={`${groupId}-soon`} className="text-xs text-[var(--ink-muted)]">
-              Checkout opens shortly — ticket sales for this event are not live yet.
-            </p>
-          </div>
+          <Button
+            type="button"
+            variant="accent"
+            size="lg"
+            className="w-full"
+            onClick={() => setCheckingOut(true)}
+          >
+            Get tickets
+          </Button>
         </div>
       ) : (
         <p className="rounded-[var(--radius-base)] border-[1.5px] border-dashed border-[var(--line)] px-4 py-6 text-center text-sm text-[var(--ink-muted)]">
