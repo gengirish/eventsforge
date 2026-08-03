@@ -92,10 +92,9 @@ export default async function TicketPage({ params }: Props) {
           </header>
 
           {/* The QR, or an explanation of why there is not one. Never a blank space. */}
-          <div className="flex flex-col items-center gap-4 border-b-[1.5px] border-dashed border-[var(--line)] p-6">
+          <div className="flex flex-col items-center gap-4 border-b border-dashed border-[var(--line)] p-6">
             {qrDataUri ? (
               <>
-                {/* eslint-disable-next-line @next/next/no-img-element -- a data URI; next/image would round-trip it through the optimizer for nothing */}
                 {/*
                   **Solid white, full opacity, generous quiet zone.** The one place in this
                   product where the brand loses (DESIGN.md §7.1): this is read by a cheap
@@ -103,6 +102,7 @@ export default async function TicketPage({ params }: Props) {
                   is a QR that fails exactly when it matters. No tint, no blend mode, no
                   border colour that eats into the quiet zone.
                 */}
+                {/* eslint-disable-next-line @next/next/no-img-element -- a data URI; next/image would round-trip it through the optimizer for nothing */}
                 <img
                   src={qrDataUri}
                   alt={`Entry code for ${ticket.attendeeName}`}

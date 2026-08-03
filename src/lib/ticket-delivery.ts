@@ -1,8 +1,4 @@
-import {
-  setOrderDeliveryHandler,
-  type DeliveryOutcome,
-  type OrderDeliveryContext,
-} from "@/lib/checkout";
+import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
 import { notify } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
@@ -174,44 +170,62 @@ function renderHtml(v: {
   const esc = (s: string) =>
     s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+  // The brand palette, hard-coded. An email cannot read CSS custom properties, so these are
+  // the DESIGN.md values written out — canvas #0a0b1e, surface #111827, ink #e5e7eb,
+  // muted #a8b0c0, forge #f59e0b.
+  const FONT = "-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif";
+
   const ticketBlocks = v.links
     .map(
       (l) => `
-      <tr><td style="padding:12px 0;border-bottom:1px solid #ddd9d0;">
-        <div style="font:600 14px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;color:#56524c;">${esc(l.label)}</div>
-        <a href="${esc(l.url)}" style="display:inline-block;margin-top:8px;padding:12px 20px;background:#c6f24e;color:#0c0b0a;font:700 15px/1 -apple-system,Segoe UI,Roboto,sans-serif;text-decoration:none;border:2px solid #0c0b0a;border-radius:10px;">View ticket &amp; QR</a>
+      <tr><td style="padding:14px 0;border-bottom:1px solid #23263a;">
+        <div style="font:600 14px/1.4 ${FONT};color:#a8b0c0;">${esc(l.label)}</div>
+        <a href="${esc(l.url)}" style="display:inline-block;margin-top:10px;padding:13px 24px;background:#6d28d9;color:#ffffff;font:700 15px/1 ${FONT};text-decoration:none;border-radius:999px;">View ticket &amp; QR</a>
       </td></tr>`
     )
     .join("");
 
+  /*
+   * Solid violet on the button, not the brand's gradient. Outlook renders through Word and
+   * drops CSS gradients entirely, which would leave white text on a transparent background —
+   * an invisible call to action on the one email that matters. #6d28d9 is 7.10:1 with white.
+   *
+   * `color-scheme`/`supported-color-schemes` tell clients this design is already dark so they
+   * do not "helpfully" invert it into something unreadable.
+   */
   return `<!doctype html>
-<html><body style="margin:0;padding:24px;background:#f6f5f1;">
-  <table role="presentation" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border:2px solid #0c0b0a;border-radius:16px;">
+<html><head><meta name="color-scheme" content="dark"><meta name="supported-color-schemes" content="dark"></head>
+<body style="margin:0;padding:24px;background:#0a0b1e;">
+  <table role="presentation" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#111827;border:1px solid #23263a;border-radius:16px;">
     <tr><td style="padding:28px;">
-      <p style="margin:0 0 4px;font:700 11px/1.2 -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#56524c;">Your tickets</p>
-      <h1 style="margin:0 0 16px;font:700 24px/1.2 -apple-system,Segoe UI,Roboto,sans-serif;color:#0c0b0a;">${esc(v.eventTitle)}</h1>
-      <p style="margin:0 0 20px;font:400 15px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;color:#56524c;">
+      <p style="margin:0 0 14px;font:800 18px/1.2 ${FONT};color:#e5e7eb;">Events<span style="color:#f59e0b;">Forge</span></p>
+      <p style="margin:0 0 4px;font:700 11px/1.2 ${FONT};letter-spacing:.1em;text-transform:uppercase;color:#a8b0c0;">Your tickets</p>
+      <h1 style="margin:0 0 16px;font:700 24px/1.25 ${FONT};color:#e5e7eb;">${esc(v.eventTitle)}</h1>
+      <p style="margin:0 0 20px;font:400 15px/1.6 ${FONT};color:#a8b0c0;">
         Hi ${esc(v.buyerName)}, your ${v.links.length === 1 ? "ticket is" : "tickets are"} confirmed.
       </p>
-      <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;font:400 14px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;color:#0c0b0a;">
-        <tr><td style="padding:2px 0;color:#56524c;width:80px;">When</td><td>${esc(v.when)}</td></tr>
-        <tr><td style="padding:2px 0;color:#56524c;">Where</td><td>${esc(v.where)}</td></tr>
-        <tr><td style="padding:2px 0;color:#56524c;">Order</td><td>${esc(v.reference)}</td></tr>
-        ${v.totalPaise > 0 ? `<tr><td style="padding:2px 0;color:#56524c;">Paid</td><td>${esc(formatPaise(v.totalPaise))}</td></tr>` : ""}
+      <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;font:400 14px/1.6 ${FONT};color:#e5e7eb;">
+        <tr><td style="padding:2px 0;color:#a8b0c0;width:80px;">When</td><td>${esc(v.when)}</td></tr>
+        <tr><td style="padding:2px 0;color:#a8b0c0;">Where</td><td>${esc(v.where)}</td></tr>
+        <tr><td style="padding:2px 0;color:#a8b0c0;">Order</td><td>${esc(v.reference)}</td></tr>
+        ${v.totalPaise > 0 ? `<tr><td style="padding:2px 0;color:#a8b0c0;">Paid</td><td>${esc(formatPaise(v.totalPaise))}</td></tr>` : ""}
       </table>
       <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:20px;">${ticketBlocks}</table>
-      <p style="margin:20px 0 0;font:400 13px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;color:#56524c;">
+      <p style="margin:20px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">
         Open the link on your phone and show the QR code at the door. Screenshot it — it works without a connection.
         Keep these links private; each one is a ticket.
       </p>
-      ${v.supportEmail ? `<p style="margin:12px 0 0;font:400 13px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;color:#56524c;">Questions? <a href="mailto:${esc(v.supportEmail)}" style="color:#0c0b0a;">${esc(v.supportEmail)}</a></p>` : ""}
-      <p style="margin:20px 0 0;font:600 13px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;color:#0c0b0a;">— ${esc(v.orgName)}</p>
+      ${v.supportEmail ? `<p style="margin:12px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">Questions? <a href="mailto:${esc(v.supportEmail)}" style="color:#a685ff;">${esc(v.supportEmail)}</a></p>` : ""}
+      <p style="margin:20px 0 0;font:600 13px/1.6 ${FONT};color:#e5e7eb;">— ${esc(v.orgName)}</p>
     </td></tr>
   </table>
 </body></html>`;
 }
 
-/** Registered on import. `src/instrumentation.ts` is what pulls this module in. */
-setOrderDeliveryHandler(deliverOrder);
-
+/**
+ * Exported, not self-registered. `fulfillOrder()` imports this module lazily and calls
+ * `deliverOrder` directly — registration by side effect does not survive per-route bundling,
+ * where the writer and the reader end up holding different module instances. See the note on
+ * `resolveDeliveryHandler()` in src/lib/checkout.ts.
+ */
 export { deliverOrder };

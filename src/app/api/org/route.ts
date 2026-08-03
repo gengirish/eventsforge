@@ -45,6 +45,11 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       supportEmail: nullable(input.supportEmail),
       supportPhone: nullable(input.supportPhone),
       feeBearer: input.feeBearer,
+      // The take rate. Changing it affects **new orders only** — every existing Order carries
+      // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md forbids recomputing a
+      // historical fee from current settings.
+      platformFeeBps: input.platformFeeBps,
+      platformFeeFlatPaise: input.platformFeeFlatPaise,
       payoutAccountName: nullable(input.payoutAccountName),
       payoutAccountLast4: nullable(input.payoutAccountLast4),
       payoutIfsc: nullable(input.payoutIfsc),

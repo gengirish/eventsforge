@@ -21,11 +21,18 @@ import { orgUpdateSchema } from "@/lib/validations";
 /**
  * Organization profile and payout settings. `PUT /api/org`, OWNER only.
  *
- * `slug`, `platformFeeBps` and `platformFeeFlatPaise` are not here and are not editable:
- * the handle is the public /o/[orgSlug] URL that has already been shared, and the fee rates are
- * a platform setting, not a self-serve one. Rendering them as disabled inputs would imply they
- * are one support ticket away from changing; they are read-only facts, so they are shown as
- * text on the billing page instead.
+ * `slug` is still not here and still not editable: it is the public /o/[orgSlug] URL that has
+ * already been shared, and changing it breaks every link. That is a support action.
+ *
+ * The fee rates **are** editable now. Two things to understand before using them:
+ *
+ *   1. **They apply to new orders only.** Every Order snapshots `platformFeeBpsSnapshot` and
+ *      `feeBearerSnapshot` at creation, and CLAUDE.md forbids recomputing a historical fee from
+ *      current settings — an organizer disputing an old invoice must get the number they were
+ *      actually charged.
+ *   2. **`feeBearer` decides who feels it.** BUYER adds the fee on top of the ticket price;
+ *      ORGANIZER absorbs it out of the payout. Changing the rate with ORGANIZER selected
+ *      quietly changes what the organizer nets per ticket.
  */
 
 type Draft = {
@@ -36,6 +43,8 @@ type Draft = {
   supportEmail: string;
   supportPhone: string;
   feeBearer: FeeBearer;
+  platformFeeBps: string;
+  platformFeeFlatRupees: string;
   payoutAccountName: string;
   payoutAccountLast4: string;
   payoutIfsc: string;
@@ -53,6 +62,10 @@ export function OrgForm({ org }: { org: OrgDto }) {
     supportEmail: org.supportEmail ?? "",
     supportPhone: org.supportPhone ?? "",
     feeBearer: org.finance?.feeBearer ?? "BUYER",
+    platformFeeBps: String(org.finance?.platformFeeBps ?? 0),
+    // Rupees in the input, paise on the wire — the same convention the tier editor uses, so an
+    // organizer never types a number in a unit they do not think in.
+    platformFeeFlatRupees: ((org.finance?.platformFeeFlatPaise ?? 0) / 100).toFixed(2),
     payoutAccountName: org.finance?.payoutAccountName ?? "",
     payoutAccountLast4: org.finance?.payoutAccountLast4 ?? "",
     payoutIfsc: org.finance?.payoutIfsc ?? "",
@@ -79,6 +92,8 @@ export function OrgForm({ org }: { org: OrgDto }) {
       supportEmail: draft.supportEmail.trim(),
       supportPhone: draft.supportPhone.trim(),
       feeBearer: draft.feeBearer,
+      platformFeeBps: Number(draft.platformFeeBps || 0),
+      platformFeeFlatPaise: Math.round(Number(draft.platformFeeFlatRupees || 0) * 100),
       payoutAccountName: draft.payoutAccountName.trim(),
       payoutAccountLast4: draft.payoutAccountLast4.trim(),
       payoutIfsc: draft.payoutIfsc.trim(),
@@ -224,6 +239,56 @@ export function OrgForm({ org }: { org: OrgDto }) {
               <option value="ORGANIZER">Us — deducted from the payout</option>
             </SelectInput>
           </Field>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              id="org-form-fee-bps"
+              label="Percentage fee (basis points)"
+              hint="300 = 3%. Applies per order."
+              error={fieldErrors.platformFeeBps}
+            >
+              <Input
+                {...fieldA11y("org-form-fee-bps", false, fieldErrors.platformFeeBps)}
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={2500}
+                step={1}
+                value={draft.platformFeeBps}
+                onChange={(e) => set("platformFeeBps", e.target.value)}
+                disabled={pending}
+              />
+            </Field>
+
+            <Field
+              id="org-form-fee-flat"
+              label="Flat fee per paid ticket (₹)"
+              hint="Charged only on tickets with a price above ₹0."
+              error={fieldErrors.platformFeeFlatRupees}
+            >
+              <Input
+                {...fieldA11y("org-form-fee-flat", false, fieldErrors.platformFeeFlatRupees)}
+                type="number"
+                inputMode="decimal"
+                min={0}
+                max={100}
+                step="0.01"
+                value={draft.platformFeeFlatRupees}
+                onChange={(e) => set("platformFeeFlatRupees", e.target.value)}
+                disabled={pending}
+              />
+            </Field>
+          </div>
+
+          {/*
+            The consequence, stated where the change is made rather than in a doc nobody opens.
+            A fee edit that silently repriced past orders would be the expensive kind of
+            surprise, so the guarantee that it does not is worth a line of UI.
+          */}
+          <p className="text-xs text-[var(--ink-muted)]">
+            Fee changes apply to new orders only. Orders already placed keep the rate they were
+            priced at.
+          </p>
 
           <div className="grid gap-4 sm:grid-cols-3">
             <Field

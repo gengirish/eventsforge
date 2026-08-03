@@ -151,8 +151,18 @@ model Organization {
 
   // Take rate. Snapshotted onto each Order so historical fees stay reproducible
   // even after these change.
-  platformFeeBps      Int       @default(300) // 3.00%
-  platformFeeFlatPaise Int      @default(300) // ₹3 per ticket
+  //
+  // LAUNCH PROMOTION — zero platform fee for the first month.
+  // Set 2026-08-03, revisit 2026-09-03. Restore to 300 bps / 300 paise (3% + ₹3 per
+  // paid ticket) when the promotion ends; that is what the fee arithmetic in
+  // src/lib/checkout.ts and its unit tests were written against.
+  //
+  // Changing these affects **new orders only**. Every existing Order carries
+  // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md is explicit that a
+  // historical fee is never recomputed from current settings — an organizer disputing an
+  // old invoice must get the number they were actually charged.
+  platformFeeBps      Int       @default(0) // promo: was 300 (3.00%)
+  platformFeeFlatPaise Int      @default(0) // promo: was 300 (₹3 per ticket)
   feeBearer           FeeBearer @default(BUYER)
 
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.

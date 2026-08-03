@@ -112,6 +112,27 @@ export const orgUpdateSchema = z
       .optional()
       .nullable(),
     feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
+    /**
+     * The platform take rate, editable by an OWNER.
+     *
+     * Bounded rather than free: bps is capped at 2500 (25%) and the flat component at ₹100,
+     * because these multiply into every order and a fat-fingered `30000` would otherwise be a
+     * silently-accepted 300% fee. `computeOrderMoney()` does the arithmetic in integer paise
+     * and each order snapshots the rate it was priced at, so a change here never rewrites
+     * history.
+     */
+    platformFeeBps: z
+      .number()
+      .int("Use a whole number of basis points")
+      .min(0, "Cannot be negative")
+      .max(2500, "That is over 25% — enter basis points, where 300 = 3%")
+      .optional(),
+    platformFeeFlatPaise: z
+      .number()
+      .int("Use a whole number of paise")
+      .min(0, "Cannot be negative")
+      .max(10_000, "That is over ₹100 per ticket")
+      .optional(),
     payoutAccountName: optionalText(120),
     payoutAccountLast4: z
       .union([z.string().regex(/^\d{4}$/, "Last 4 digits only"), z.literal("")])

@@ -1527,14 +1527,58 @@ export const DELIVERY_NOT_CONFIGURED =
 let deliveryHandler: DeliveryHandler | null = null;
 
 /**
- * Register the delivery implementation. Phase 6 calls this once, at module init of
- * `src/lib/tickets.ts`; passing `null` restores the unconfigured seam.
+ * True once a caller has *explicitly* chosen a handler — including choosing `null`.
+ *
+ * This is what separates "nobody has wired delivery up yet" from "a test deliberately turned
+ * it off", and it is why `loadDefaultDeliveryHandler()` below cannot trample a test's `null`.
+ */
+let deliveryHandlerConfigured = false;
+
+/**
+ * Register the delivery implementation. Passing `null` explicitly restores the unconfigured
+ * seam and *stays* unconfigured — no lazy load will override it.
  *
  * A registry rather than a direct import so that this module — the money path — never depends
- * on the QR/PDF/email stack, and so a checkout test never drags a headless renderer in.
+ * on the QR/PDF/email stack, and so a checkout test never drags an email SDK in.
  */
 export function setOrderDeliveryHandler(handler: DeliveryHandler | null): void {
   deliveryHandler = handler;
+  deliveryHandlerConfigured = true;
+}
+
+/**
+ * The handler to use, resolving the default on first need.
+ *
+ * **Registration by side effect does not survive bundling, and this is not theoretical.** The
+ * original design had `src/instrumentation.ts` import `ticket-delivery`, which called
+ * `setOrderDeliveryHandler()` at module scope. That works in one long-lived process and fails
+ * silently the moment the app is bundled per route: the route's bundle gets its *own* module
+ * instance of this file, whose `deliveryHandler` was never assigned, because the assignment
+ * happened in a different copy. Two module instances, one mutation, and the reader sees null.
+ *
+ * The failure mode is the worst one available — the first live ₹1 payment was captured, the
+ * order flipped to PAID, a ticket was minted, and the buyer got no email, with
+ * `deliveryError: DELIVERY_PENDING` as the only trace. It reproduced locally even when
+ * `ticket-delivery` was imported explicitly *before* `fulfillOrder`, which is what ruled out
+ * every explanation except module identity.
+ *
+ * So nothing here depends on a module having registered itself. The default is **read from the
+ * import's export**, which is immune to how many instances of this file exist. The import stays
+ * dynamic so the money path still has no static dependency on the email stack, and a unit test
+ * that never calls `fulfillOrder` never pulls the SDK in.
+ *
+ * An explicit `setOrderDeliveryHandler()` — including `null` — still wins, so tests keep full
+ * control of the seam.
+ */
+async function resolveDeliveryHandler(): Promise<DeliveryHandler | null> {
+  if (deliveryHandlerConfigured) return deliveryHandler;
+  try {
+    const mod = await import("@/lib/ticket-delivery");
+    return mod.deliverOrder;
+  } catch (err) {
+    console.error("[checkout] could not load the default delivery handler", err);
+    return null;
+  }
 }
 
 export type FulfillResult = {
@@ -1578,12 +1622,16 @@ export async function fulfillOrder(orderId: string): Promise<FulfillResult> {
       return { delivered: false, error: null, attempted: false };
     }
 
-    if (!deliveryHandler) {
+    // Resolved here rather than trusting that something else registered it — see the note on
+    // resolveDeliveryHandler().
+    const handler = await resolveDeliveryHandler();
+
+    if (!handler) {
       await recordDelivery(orderId, DELIVERY_NOT_CONFIGURED);
       return { delivered: false, error: DELIVERY_NOT_CONFIGURED, attempted: true };
     }
 
-    const outcome = await deliveryHandler({
+    const outcome = await handler({
       orderId: order.id,
       orgId: order.orgId,
       eventId: order.eventId,
