@@ -36,3 +36,23 @@ if (keyId?.startsWith(LIVE_KEY_PREFIX)) {
       "Tests never call the gateway; supply rzp_test_ keys to exercise it."
   );
 }
+
+/**
+ * The same control, for AgentMail.
+ *
+ * `notify()` is reachable from the checkout tests via `fulfillOrder()`, and `.env.local` now
+ * holds a live AgentMail key. Without this, confirming a free order in a test would send a
+ * real email to a fixture address on a domain that does not exist — every one of which bounces
+ * and charges that bounce against the sending domain's reputation. Deliverability is not
+ * something to spend on test fixtures.
+ *
+ * With the key removed, `isAgentMailConfigured()` reads false, the EMAIL channel records a
+ * FAILED `NotificationLog` row, and the assertion that a delivery failure never un-pays an
+ * order becomes testable rather than theoretical.
+ */
+if (process.env.AGENTMAIL_API_KEY) {
+  delete process.env.AGENTMAIL_API_KEY;
+  console.warn(
+    "[tests] AgentMail credentials stripped for this run. Tests never send real email."
+  );
+}

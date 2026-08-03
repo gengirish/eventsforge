@@ -8,6 +8,19 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "*.public.blob.vercel-storage.com" },
     ],
   },
+  /**
+   * Leave the AgentMail SDK to Node's own resolver instead of bundling it.
+   *
+   * It ships an optional x402 payments wrapper that `require`s `@x402/fetch`, a package we do
+   * not install and do not use. At runtime that require is guarded and never runs; the bundler
+   * does not know that, so it follows the import statically and fails the whole server build
+   * with "Can't resolve '@x402/fetch'" — reached here through instrumentation.ts, which is why
+   * it took the dev server down rather than just one route.
+   *
+   * `serverExternalPackages` is the supported way to say "this is a server-side SDK, require it
+   * at runtime". Nothing about it reaches the client bundle either way.
+   */
+  serverExternalPackages: ["agentmail"],
 };
 
 // Sentry's build plugin injects an SDK bundle and tries to upload source maps.

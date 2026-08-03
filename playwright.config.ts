@@ -82,6 +82,23 @@ if (hasLiveKeys) {
 /** Shared with the specs through the same name, so both sides sign with one value. */
 export const E2E_WEBHOOK_SECRET = "e2e_webhook_secret";
 
+/**
+ * Withhold AgentMail for the same reason, and it matters more here than for Razorpay.
+ *
+ * The checkout spec confirms a free order, which runs `fulfillOrder()` → `notify()` → a real
+ * send. The recipients are fixture addresses on domains that do not exist
+ * (`buyer@checkout-1785…test`), so every run would emit a handful of guaranteed hard bounces
+ * against the sending domain — and bounce rate is the metric that quietly destroys
+ * deliverability for the real ticket emails.
+ *
+ * Empty rather than deleted, for the reason spelled out above: `next dev` reads `.env.local`
+ * off disk itself.
+ */
+if (localEnv.AGENTMAIL_API_KEY) {
+  localEnv.AGENTMAIL_API_KEY = "";
+  console.warn("[e2e] AgentMail credentials withheld from the dev server. No real email is sent.");
+}
+
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: true,
