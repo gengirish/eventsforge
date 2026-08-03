@@ -134,11 +134,21 @@ export async function POST(req: NextRequest): Promise<Response> {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[webhooks/razorpay] ${eventType} (${eventId}) failed:`, err);
 
-    // Record why, then ask for a retry. The row stays with `processedAt` null so the reconcile
-    // cron and a human can both find it.
+    // Record why. The row stays with `processedAt` null so the reconcile cron and a human can
+    // both find it, whichever answer goes back to Razorpay.
     await prisma.webhookEvent
       .update({ where: { id: recordId }, data: { error: message.slice(0, 1000) } })
       .catch(() => {});
+
+    // An unmatched payment is final, not transient: acknowledge it so Razorpay stops retrying,
+    // and leave the recorded row as the thing to reconcile. Everything else asks for a retry,
+    // because the alternative is dropping a real payment silently.
+    if (err instanceof UnmatchedPaymentError) {
+      return json<WebhookDto>(
+        { success: true, data: { received: true, processed: false, eventType } },
+        200
+      );
+    }
 
     return json({ success: false, error: "Failed to process event" }, 500);
   }
@@ -155,6 +165,41 @@ type RazorpayWebhookBody = {
     order?: { entity?: Record<string, unknown> };
   };
 };
+
+/**
+ * A payment we cannot match to an order, and never will.
+ *
+ * Distinct from a generic failure so the route can record the reason on `WebhookEvent` and
+ * still answer 200. Retrying does not help — the order does not exist — and a 24-hour retry
+ * storm buries the one delivery a human actually needs to look at.
+ */
+class UnmatchedPaymentError extends Error {
+  readonly unmatched = true;
+  constructor(message: string) {
+    super(message);
+    this.name = "UnmatchedPaymentError";
+  }
+}
+
+/**
+ * Bounded wait for an order row that may be committing concurrently.
+ *
+ * Three quick attempts over roughly a second. Long enough to cover the narrow window where
+ * `attachRazorpayOrder` has written the gateway id but the transaction has not landed;
+ * short enough that a webhook handler never becomes a place requests go to sit. If it is not
+ * there by then, it is not coming.
+ */
+async function waitForOrder(razorpayOrderId: string): Promise<boolean> {
+  for (const delay of [150, 350, 600]) {
+    await new Promise((r) => setTimeout(r, delay));
+    const order = await prisma.order.findUnique({
+      where: { razorpayOrderId },
+      select: { id: true },
+    });
+    if (order) return true;
+  }
+  return false;
+}
 
 /**
  * Only the events that change an order's fate are acted on. Everything else is recorded and
@@ -188,12 +233,57 @@ async function handleEvent(eventType: string, event: RazorpayWebhookBody): Promi
       });
 
       if (!result.ok) {
-        // ORDER_NOT_FOUND is genuinely retryable — the confirm call may still be writing the
-        // row. The inventory failures are not: markOrderPaid has already escalated and queued
-        // a refund, and retrying would only re-record it.
-        if (result.reason === "ORDER_NOT_FOUND" || result.reason === "WRITE_FAILED") {
+        // A transient write failure deserves a retry: nothing was recorded and the next
+        // delivery can succeed.
+        if (result.reason === "WRITE_FAILED") {
           throw new Error(`${result.reason}: ${result.message}`);
         }
+
+        // ORDER_NOT_FOUND is the interesting one, and the first version got it wrong by
+        // treating it as unconditionally retryable.
+        //
+        // The order is written at /hold, *before* the buyer ever reaches the gateway, so by
+        // the time a payment is captured the row has almost always existed for minutes. A
+        // miss is therefore far more likely to be a payment that is simply not ours — a
+        // dashboard-created payment link, a different integration on the same merchant
+        // account — than a race. Retrying that for Razorpay's full 24-hour window turns one
+        // unmatched payment into a permanent stream of 500s and alert emails.
+        //
+        // So: retry briefly, in case it genuinely is the narrow window where
+        // `attachRazorpayOrder` has not committed yet, then stop. The delivery stays recorded
+        // with its reason and `processedAt` null, which is what makes it findable later —
+        // acknowledging is not the same as discarding.
+        if (result.reason === "ORDER_NOT_FOUND") {
+          const found = await waitForOrder(payment.orderId);
+          if (found) {
+            const retry = await markOrderPaid({
+              razorpayOrderId: payment.orderId,
+              reason: "WEBHOOK",
+              payment: {
+                razorpayPaymentId: payment.id,
+                method: payment.method,
+                amountPaise: payment.amountPaise,
+                gatewayFeePaise: gatewayFeePaiseFrom(entity),
+              },
+              fulfill: true,
+            });
+            if (retry.ok) return;
+            if (retry.reason === "WRITE_FAILED") {
+              throw new Error(`${retry.reason}: ${retry.message}`);
+            }
+          }
+
+          // Deliberately not thrown. Recorded, alarming, and acknowledged.
+          console.error(
+            `[webhooks/razorpay] UNMATCHED PAYMENT ${payment.id} for gateway order ` +
+              `${payment.orderId} — no such order after retry. Money may have been taken ` +
+              `for something this system did not sell. Recorded for reconciliation.`
+          );
+          throw new UnmatchedPaymentError(
+            `ORDER_NOT_FOUND: no order for ${payment.orderId} (payment ${payment.id})`
+          );
+        }
+
         console.error(
           `[webhooks/razorpay] payment.captured ${payment.id} not fulfillable: ${result.reason} — ${result.message}`
         );

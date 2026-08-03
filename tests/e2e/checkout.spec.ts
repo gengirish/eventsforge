@@ -414,13 +414,19 @@ test("an unsigned or wrongly-signed webhook is refused and never processed", asy
   expect(await db().webhookEvent.count({ where: { eventId: { contains: `${TAG}_sig` } } })).toBe(0);
 });
 
-test("a payment.captured for an order we do not have is retryable, not swallowed", async ({
+test("a payment.captured we can never match is recorded and acknowledged, not retried forever", async ({
   request,
 }) => {
-  // The webhook can legitimately beat the confirm call's write, so an unknown order is a
-  // *transient* condition and must come back as 5xx to earn a Razorpay retry. Acknowledging
-  // it with a 200 would drop a real payment on the floor silently, which is the worst
-  // available outcome on this route.
+  test.setTimeout(60_000);
+
+  // The order row is written at /hold, before the buyer ever reaches the gateway, so by the
+  // time a payment is captured it has normally existed for minutes. An unmatched payment is
+  // therefore much more likely to be one this system did not sell — a dashboard payment link,
+  // another integration on the same merchant account — than a race.
+  //
+  // The route retries briefly to cover the narrow race, then gives up and answers 200. The
+  // earlier behaviour (unconditional 500) turned one unmatched payment into 24 hours of
+  // retries and alert emails, burying the single delivery a human needed to look at.
   const body = capturedEvent(`order_${TAG}_orphan`, `pay_${TAG}_orphan`, 150000);
   const res = await request.post("/api/webhooks/razorpay", {
     headers: {
@@ -431,12 +437,15 @@ test("a payment.captured for an order we do not have is retryable, not swallowed
     data: body,
   });
 
-  expect(res.status()).toBe(500);
+  expect(res.status()).toBe(200);
+  expect((await res.json()).data.processed).toBe(false);
 
-  // The delivery is recorded with the reason, and left unprocessed so a retry can pick it up.
+  // Acknowledging is not discarding. The delivery is recorded with its reason and left
+  // unprocessed, so reconciliation can find the money that arrived with nothing behind it.
   const row = await db().webhookEvent.findFirstOrThrow({ where: { eventId: `${TAG}-orphan-1` } });
   expect(row.processedAt).toBeNull();
   expect(row.error).toContain("ORDER_NOT_FOUND");
+  expect(row.payload).toBeTruthy();
 });
 
 test("a replayed webhook is acknowledged once and processed once", async ({ request }) => {

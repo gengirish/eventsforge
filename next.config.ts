@@ -21,6 +21,34 @@ const nextConfig: NextConfig = {
    * at runtime". Nothing about it reaches the client bundle either way.
    */
   serverExternalPackages: ["agentmail"],
+
+  /**
+   * One front door: `eventsforge.vercel.app` → `eventsforge.intelliforge.tech`.
+   *
+   * In code rather than the dashboard's primary-domain toggle, so the rule is reviewable,
+   * survives a project being re-created, and cannot silently disagree with
+   * `NEXT_PUBLIC_APP_URL` — which is what canonical tags, JSON-LD and the `/t/{token}` links
+   * in ticket emails are all built from.
+   *
+   * `permanent: true` (308) is the correct SEO signal and matches what the canonical tag
+   * already says. The usual objection — that a hard-cached redirect strands you if the custom
+   * domain breaks — does not apply: this matches the *alias* host exactly, and every
+   * per-deployment URL (`eventsforge-<hash>-….vercel.app`) is a different host that stays
+   * directly reachable. There is always a way in.
+   *
+   * 308 also preserves method and body, so a webhook still pointed at the old host would
+   * follow correctly rather than silently degrading to a GET.
+   */
+  async redirects() {
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "eventsforge.vercel.app" }],
+        destination: "https://eventsforge.intelliforge.tech/:path*",
+        permanent: true,
+      },
+    ];
+  },
 };
 
 // Sentry's build plugin injects an SDK bundle and tries to upload source maps.
