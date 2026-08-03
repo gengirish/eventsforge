@@ -45,20 +45,30 @@ export function DashboardNav({
   const items = ITEMS.filter((item) => showOwnerLinks || !item.ownerOnly);
 
   return (
-    <header className="border-b border-border bg-card">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-3 px-6 py-3">
+    // The dashboard is an app shell, so surface separation is a background step, not a hero
+    // treatment (DESIGN.md §7.8): `surface` header against the `canvas` body, plus the 3px
+    // ink rule that ties it to the public chrome.
+    <header className="border-b-[3px] border-[var(--line-strong)] bg-[var(--surface)]">
+      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-6 gap-y-3 px-5 py-3 sm:px-8">
         <div className="min-w-0">
           <Link
             href="/dashboard"
-            className="block truncate text-sm font-semibold focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="block truncate font-[family-name:var(--font-display)] text-base font-bold tracking-[-0.02em] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
           >
             {orgName}
           </Link>
-          <p className="text-xs text-muted-foreground">{roleLabel}</p>
+          <p className="label-caps mt-0.5 text-[var(--ink-faint)]">{roleLabel}</p>
         </div>
 
-        <nav aria-label="Dashboard" className="flex-1">
-          <ul className="flex flex-wrap items-center gap-1">
+        {/*
+          Scrolls rather than wraps below `lg`. A wrapping nav pushes the content down by a
+          whole row on a phone and the amount it pushes changes per page, so the page header
+          never lands in the same place twice. `scroll-snap` keeps tabs aligned when it does
+          scroll, and `-mx` + `px` lets the strip bleed to the screen edge without the first
+          item hugging it.
+        */}
+        <nav aria-label="Dashboard" className="-mx-5 min-w-0 flex-1 sm:mx-0">
+          <ul className="flex snap-x items-center gap-1 overflow-x-auto px-5 [scrollbar-width:none] sm:px-0 [&::-webkit-scrollbar]:hidden">
             {items.map((item) => {
               const active =
                 item.href === "/dashboard"
@@ -66,17 +76,17 @@ export function DashboardNav({
                   : pathname.startsWith(item.href);
               const Icon = item.icon;
               return (
-                <li key={item.href}>
+                <li key={item.href} className="snap-start">
                   <Link
                     href={item.href}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
-                      // Weight and an underline carry the active state alongside colour, so it
+                      "inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-base)] px-3 text-sm font-semibold whitespace-nowrap transition-colors duration-[var(--dur)] ease-[var(--ease)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none",
+                      // Weight and a solid fill carry the active state alongside colour, so it
                       // survives a monochrome display and a colour-blind reader.
                       active
-                        ? "bg-muted text-foreground underline decoration-2 underline-offset-4"
-                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                        ? "bg-[var(--ink)] text-[var(--canvas)]"
+                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-sunk)] hover:text-[var(--ink)]"
                     )}
                   >
                     <Icon aria-hidden="true" className="size-4" />

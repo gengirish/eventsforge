@@ -12,7 +12,10 @@ function Card({
       data-slot="card"
       data-size={size}
       className={cn(
-        "group/card flex flex-col gap-(--card-spacing) overflow-hidden rounded-xl bg-card py-(--card-spacing) text-sm text-card-foreground ring-1 ring-foreground/10 [--card-spacing:--spacing(4)] has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(3)] data-[size=sm]:has-data-[slot=card-footer]:pb-0 *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
+        // `ring-1 ring-foreground/10` was invisible on a near-white canvas — the exact
+        // "white card on white background" failure DESIGN.md §6 rules out. Depth here is a
+        // hard border plus a solid offset block, so a card reads as raised in both modes.
+        "group/card flex flex-col gap-(--card-spacing) overflow-hidden rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-card py-(--card-spacing) text-sm text-card-foreground shadow-[var(--block-shadow)] [--card-spacing:--spacing(5)] has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(4)] data-[size=sm]:has-data-[slot=card-footer]:pb-0",
         className
       )}
       {...props}

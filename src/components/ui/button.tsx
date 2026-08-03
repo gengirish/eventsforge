@@ -4,34 +4,51 @@ import { Slot } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 
+/**
+ * Button — DESIGN.md §4.
+ *
+ * Three deliberate departures from the shadcn default this replaces:
+ *
+ * 1. **Depth is a solid offset, not a blur.** `block-edge` + `block-press` (globals.css) give
+ *    the surface a hard shadow that it slides into on hover and sits flush inside on press.
+ *    That is the product's one signature interaction, and it composites on transform and
+ *    box-shadow alone.
+ * 2. **Sizes clear 44px.** The default was `h-8` — 32px. Half of this product is operated
+ *    one-handed at a venue door on a mid-range Android, and the tier stepper and scanner
+ *    controls are the same component. `sm` exists for dense dashboard toolbars only.
+ * 3. **No `transition-all`.** It forces layout recalculation on every frame and animates
+ *    properties nobody chose. Every variant lists its properties.
+ *
+ * `accent` is the lime action colour and is reserved for the single primary action on a
+ * screen — buy, publish, create. `default` is ink. If two lime buttons are visible at once,
+ * one of them is wrong.
+ */
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center gap-2 rounded-[var(--radius-base)] text-sm font-semibold whitespace-nowrap outline-none select-none [touch-action:manipulation] focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--canvas)] disabled:pointer-events-none aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/80",
+        default:
+          "block-edge block-press bg-[var(--ink)] text-[var(--canvas)] disabled:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)] disabled:shadow-none",
+        accent:
+          "block-edge block-press bg-[var(--accent)] text-[var(--ink)] hover:bg-[var(--accent-press)] disabled:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)] disabled:shadow-none",
         outline:
-          "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+          "block-edge block-press bg-[var(--surface)] text-[var(--ink)] disabled:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)] disabled:shadow-none",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+          "border-[1.5px] border-[var(--line)] bg-[var(--surface-sunk)] text-[var(--ink)] transition-colors duration-[var(--dur)] ease-[var(--ease)] hover:border-[var(--line-strong)] disabled:text-[var(--ink-faint)]",
         ghost:
-          "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
+          "text-[var(--ink)] transition-colors duration-[var(--dur)] ease-[var(--ease)] hover:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)]",
         destructive:
-          "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
-        link: "text-primary underline-offset-4 hover:underline",
+          "block-edge block-press border-[var(--critical)] bg-[var(--surface)] text-[var(--critical)] focus-visible:ring-[var(--critical)] disabled:border-[var(--line)] disabled:text-[var(--ink-faint)] disabled:shadow-none",
+        link: "text-[var(--ink)] underline decoration-[1.5px] underline-offset-4 transition-colors duration-[var(--dur)] ease-[var(--ease)] hover:text-[var(--ink-muted)] disabled:text-[var(--ink-faint)] disabled:no-underline",
       },
       size: {
-        default:
-          "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
-        xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
-        lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
-        icon: "size-8",
-        "icon-xs":
-          "size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
-        "icon-sm":
-          "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
-        "icon-lg": "size-9",
+        // 44px. The touch-target floor, and the default for a reason.
+        default: "h-11 px-5",
+        sm: "h-9 rounded-[var(--radius-tight)] px-3 text-[0.8rem]",
+        lg: "h-12 px-6 text-base",
+        icon: "size-11",
+        "icon-sm": "size-9 rounded-[var(--radius-tight)]",
       },
     },
     defaultVariants: {

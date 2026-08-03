@@ -108,6 +108,34 @@ export function formatDateTime(iso: string, timeZone: string): string {
   return `${p.day}/${p.month}/${p.year}, ${p.hour}:${p.minute}`;
 }
 
+/**
+ * The three lines of the date block on an event card — `{ day: "12", month: "AUG",
+ * weekday: "SAT" }`.
+ *
+ * Rendered from `Intl` in the **event's** zone, like everything else here, so a Bengaluru
+ * event that starts at 00:30 IST never shows the previous day to a reader in London. The
+ * whole reason this is a separate helper rather than a slice of `formatDate` is that the
+ * card sets each line at a different size and weight.
+ */
+export function formatDayBlock(
+  iso: string,
+  timeZone: string
+): { day: string; month: string; weekday: string } {
+  const date = new Date(iso);
+  const p = partsIn(date, timeZone);
+  const named = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    month: "short",
+    weekday: "short",
+  }).formatToParts(date);
+
+  return {
+    day: p.day,
+    month: (named.find((x) => x.type === "month")?.value ?? "").toUpperCase(),
+    weekday: (named.find((x) => x.type === "weekday")?.value ?? "").toUpperCase(),
+  };
+}
+
 /** The short zone name a venue would recognise — "IST", "GMT+4". */
 export function zoneLabel(iso: string, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-GB", {

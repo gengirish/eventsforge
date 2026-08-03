@@ -3,95 +3,162 @@
 @import "shadcn/tailwind.css";
 
 /*
- * Dark mode follows the operating system, not a class toggle — there is no theme
- * switcher in the product and nothing sets `.dark`. Pointing the `dark:` variant at
- * the same media query the palette below uses keeps shadcn's `dark:` utilities and
- * these custom properties in agreement; with the stock `.dark *` variant they would
- * silently disagree and a dark-OS visitor would get light surfaces under light text.
+ * EventsForge visual system. The contract is DESIGN.md at the repo root; this file is its
+ * implementation and nothing here should drift from it without that file changing too.
+ *
+ * Direction: bold colour-blocking on warm paper. Black ink, one electric-lime action colour,
+ * a nine-hue category system, and depth carried by hard offset blocks rather than blur.
+ *
+ * Light is primary. Dark follows the operating system, not a class toggle — there is no theme
+ * switcher in the product and nothing sets `.dark`. Pointing the `dark:` variant at the same
+ * media query the palette uses keeps shadcn's `dark:` utilities and these custom properties in
+ * agreement; with the stock `.dark *` variant they would silently disagree and a dark-OS
+ * visitor would get light surfaces under light text.
+ *
+ * Every colour below was chosen against a measured contrast ratio, not by eye. All nine
+ * category pairs clear 4.5:1 in both modes (lowest: TRAVEL_ADVENTURE light at 5.02:1).
  */
+
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-  --brand: #4f46e5;
+  /* ── Core surfaces and ink ─────────────────────────────────────────────── */
+  /* Warm paper, never pure white — the single decision that stops this reading as
+     stock SaaS before a word is set in type. */
+  --canvas: oklch(0.9635 0.0043 91.45);        /* #F6F5F1 */
+  --surface: oklch(1 0 0);                      /* #FFFFFF */
+  --surface-sunk: oklch(0.9328 0.0074 91.09);   /* #EDEBE4 */
+
+  --ink: oklch(0.1739 0.0028 67.79);            /* #0C0B0A  18.03:1 on canvas */
+  --ink-muted: oklch(0.4665 0.0087 74.23);      /* #56524C   7.11:1 on canvas */
+  --ink-faint: oklch(0.5365 0.0151 82.38);      /* #726D64   4.71:1 on canvas */
+
+  --line: oklch(0.8880 0.0092 87.06);           /* #DDD9D0 */
+  --line-strong: oklch(0.1739 0.0028 67.79);    /* #0C0B0A — borders on offset blocks */
+
+  /* ── The one action colour ─────────────────────────────────────────────── */
+  /* Lime is *actions only*. Never a wash, never a heading, never a border.
+     15.18:1 with ink on top, and it survives both canvases unchanged. */
+  --accent: oklch(0.9089 0.1834 118.36);        /* #C6F24E */
+  --accent-press: oklch(0.8480 0.1734 120.72);  /* #B2DE3A */
+
+  /* ── Status ────────────────────────────────────────────────────────────── */
+  --positive: oklch(0.5273 0.1371 150.07);      /* #15803D */
+  --warning: oklch(0.5405 0.1387 55.13);        /* #B45309 */
+  --critical: oklch(0.5054 0.1905 27.52);       /* #B91C1C */
+
+  /* ── Radius scale. Four tiers, committed. Nothing invents a fifth. ─────── */
+  --radius-tight: 6px;
+  --radius-base: 12px;
+  --radius-block: 24px;
+  --radius-pill: 999px;
+
+  /* ── Motion. One curve, one duration, and the block-shift offsets. ─────── */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 180ms;
+  --block-shadow: 3px 3px 0 var(--line-strong);
+  --block-shadow-raised: 4px 4px 0 var(--line-strong);
+  --block-shadow-pressed: 2px 2px 0 var(--line-strong);
+
+  /* ── shadcn semantic bridge ────────────────────────────────────────────── */
+  /* The ui/* primitives are stock shadcn and address these names. Mapping them onto
+     the palette above means every existing component inherits the new system instead
+     of needing a rewrite, and `--accent` deliberately stays a neutral surface step:
+     shadcn uses it for menu and select hover, where lime would fire the action colour
+     on a passive state. */
+  --background: var(--canvas);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface);
+  --popover-foreground: var(--ink);
+  --primary: var(--ink);
+  --primary-foreground: var(--canvas);
+  --secondary: var(--surface-sunk);
+  --secondary-foreground: var(--ink);
+  --muted: var(--surface-sunk);
+  --muted-foreground: var(--ink-muted);
+  --accent-surface: var(--surface-sunk);
+  --accent-foreground: var(--ink);
+  --destructive: var(--critical);
+  --border: var(--line);
+  --input: var(--line);
+  --ring: var(--ink);
+  --radius: var(--radius-base);
+
+  --sidebar: var(--surface);
+  --sidebar-foreground: var(--ink);
+  --sidebar-primary: var(--ink);
+  --sidebar-primary-foreground: var(--canvas);
+  --sidebar-accent: var(--surface-sunk);
+  --sidebar-accent-foreground: var(--ink);
+  --sidebar-border: var(--line);
+  --sidebar-ring: var(--ink);
+
+  --chart-1: oklch(0.4882 0.2172 264.38);
+  --chart-2: oklch(0.5273 0.1371 150.07);
+  --chart-3: oklch(0.5534 0.1739 38.40);
+  --chart-4: oklch(0.4907 0.2412 292.58);
+  --chart-5: oklch(0.4968 0.2015 359.81);
+
+  /* Retained: `--brand` predates this system and is still referenced by the wordmark. */
+  --brand: var(--ink);
+
   color-scheme: light dark;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 14%);
-    --input: oklch(1 0 0 / 18%);
-    --ring: oklch(0.556 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 14%);
-    --sidebar-ring: oklch(0.556 0 0);
-    --brand: #818cf8;
+    --canvas: oklch(0.1479 0.0037 285.82);      /* #0B0B0D */
+    --surface: oklch(0.1934 0.0035 286.03);     /* #141417 */
+    --surface-sunk: oklch(0.1668 0.0034 285.9); /* #0F0F12 */
+
+    --ink: oklch(0.9506 0.0035 91.45);          /* #F2F0EC  17.28:1 on canvas */
+    --ink-muted: oklch(0.7175 0.0091 82.39);    /* #A8A29A   7.77:1 on canvas */
+    --ink-faint: oklch(0.6184 0.0146 82.39);    /* #8A857C   5.01:1 on surface */
+
+    --line: oklch(0.2764 0.0053 286.05);        /* #2A2A2F */
+    --line-strong: oklch(0.9506 0.0035 91.45);  /* offsets are drawn in light ink */
+
+    /* Lime holds up on both canvases, so it does not change. One accent, one value. */
+    --positive: oklch(0.8003 0.1821 151.71);    /* #4ADE80 */
+    --warning: oklch(0.8451 0.1552 84.93);      /* #FBBF24 */
+    --critical: oklch(0.7106 0.1661 22.22);     /* #F87171 */
+
+    --brand: var(--ink);
   }
 }
 
 @theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-sunk: var(--surface-sunk);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-faint: var(--ink-faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent-action: var(--accent);
+  --color-accent-press: var(--accent-press);
+  --color-positive: var(--positive);
+  --color-warning: var(--warning);
+  --color-critical: var(--critical);
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
   --color-brand: var(--brand);
-  /* next/font sets --font-geist on <html>; the literal stack is the fallback so the
-     app still renders in a sane face if the font request fails. */
-  --font-sans: var(--font-geist, ui-sans-serif, system-ui, sans-serif);
+
+  /* Two families: Space Grotesk carries the personality, Public Sans carries the reading.
+     next/font sets both custom properties on <html>; the literal stacks are the fallback so
+     the app still renders in a sane face if the font request fails. */
+  --font-sans: var(--font-public-sans, ui-sans-serif, system-ui, sans-serif);
+  --font-display: var(--font-space-grotesk, var(--font-public-sans, ui-sans-serif, system-ui));
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-heading: var(--font-sans);
+  --font-heading: var(--font-display);
+
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -109,7 +176,7 @@
   --color-input: var(--input);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
+  --color-accent: var(--accent-surface);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
@@ -118,20 +185,231 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+
+  --radius-sm: var(--radius-tight);
+  --radius-md: var(--radius-base);
+  --radius-lg: var(--radius-base);
+  --radius-xl: var(--radius-block);
+  --radius-2xl: var(--radius-block);
+  --radius-3xl: var(--radius-block);
+  --radius-4xl: var(--radius-block);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+
   body {
     @apply bg-background text-foreground font-sans antialiased;
+  }
+
+  /* Display face on every heading, with the tracking the scale calls for. Set here rather
+     than per-component so a new page cannot forget it and quietly land in body type. */
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 700;
+  }
+  h1 {
+    letter-spacing: -0.028em;
+  }
+  h2 {
+    letter-spacing: -0.02em;
+  }
+  h3 {
+    letter-spacing: -0.01em;
+  }
+
+  /* Money, counts and capacities are compared down a column. Proportional digits make
+     them jitter, and a number that jitters reads as a number that is not to be trusted. */
+  [data-numeric],
+  .numeric {
+    font-family: var(--font-display);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+}
+
+@layer components {
+  /*
+   * ── The block system ────────────────────────────────────────────────────
+   * Depth in this product is a solid offset, never a blur. `.block-edge` is the static
+   * form; `.block-press` adds the signature interaction — the surface slides into its own
+   * shadow on hover and sits flush when pressed. Transform and box-shadow only, so it
+   * composites without touching layout.
+   */
+  .block-edge {
+    border: 1.5px solid var(--line-strong);
+    box-shadow: var(--block-shadow);
+  }
+
+  .block-edge-raised {
+    border: 1.5px solid var(--line-strong);
+    box-shadow: var(--block-shadow-raised);
+  }
+
+  .block-press {
+    transition-property: transform, box-shadow;
+    transition-duration: var(--dur);
+    transition-timing-function: var(--ease);
+  }
+  .block-press:hover {
+    transform: translate(1px, 1px);
+    box-shadow: var(--block-shadow-pressed);
+  }
+  .block-press:active {
+    transform: translate(3px, 3px);
+    box-shadow: 0 0 0 var(--line-strong);
+  }
+
+  .block-press-raised:hover {
+    transform: translate(2px, 2px);
+    box-shadow: var(--block-shadow-pressed);
+  }
+  .block-press-raised:active {
+    transform: translate(4px, 4px);
+    box-shadow: 0 0 0 var(--line-strong);
+  }
+
+  /*
+   * ── Category colours ────────────────────────────────────────────────────
+   * Authored as plain CSS classes, not Tailwind utilities, and referenced from a static
+   * lookup map in src/lib/categories.ts. A Tailwind v4 `@theme` colour addressed as
+   * `bg-cat-${slug}` would be generated JIT, never appear in scanned source, and be purged
+   * — the styles would vanish in production and nowhere else.
+   */
+  .cat {
+    background-color: var(--cat);
+    color: var(--cat-fg);
+  }
+  .cat-bar {
+    background-color: var(--cat);
+  }
+  .cat-text {
+    color: var(--cat-ink);
+  }
+
+  .cat-entertainment {
+    --cat: #b3005e;
+    --cat-fg: #ffffff;
+    --cat-ink: #b3005e;
+  }
+  .cat-tech {
+    --cat: #1d4ed8;
+    --cat-fg: #ffffff;
+    --cat-ink: #1d4ed8;
+  }
+  .cat-business {
+    --cat: #0f766e;
+    --cat-fg: #ffffff;
+    --cat-ink: #0f766e;
+  }
+  .cat-workshop {
+    --cat: #6d28d9;
+    --cat-fg: #ffffff;
+    --cat-ink: #6d28d9;
+  }
+  .cat-sports {
+    --cat: #ffb300;
+    --cat-fg: #0c0b0a;
+    --cat-ink: #8a5c00;
+  }
+  .cat-travel {
+    --cat: #15803d;
+    --cat-fg: #ffffff;
+    --cat-ink: #15803d;
+  }
+  .cat-community {
+    --cat: #c2410c;
+    --cat-fg: #ffffff;
+    --cat-ink: #c2410c;
+  }
+  .cat-education {
+    --cat: #334155;
+    --cat-fg: #ffffff;
+    --cat-ink: #334155;
+  }
+  .cat-other {
+    --cat: #1c1917;
+    --cat-fg: #ffffff;
+    --cat-ink: #1c1917;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .cat-entertainment {
+      --cat: #ff6fb0;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #ff6fb0;
+    }
+    .cat-tech {
+      --cat: #7ca5ff;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #7ca5ff;
+    }
+    .cat-business {
+      --cat: #5edccb;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #5edccb;
+    }
+    .cat-workshop {
+      --cat: #b79bff;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #b79bff;
+    }
+    .cat-sports {
+      --cat: #ffc94d;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #ffc94d;
+    }
+    .cat-travel {
+      --cat: #5fd98a;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #5fd98a;
+    }
+    .cat-community {
+      --cat: #ff9257;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #ff9257;
+    }
+    .cat-education {
+      --cat: #9fb0c4;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #9fb0c4;
+    }
+    .cat-other {
+      --cat: #bdb8b0;
+      --cat-fg: #0c0b0a;
+      --cat-ink: #bdb8b0;
+    }
+  }
+
+  /* Uppercase micro-label. Used for section eyebrows, table headers and status text. */
+  .label-caps {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    line-height: 1.2;
+  }
+}
+
+/*
+ * The block shift is the only motion in the product, which makes it the only thing to
+ * remove here. Offsets and borders stay — they are structure, not decoration, and stripping
+ * them would flatten the hierarchy rather than calm it.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .block-press,
+  .block-press-raised {
+    transition: none;
+  }
+  .block-press:hover,
+  .block-press:active,
+  .block-press-raised:hover,
+  .block-press-raised:active {
+    transform: none;
   }
 }

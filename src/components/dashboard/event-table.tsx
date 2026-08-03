@@ -10,6 +10,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { EventListItemDto } from "@/app/api/_dto";
+import { categoryClass } from "@/lib/categories";
 import { CATEGORY_LABELS, getCity } from "@/lib/constants";
 
 /**
@@ -31,7 +32,8 @@ export function EventTable({
   seats: Map<string, { sold: number; total: number }>;
 }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-border">
+    // The table scrolls inside its own container, never the page (DESIGN.md §8).
+    <div className="overflow-x-auto rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--surface)]">
       <Table>
         <TableHeader>
           <TableRow>
@@ -48,29 +50,52 @@ export function EventTable({
             const city = event.city ? getCity(event.city) : undefined;
             return (
               <TableRow key={event.id}>
-                <TableCell>
-                  <Link
-                    href={`/dashboard/events/${event.id}`}
-                    className="font-medium underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                  >
-                    {event.title}
-                  </Link>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {CATEGORY_LABELS[event.category]}
-                    {city ? ` · ${city.label}` : event.isOnline ? " · Online" : ""}
-                    {event.venueName ? ` · ${event.venueName}` : ""}
-                  </p>
+                {/*
+                  `min-w` matters more than `max-w` here. Without a floor the Event column
+                  collapses to about 100px on a phone and titles break mid-syllable
+                  ("Watercolou / r Basics"), because the table is competing for width with
+                  four other columns. With a floor the table overflows into its own
+                  horizontal scroll — which is what the container is for — and the title
+                  wraps on word boundaries.
+                */}
+                <TableCell className="min-w-[15rem] max-w-[22rem] whitespace-normal">
+                  {/* A category swatch beside the title, so the dashboard list uses the same
+                      colour vocabulary the public cards do. */}
+                  <span className="flex items-start gap-2.5">
+                    <span
+                      aria-hidden="true"
+                      className={`${categoryClass(event.category)} cat-bar mt-1 h-4 w-1 shrink-0 rounded-full`}
+                    />
+                    <span className="min-w-0">
+                      <Link
+                        href={`/dashboard/events/${event.id}`}
+                        // `break-word`, not `anywhere`: with a column floor in place a normal
+                        // title should break between words, and only an genuinely unbreakable
+                        // token should split.
+                        className="font-semibold underline-offset-4 [overflow-wrap:break-word] hover:underline focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
+                      >
+                        {event.title}
+                      </Link>
+                      <span className="mt-0.5 block text-xs text-[var(--ink-muted)]">
+                        {CATEGORY_LABELS[event.category]}
+                        {city ? ` · ${city.label}` : event.isOnline ? " · Online" : ""}
+                        {event.venueName ? ` · ${event.venueName}` : ""}
+                      </span>
+                    </span>
+                  </span>
                 </TableCell>
                 <TableCell>
                   <EventStatusBadge status={event.status} />
                 </TableCell>
-                <TableCell className="whitespace-nowrap text-sm">
+                <TableCell className="text-sm whitespace-nowrap text-[var(--ink-muted)]">
                   {formatEventWindow(event.startsAt, event.endsAt, event.timezone)}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell className="numeric text-right font-medium">
                   {count.sold} / {count.total}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{event.tierCount}</TableCell>
+                <TableCell className="numeric text-right font-medium">
+                  {event.tierCount}
+                </TableCell>
               </TableRow>
             );
           })}

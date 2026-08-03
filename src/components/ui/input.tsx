@@ -2,13 +2,32 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
+/**
+ * Input — DESIGN.md §4.
+ *
+ * 44px min height, up from the shadcn default's 32px: these are filled on a phone, often at
+ * the last minute before a sale closes, and a 32px target with 8px padding is a mis-tap
+ * waiting to happen.
+ *
+ * `text-base` at every breakpoint rather than dropping to `text-sm` on desktop — iOS Safari
+ * zooms the viewport on focus for any input under 16px, and that zoom does not reverse. The
+ * old `md:text-sm` was the desktop-only half of exactly that bug.
+ *
+ * Focus is a 3px lime ring plus a hard border. Lime is the action colour and focus is the
+ * user acting; it is the one non-button place the accent is allowed.
+ */
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   return (
     <input
       type={type}
       data-slot="input"
       className={cn(
-        "h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+        "h-11 w-full min-w-0 rounded-[var(--radius-base)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--ink)] transition-[border-color,box-shadow] duration-[var(--dur)] ease-[var(--ease)] outline-none",
+        "file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-semibold file:text-[var(--ink)]",
+        "placeholder:text-[var(--ink-faint)]",
+        "focus-visible:border-[var(--line-strong)] focus-visible:ring-3 focus-visible:ring-[var(--accent)]",
+        "disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)]",
+        "aria-invalid:border-[var(--critical)] aria-invalid:focus-visible:ring-[color-mix(in_oklch,var(--critical),transparent_70%)]",
         className
       )}
       {...props}

@@ -4,7 +4,6 @@ import { CircleAlert, Lock } from "lucide-react";
 import type { AdminRole, EventStatus } from "@prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
 
 /**
  * The shared non-happy-path surfaces. Loading and error states are required, not optional
@@ -66,10 +65,10 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center">
-      <h2 className="text-base font-semibold">{title}</h2>
-      <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{description}</p>
-      {action ? <div className="mt-5 flex justify-center">{action}</div> : null}
+    <div className="rounded-[var(--radius-block)] border-[1.5px] border-dashed border-[var(--line)] px-6 py-14 text-center">
+      <h2 className="text-[19px] tracking-[-0.01em]">{title}</h2>
+      <p className="mx-auto mt-2 max-w-md text-sm text-[var(--ink-muted)]">{description}</p>
+      {action ? <div className="mt-6 flex justify-center">{action}</div> : null}
     </div>
   );
 }
@@ -79,12 +78,12 @@ export function ErrorPanel({ title, detail }: { title: string; detail?: string }
   return (
     <div
       role="alert"
-      className="flex gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm"
+      className="flex gap-3 rounded-[var(--radius-base)] border-[1.5px] border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm"
     >
-      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--critical)]" />
       <div>
-        <p className="font-medium">{title}</p>
-        {detail ? <p className="mt-1 text-muted-foreground">{detail}</p> : null}
+        <p className="font-semibold">{title}</p>
+        {detail ? <p className="mt-1 text-[var(--ink-muted)]">{detail}</p> : null}
       </div>
     </div>
   );
@@ -95,23 +94,28 @@ export function TableSkeleton({ rows = 4 }: { rows?: number }) {
   return (
     <div aria-hidden="true" className="space-y-2">
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="h-14 animate-pulse rounded-lg bg-muted" />
+        <div
+          key={i}
+          className="h-14 animate-pulse rounded-[var(--radius-base)] bg-[var(--surface-sunk)]"
+        />
       ))}
     </div>
   );
 }
 
-const STATUS_COPY: Record<EventStatus, { label: string; className: string }> = {
-  DRAFT: { label: "Draft", className: "border-border bg-muted text-muted-foreground" },
-  PUBLISHED: {
-    label: "Published",
-    className: "border-emerald-600/40 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400",
-  },
-  CANCELLED: {
-    label: "Cancelled",
-    className: "border-destructive/40 bg-destructive/10 text-destructive",
-  },
-  COMPLETED: { label: "Completed", className: "border-border bg-muted text-foreground" },
+/**
+ * Status maps onto the semantic tokens rather than raw Tailwind palette colours. The old
+ * `emerald-600` had no relationship to anything else in the product and drifted from
+ * `--positive` the moment either changed.
+ */
+const STATUS_VARIANT: Record<
+  EventStatus,
+  { label: string; variant: "secondary" | "positive" | "destructive" | "outline" }
+> = {
+  DRAFT: { label: "Draft", variant: "secondary" },
+  PUBLISHED: { label: "Published", variant: "positive" },
+  CANCELLED: { label: "Cancelled", variant: "destructive" },
+  COMPLETED: { label: "Completed", variant: "outline" },
 };
 
 /**
@@ -119,12 +123,8 @@ const STATUS_COPY: Record<EventStatus, { label: string; className: string }> = {
  * colour-blind organizer and invisible in a printed manifest.
  */
 export function EventStatusBadge({ status }: { status: EventStatus }) {
-  const { label, className } = STATUS_COPY[status];
-  return (
-    <Badge variant="outline" className={cn("font-medium", className)}>
-      {label}
-    </Badge>
-  );
+  const { label, variant } = STATUS_VARIANT[status];
+  return <Badge variant={variant}>{label}</Badge>;
 }
 
 /** A page heading with an optional action on the right. */
@@ -152,9 +152,14 @@ export function PageHeader({
             ← {backLabel ?? "Back"}
           </Link>
         ) : null}
-        <h1 className="text-2xl font-semibold tracking-tight text-balance">{title}</h1>
+        {/* Dashboard headings sit a full step below the public display scale — this is a
+            working surface, and a 68px hero over a table is the "dashboard built like a
+            marketing page" failure DESIGN.md §7.8 rules out. */}
+        <h1 className="text-[clamp(1.5rem,3vw,2rem)] leading-[1.1] tracking-[-0.028em] text-balance [overflow-wrap:anywhere]">
+          {title}
+        </h1>
         {description ? (
-          <p className="text-sm text-muted-foreground text-pretty">{description}</p>
+          <p className="max-w-[68ch] text-sm text-[var(--ink-muted)] text-pretty">{description}</p>
         ) : null}
       </div>
       {action ? <div className="shrink-0">{action}</div> : null}

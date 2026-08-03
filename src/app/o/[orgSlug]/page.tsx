@@ -67,19 +67,23 @@ export default async function OrgPage({ params }: Props) {
 
   return (
     <PublicShell>
-      <div className="space-y-10">
-        <header className="space-y-2">
-          <h1 className="flex flex-wrap items-center gap-2 text-3xl font-semibold tracking-tight text-balance">
+      <div className="space-y-16">
+        {/* The organizer's name is the page. Set at display scale on an ink rule so a profile
+            reads as a masthead rather than as a section heading on a listings page. */}
+        <header className="space-y-3 border-b-[3px] border-[var(--line-strong)] pb-8">
+          <h1 className="flex flex-wrap items-baseline gap-x-3 gap-y-2 text-[clamp(2rem,6vw,3.5rem)] leading-[1.02] tracking-[-0.03em] text-balance [overflow-wrap:anywhere]">
             {org.name}
             {org.verified ? (
-              <span className="inline-flex items-center gap-1 text-sm font-normal text-muted-foreground">
-                <BadgeCheck aria-hidden="true" className="size-4" />
+              <span className="label-caps inline-flex items-center gap-1.5 rounded-[var(--radius-tight)] border-[1.5px] border-[var(--positive)] px-2 py-1 text-[var(--positive)]">
+                <BadgeCheck aria-hidden="true" className="size-3.5" />
                 Verified
               </span>
             ) : null}
           </h1>
           {org.about ? (
-            <p className="max-w-2xl text-muted-foreground text-pretty">{org.about}</p>
+            <p className="max-w-[62ch] text-lg leading-relaxed text-[var(--ink-muted)] text-pretty">
+              {org.about}
+            </p>
           ) : null}
           {org.website ? (
             <p className="text-sm">
@@ -87,7 +91,7 @@ export default async function OrgPage({ params }: Props) {
                 href={org.website}
                 rel="nofollow noopener noreferrer"
                 target="_blank"
-                className="underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="font-semibold underline decoration-[1.5px] underline-offset-4 [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
               >
                 {org.website}
               </a>
@@ -95,22 +99,22 @@ export default async function OrgPage({ params }: Props) {
           ) : null}
         </header>
 
-        <section aria-labelledby="upcoming" className="space-y-4">
-          <h2 id="upcoming" className="text-xl font-semibold tracking-tight">
+        <section aria-labelledby="upcoming" className="space-y-6">
+          <h2 id="upcoming" className="text-[26px] tracking-[-0.02em]">
             Upcoming events
           </h2>
           {upcoming.length > 0 ? (
             <EventGrid events={upcoming} />
           ) : (
-            <p className="rounded-xl border border-dashed border-border px-6 py-12 text-center text-sm text-muted-foreground">
+            <p className="rounded-[var(--radius-block)] border-[1.5px] border-dashed border-[var(--line)] px-6 py-16 text-center text-[var(--ink-muted)]">
               {org.name} has no upcoming events on sale.
             </p>
           )}
         </section>
 
         {past.length > 0 ? (
-          <section aria-labelledby="past" className="space-y-4">
-            <h2 id="past" className="text-xl font-semibold tracking-tight">
+          <section aria-labelledby="past" className="space-y-6">
+            <h2 id="past" className="text-[26px] tracking-[-0.02em]">
               Past events
             </h2>
             <EventGrid events={past} />

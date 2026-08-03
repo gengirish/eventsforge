@@ -10,6 +10,7 @@ import { absoluteUrl, type PublicEvent } from "@/components/public/model";
 import { PublicShell } from "@/components/public/site-chrome";
 import { TierPicker } from "@/components/public/tier-picker";
 import { Badge } from "@/components/ui/badge";
+import { categoryClass } from "@/lib/categories";
 import { CATEGORY_LABELS, getCity } from "@/lib/constants";
 
 /**
@@ -168,45 +169,45 @@ export default async function EventPage({ params }: Props) {
         }}
       />
 
-      <article className="space-y-8">
+      <article className={`${categoryClass(event.category)} space-y-10`}>
         {event.bannerUrl ? (
           <EventBanner
             src={event.bannerUrl}
             alt={`Banner for ${event.title}`}
             priority
-            className="aspect-[16/7] w-full rounded-xl bg-muted object-cover"
+            className="aspect-[16/7] w-full rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] object-cover shadow-[var(--block-shadow-raised)]"
           />
         ) : null}
 
-        <header className="space-y-3">
+        <header className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline">{CATEGORY_LABELS[event.category]}</Badge>
+            <Badge variant="category">{CATEGORY_LABELS[event.category]}</Badge>
             {ended ? (
               // A word, not a colour — this has to survive a monochrome render.
-              <Badge variant="outline" className="border-border bg-muted text-muted-foreground">
-                This event has ended
-              </Badge>
+              <Badge variant="secondary">This event has ended</Badge>
             ) : null}
           </div>
 
-          <h1 className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
+          <h1 className="max-w-[20ch] text-[clamp(2rem,5.5vw,3.25rem)] leading-[1.02] tracking-[-0.03em] text-balance [overflow-wrap:anywhere]">
             {event.title}
           </h1>
 
           {event.summary ? (
-            <p className="text-lg text-muted-foreground text-pretty">{event.summary}</p>
+            <p className="max-w-[62ch] text-lg leading-relaxed text-[var(--ink-muted)] text-pretty">
+              {event.summary}
+            </p>
           ) : null}
 
           <p className="text-sm">
-            <span className="text-muted-foreground">Organised by </span>
+            <span className="text-[var(--ink-muted)]">Organised by </span>
             <Link
               href={`/o/${event.org.slug}`}
-              className="font-medium underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              className="font-semibold underline decoration-[1.5px] underline-offset-4 focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
             >
               {event.org.name}
             </Link>
             {event.org.verified ? (
-              <span className="ml-1 inline-flex items-center gap-1 align-middle text-muted-foreground">
+              <span className="ml-1 inline-flex items-center gap-1 align-middle text-[var(--ink-muted)]">
                 <BadgeCheck aria-hidden="true" className="size-4" />
                 <span className="sr-only">Verified organizer</span>
               </span>
@@ -214,9 +215,12 @@ export default async function EventPage({ params }: Props) {
           </p>
         </header>
 
-        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
-          <div className="space-y-8">
-            <section aria-labelledby="when-where" className="space-y-4">
+        <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_24rem]">
+          <div className="min-w-0 space-y-8">
+            <section
+              aria-labelledby="when-where"
+              className="space-y-5 rounded-[var(--radius-block)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] p-6"
+            >
               <h2 id="when-where" className="sr-only">
                 When and where
               </h2>
@@ -248,7 +252,7 @@ export default async function EventPage({ params }: Props) {
 
             {event.description ? (
               <section aria-labelledby="about" className="space-y-3">
-                <h2 id="about" className="text-lg font-semibold">
+                <h2 id="about" className="text-[22px] tracking-[-0.02em]">
                   About this event
                 </h2>
                 {/*
@@ -264,12 +268,17 @@ export default async function EventPage({ params }: Props) {
             ) : null}
           </div>
 
+          {/*
+            Sticky from `lg` up so the price and the buy action are never scrolled away while
+            the reader is still in the description. Below `lg` it simply follows the content —
+            a fixed bottom bar on a phone would cover the tier list it is summarising.
+          */}
           <aside aria-labelledby="tickets" className="lg:sticky lg:top-8 lg:self-start">
-            <h2 id="tickets" className="mb-3 text-lg font-semibold">
+            <h2 id="tickets" className="mb-4 text-[22px] tracking-[-0.02em]">
               Tickets
             </h2>
             {ended ? (
-              <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+              <p className="rounded-[var(--radius-block)] border-[1.5px] border-dashed border-[var(--line)] px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
                 This event has ended. Tickets are no longer on sale.
               </p>
             ) : (

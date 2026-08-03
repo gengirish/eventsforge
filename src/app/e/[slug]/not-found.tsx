@@ -12,18 +12,18 @@ import { Button } from "@/components/ui/button";
 export default function EventNotFound() {
   return (
     <PublicShell width="max-w-2xl">
-      <div className="py-16 text-center">
-        <p className="text-sm font-medium tracking-widest text-muted-foreground uppercase">
+      <div className="py-20 text-center">
+        <p className="numeric text-[clamp(4rem,18vw,7rem)] leading-none font-bold text-[var(--ink)] opacity-15">
           404
         </p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight text-balance">
+        <h1 className="mt-4 text-[clamp(1.75rem,5vw,2.5rem)] leading-[1.05] tracking-[-0.03em] text-balance">
           We could not find that event
         </h1>
-        <p className="mx-auto mt-3 max-w-md text-muted-foreground text-pretty">
+        <p className="mx-auto mt-4 max-w-md text-[var(--ink-muted)] text-pretty">
           The link may be mistyped, or the event may no longer be on sale.
         </p>
-        <div className="mt-6 flex justify-center">
-          <Button asChild>
+        <div className="mt-8 flex justify-center">
+          <Button asChild variant="accent" size="lg">
             <Link href="/">Browse upcoming events</Link>
           </Button>
         </div>

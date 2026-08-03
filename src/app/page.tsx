@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { EventGrid } from "@/components/public/event-card";
 import { loadUpcomingEvents } from "@/components/public/data";
+import { EventFeed } from "@/components/public/event-feed";
 import { PublicShell } from "@/components/public/site-chrome";
-import { CITIES } from "@/lib/constants";
+import { Button } from "@/components/ui/button";
+import { CATEGORIES, CITIES } from "@/lib/constants";
 
 /**
  * `/` — the landing page.
@@ -43,57 +44,109 @@ export default async function Home() {
 
   return (
     <PublicShell>
-      <div className="space-y-12">
-        <section className="max-w-2xl space-y-3 py-6">
-          <p className="text-sm font-medium tracking-widest text-muted-foreground uppercase">
-            EventsForge
-          </p>
-          <h1 className="text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
-            Sell tickets, collect registrations, scan at the door.
-          </h1>
-          <p className="text-lg text-muted-foreground text-pretty">
-            Conferences, workshops, marathons, treks, meetups. Free events stay free.
-          </p>
-          <p className="pt-2 text-sm">
-            <Link
-              href="/dashboard"
-              className="font-medium underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              Publish your event
-            </Link>
-          </p>
+      <div className="space-y-16 sm:space-y-24">
+        {/*
+          The hero is asymmetric on purpose. A centred headline over two side-by-side CTAs is
+          the single most recognisable "an AI made this" layout, and the one this page had a
+          milder version of. The measure is capped at ~14ch so the display face breaks into
+          three heavy lines and reads as a poster rather than a paragraph.
+        */}
+        <section className="grid gap-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-end">
+          <div className="space-y-6">
+            <p className="label-caps text-[var(--ink-muted)]">Ticketing for India</p>
+            <h1 className="max-w-[14ch] text-[clamp(2.5rem,8vw,4.25rem)] leading-[0.95] font-bold tracking-[-0.035em] text-balance">
+              Sell tickets, scan at the door.
+            </h1>
+            <p className="max-w-[52ch] text-lg leading-relaxed text-[var(--ink-muted)] text-pretty">
+              Conferences, workshops, marathons, treks, meetups. Collect exactly the
+              registration details you need. Free events stay free.
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <Button asChild variant="accent" size="lg">
+                <Link href="/dashboard">Publish your event</Link>
+              </Button>
+              <span className="text-sm text-[var(--ink-muted)]">
+                No setup fee · ₹0 on free tickets
+              </span>
+            </div>
+          </div>
+
+          {/*
+            The proof block. Three numbers in the display face, stacked in an ink block — the
+            one place on the page where the palette inverts, which is what stops the hero
+            from being a wall of paper. aria-hidden nothing here: these are real claims and a
+            screen reader should read them.
+          */}
+          <dl className="grid grid-cols-3 gap-px overflow-hidden rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--line-strong)] shadow-[var(--block-shadow-raised)]">
+            {[
+              // Every one of these is derived from something real — the city list, the
+              // category enum, and the feed that is rendered directly below. A hero stat
+              // nobody can check is the kind of copy that quietly becomes false.
+              { k: String(CITIES.length), l: "cities" },
+              { k: String(CATEGORIES.length), l: "categories" },
+              { k: String(events.length), l: "on sale now" },
+            ].map((stat) => (
+              <div key={stat.l} className="bg-[var(--ink)] px-4 py-6 text-center">
+                <dt className="sr-only">{stat.l}</dt>
+                <dd>
+                  <span className="numeric block text-[32px] leading-none font-bold text-[var(--accent)]">
+                    {stat.k}
+                  </span>
+                  <span className="label-caps mt-2 block text-[var(--canvas)] opacity-70">
+                    {stat.l}
+                  </span>
+                </dd>
+              </div>
+            ))}
+          </dl>
         </section>
 
-        <section aria-labelledby="upcoming" className="space-y-4">
-          <h2 id="upcoming" className="text-xl font-semibold tracking-tight">
+        <section aria-labelledby="upcoming" className="space-y-6">
+          <h2 id="upcoming" className="text-[26px] tracking-[-0.02em]">
             Upcoming events
           </h2>
-          {events.length > 0 ? (
-            <EventGrid events={events} />
-          ) : (
-            <p className="rounded-xl border border-dashed border-border px-6 py-12 text-center text-sm text-muted-foreground">
-              No events are on sale right now. Check back shortly.
-            </p>
-          )}
+          <EventFeed events={events} />
         </section>
 
-        <section aria-labelledby="cities" className="space-y-3">
-          <h2 id="cities" className="text-sm font-medium text-muted-foreground">
+        <section aria-labelledby="cities" className="space-y-4">
+          <h2 id="cities" className="text-[26px] tracking-[-0.02em]">
             Cities we cover
           </h2>
+          {/*
+            Still not links. `/[city]` does not exist until phase 8 and a chip that 404s is a
+            worse experience than a chip that plainly is not a control yet (DESIGN.md §7.6).
+            They are styled as flat outlined chips rather than as blocks precisely so they do
+            not look pressable — the category blocks above are the ones that do something.
+          */}
           <ul className="flex flex-wrap gap-2">
             {CITIES.map((city) => (
               <li
                 key={city.slug}
-                className="rounded-full border border-border px-3 py-1 text-sm text-muted-foreground"
+                className="label-caps rounded-[var(--radius-pill)] border-[1.5px] border-[var(--line)] px-3 py-2 text-[var(--ink-muted)]"
               >
                 {city.label}
               </li>
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-[var(--ink-muted)]">
             Browsing by city and category arrives with the discovery release.
           </p>
+        </section>
+
+        {/* Closing CTA. One job: convert an organizer who scrolled the whole feed. */}
+        <section className="rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--ink)] px-6 py-12 shadow-[var(--block-shadow-raised)] sm:px-12 sm:py-16">
+          <div className="max-w-[46ch] space-y-5">
+            <h2 className="text-[clamp(1.75rem,4vw,2.5rem)] leading-[1.05] tracking-[-0.028em] text-[var(--canvas)] text-balance">
+              Running something? Put it on sale today.
+            </h2>
+            <p className="text-[var(--canvas)]/75">
+              Create an event, add your tiers, publish. Payments settle to your account and
+              every ticket carries a signed QR your staff can scan offline.
+            </p>
+            <Button asChild variant="accent" size="lg">
+              <Link href="/dashboard">Start selling</Link>
+            </Button>
+          </div>
         </section>
       </div>
     </PublicShell>

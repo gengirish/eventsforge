@@ -4,21 +4,34 @@ import { Slot } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 
+/**
+ * Badge — DESIGN.md §4.
+ *
+ * Status in this product is read at a venue door, in sunlight, on a cheap screen, and
+ * sometimes by someone who cannot distinguish red from green. So a badge is always a **word
+ * plus a colour**, never a bare dot, and the colour is carried by a 1.5px border and a 10%
+ * fill rather than a saturated block — a wall of solid status pills competes with the
+ * category system, which is the one place saturated colour is allowed to shout.
+ *
+ * Radius is `tight`, not the old `rounded-4xl` pill: pills are reserved for filter chips and
+ * live indicators (DESIGN.md §5), and a squarer badge sits better beside the blocky cards.
+ */
 const badgeVariants = cva(
-  "group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-4xl border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3!",
+  "group/badge label-caps inline-flex w-fit shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-tight)] border-[1.5px] px-2 py-1 whitespace-nowrap [&>svg]:pointer-events-none [&>svg]:size-3!",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
-        secondary:
-          "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
+        default: "border-[var(--line-strong)] bg-[var(--ink)] text-[var(--canvas)]",
+        outline: "border-[var(--line)] bg-transparent text-[var(--ink-muted)]",
+        positive:
+          "border-[var(--positive)] bg-[color-mix(in_oklch,var(--positive),transparent_90%)] text-[var(--positive)]",
+        warning:
+          "border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_90%)] text-[var(--warning)]",
         destructive:
-          "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
-        outline:
-          "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
-        ghost:
-          "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
-        link: "text-primary underline-offset-4 hover:underline",
+          "border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_90%)] text-[var(--critical)]",
+        secondary: "border-[var(--line)] bg-[var(--surface-sunk)] text-[var(--ink-muted)]",
+        /** Takes its colour from an ancestor `cat-*` class. Used for the category chip. */
+        category: "border-transparent cat",
       },
     },
     defaultVariants: {

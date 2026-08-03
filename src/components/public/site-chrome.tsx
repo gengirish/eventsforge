@@ -1,32 +1,36 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
 
 /**
- * Header and footer for the public surface.
+ * Header and footer for the public surface — DESIGN.md §4, §8.
  *
  * No `ClerkProvider` anywhere in here. Phase 0 kept Clerk out of the root layout so the app
  * builds with no publishable key, and these pages are the reason that matters: a signed-out
  * visitor must be able to read an event page, and pulling Clerk in would make the entire
- * public funnel depend on an auth vendor being configured. "Organizers" is a plain link — the
- * middleware handles the sign-in redirect when someone follows it.
+ * public funnel depend on an auth vendor being configured. The organizer link is a plain
+ * link — the middleware handles the sign-in redirect when someone follows it.
+ *
+ * The header is deliberately *not* the logo-left / links-centre / action-right arrangement
+ * every SaaS ships. There are two elements and a 3px ink rule under them: the wordmark set
+ * as a solid ink block, and one action. A hairline border here would have let the header
+ * dissolve into the page; the heavy rule is what makes the top of the document feel printed.
  */
 
 export function PublicHeader() {
   return (
-    <header className="border-b border-border">
-      <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-6 py-4">
+    <header className="border-b-[3px] border-[var(--line-strong)] bg-[var(--canvas)]">
+      <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-4 px-5 py-4 sm:px-8">
         <Link
           href="/"
-          className="text-sm font-semibold tracking-tight focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="rounded-[var(--radius-tight)] bg-[var(--ink)] px-3 py-1.5 font-[family-name:var(--font-display)] text-base font-bold tracking-[-0.03em] text-[var(--canvas)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none"
         >
           EventsForge
         </Link>
-        <Link
-          href="/dashboard"
-          className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-        >
-          Organizers
-        </Link>
+
+        <Button asChild variant="outline" size="sm" className="sm:h-11 sm:px-5 sm:text-sm">
+          <Link href="/dashboard">Organizers</Link>
+        </Button>
       </div>
     </header>
   );
@@ -34,10 +38,14 @@ export function PublicHeader() {
 
 export function PublicFooter() {
   return (
-    <footer className="mt-16 border-t border-border">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-6 py-6 text-sm text-muted-foreground">
-        <p>EventsForge</p>
-        <p>Ticketing and registrations for events in India.</p>
+    <footer className="mt-24 border-t-[3px] border-[var(--line-strong)] bg-[var(--canvas)]">
+      <div className="mx-auto flex max-w-[1200px] flex-col gap-3 px-5 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+        <p className="font-[family-name:var(--font-display)] text-lg font-bold tracking-[-0.03em] text-[var(--ink)]">
+          EventsForge
+        </p>
+        <p className="text-sm text-[var(--ink-muted)]">
+          Ticketing and registrations for events in India.
+        </p>
       </div>
     </footer>
   );
@@ -46,21 +54,21 @@ export function PublicFooter() {
 /** Header + `<main>` + footer, with the skip link every public page needs. */
 export function PublicShell({
   children,
-  width = "max-w-5xl",
+  width = "max-w-[1200px]",
 }: {
   children: ReactNode;
   width?: string;
 }) {
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className="flex min-h-dvh flex-col bg-[var(--canvas)]">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-card focus:px-3 focus:py-2 focus:ring-3 focus:ring-ring/50"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border-[1.5px] focus:border-[var(--line-strong)] focus:bg-[var(--accent)] focus:px-4 focus:py-2 focus:font-semibold focus:text-[var(--ink)]"
       >
         Skip to content
       </a>
       <PublicHeader />
-      <main id="main" className={`mx-auto w-full flex-1 px-6 py-8 ${width}`}>
+      <main id="main" className={`mx-auto w-full flex-1 px-5 py-10 sm:px-8 sm:py-16 ${width}`}>
         {children}
       </main>
       <PublicFooter />

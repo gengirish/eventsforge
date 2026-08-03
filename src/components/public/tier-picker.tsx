@@ -30,20 +30,22 @@ function SaleNote({ tier, timezone }: { tier: PublicTier; timezone: string }) {
   switch (tier.sale.kind) {
     case "on-sale":
       return (
-        <span className="text-muted-foreground">
-          {tier.quantityAvailable} available
+        <span className="text-[var(--ink-muted)]">
+          <span className="numeric font-medium">{tier.quantityAvailable}</span> available
         </span>
       );
     case "not-yet":
       return (
-        <span className="text-muted-foreground">
+        <span className="text-[var(--ink-muted)]">
           On sale from {formatDateTime(tier.sale.opensAt, timezone)}
         </span>
       );
     case "closed":
-      return <span className="text-muted-foreground">Sales closed</span>;
+      return <span className="text-[var(--ink-muted)]">Sales closed</span>;
     case "sold-out":
-      return <span className="font-medium text-destructive">Sold out</span>;
+      // A word, in the critical colour — never the colour alone. This is read at a glance
+      // by someone deciding whether to keep scrolling.
+      return <span className="font-bold text-[var(--critical)]">Sold out</span>;
   }
 }
 
@@ -88,7 +90,9 @@ export function TierPicker({
   }
 
   return (
-    <div className="space-y-4">
+    // The one raised block on the page. This is where money is decided, so it is the surface
+    // that sits highest — DESIGN.md §6 level 3, one per screen.
+    <div className="space-y-5 rounded-[var(--radius-block)] border-[1.5px] border-[var(--line-strong)] bg-[var(--surface)] p-5 shadow-[var(--block-shadow-raised)]">
       <fieldset className="space-y-2">
         <legend className="sr-only">Choose a ticket type</legend>
 
@@ -100,20 +104,22 @@ export function TierPicker({
             <div
               key={tier.id}
               className={cn(
-                "rounded-xl border px-4 py-3 transition-colors",
+                "rounded-[var(--radius-base)] border-[1.5px] transition-[border-color,background-color] duration-[var(--dur)] ease-[var(--ease)]",
                 // Selection is carried by the checked radio and the border weight, not by a
                 // colour alone — a monochrome or colour-blind reader still sees which row is
                 // active because the radio itself is filled.
                 checked && !disabled
-                  ? "border-foreground/40 bg-muted/60"
-                  : "border-border",
+                  ? "border-[var(--line-strong)] bg-[var(--surface-sunk)]"
+                  : "border-[var(--line)]",
                 disabled && "opacity-70"
               )}
             >
               <label
                 htmlFor={inputId}
+                // 44px minimum, and the padding is on the label rather than the wrapper so
+                // the whole row is the hit area. This is tapped one-handed, often in a queue.
                 className={cn(
-                  "flex flex-wrap items-start gap-x-3 gap-y-1",
+                  "flex min-h-11 flex-wrap items-start gap-x-3 gap-y-1 px-4 py-3.5 [touch-action:manipulation]",
                   disabled ? "cursor-not-allowed" : "cursor-pointer"
                 )}
               >
@@ -125,27 +131,29 @@ export function TierPicker({
                   checked={checked}
                   disabled={disabled}
                   onChange={() => selectTier(tier)}
-                  className="mt-1 size-4 accent-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  className="mt-1 size-4 accent-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block font-medium">{tier.name}</span>
+                  <span className="block font-[family-name:var(--font-display)] text-[17px] font-bold tracking-[-0.01em] [overflow-wrap:anywhere]">
+                    {tier.name}
+                  </span>
                   {tier.description ? (
-                    <span className="mt-0.5 block text-sm text-muted-foreground text-pretty">
+                    <span className="mt-0.5 block text-sm text-[var(--ink-muted)] text-pretty">
                       {tier.description}
                     </span>
                   ) : null}
-                  <span className="mt-1 block text-sm">
+                  <span className="mt-1 block text-[13px]">
                     <SaleNote tier={tier} timezone={timezone} />
                     {tier.minPerOrder > 1 && tier.sale.kind === "on-sale" ? (
                       // One interpolation, not three text nodes — React's SSR comment
                       // separators would otherwise land in the middle of the sentence.
-                      <span className="text-muted-foreground">
+                      <span className="text-[var(--ink-muted)]">
                         {` · minimum ${tier.minPerOrder} per order`}
                       </span>
                     ) : null}
                   </span>
                 </span>
-                <span className="shrink-0 text-right font-semibold tabular-nums">
+                <span className="numeric shrink-0 text-right text-[17px] font-bold">
                   {priceLabel(tier.pricePaise)}
                 </span>
               </label>
@@ -155,9 +163,9 @@ export function TierPicker({
       </fieldset>
 
       {selected && range ? (
-        <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-border px-4 py-3">
-          <div className="space-y-1">
-            <label htmlFor={`${groupId}-qty`} className="block text-sm font-medium">
+        <div className="space-y-4 border-t-[1.5px] border-[var(--line)] pt-5">
+          <div className="space-y-2">
+            <label htmlFor={`${groupId}-qty`} className="label-caps block text-[var(--ink-muted)]">
               Quantity
             </label>
             <div className="flex items-center gap-1">
@@ -184,7 +192,7 @@ export function TierPicker({
                   if (!Number.isFinite(n)) return;
                   setQuantity(Math.min(Math.max(Math.trunc(n), range.min), range.max));
                 }}
-                className="h-9 w-16 rounded-md border border-input bg-transparent px-2 text-center text-sm tabular-nums focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="numeric h-11 w-16 rounded-[var(--radius-base)] border-[1.5px] border-[var(--line)] bg-[var(--surface)] px-2 text-center text-base font-bold focus-visible:border-[var(--line-strong)] focus-visible:ring-3 focus-visible:ring-[var(--accent)] focus-visible:outline-none"
               />
               <Button
                 type="button"
@@ -197,24 +205,36 @@ export function TierPicker({
                 <Plus aria-hidden="true" className="size-4" />
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-[var(--ink-muted)]">
               {/* The unit price only. The order total is computed server-side at checkout,
                   along with fees, so there is exactly one place it can be wrong. */}
               {priceLabel(selected.pricePaise)} each · up to {range.max} per order
             </p>
           </div>
 
-          <div className="space-y-1">
-            <Button type="button" size="lg" disabled aria-describedby={`${groupId}-soon`}>
+          <div className="space-y-2">
+            {/*
+              Deliberately inert, and deliberately not styled to look otherwise:
+              `/api/checkout/*` is phase 5 and this button has nothing to call. A control that
+              looks live and does nothing is worse than one that says what it is, so it is
+              `disabled` with the reason in text beside it rather than a lime CTA that lies.
+            */}
+            <Button
+              type="button"
+              size="lg"
+              disabled
+              className="w-full"
+              aria-describedby={`${groupId}-soon`}
+            >
               Get tickets
             </Button>
-            <p id={`${groupId}-soon`} className="max-w-56 text-xs text-muted-foreground">
+            <p id={`${groupId}-soon`} className="text-xs text-[var(--ink-muted)]">
               Checkout opens shortly — ticket sales for this event are not live yet.
             </p>
           </div>
         </div>
       ) : (
-        <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+        <p className="rounded-[var(--radius-base)] border-[1.5px] border-dashed border-[var(--line)] px-4 py-6 text-center text-sm text-[var(--ink-muted)]">
           No ticket type is on sale right now.
         </p>
       )}

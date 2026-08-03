@@ -16,6 +16,10 @@ const eslintConfig = defineConfig([
     "playwright-report/**",
     "test-results/**",
     "prisma/migrations/**",
+    // Vendored agent tooling, not application source. The ui-ux-pro-max skill ships
+    // CommonJS helper scripts that trip no-require-imports, and linting a third-party
+    // skill to this project's TypeScript rules tells us nothing about this project.
+    ".claude/**",
   ]),
 ]);
 
