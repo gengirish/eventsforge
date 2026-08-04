@@ -1,14 +1,17 @@
 import type { Metadata } from "next";
-import { loadDashboard } from "@/components/dashboard/data";
+import { loadDashboard, loadOrders } from "@/components/dashboard/data";
+import { OrderTable } from "@/components/dashboard/order-table";
 import { EmptyState, NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
 
 export const metadata: Metadata = { title: "Orders" };
 
 /**
- * `/dashboard/orders` — a real destination for the nav link, and honest about being empty.
+ * `/dashboard/orders` — every order across the org's events, newest first.
  *
- * Orders exist only once checkout ships (phase 5). Linking to a 404 from the shell would look
- * like a bug; inventing a fake table would look like a feature.
+ * Checkout is live (CLAUDE.md "What exists"), so this reads real `Order` rows rather than the
+ * placeholder empty state the phase-0 scaffold shipped. There is no `GET /api/orders` route —
+ * only `/api/refunds` was built this phase — so `loadOrders()` reads Postgres directly the same
+ * way `loadEvents()` does, scoped by `orgId: session.orgId`.
  */
 export default async function OrdersPage() {
   const state = await loadDashboard();
@@ -23,13 +26,19 @@ export default async function OrdersPage() {
     );
   }
 
+  const orders = await loadOrders(state.session);
+
   return (
     <div className="space-y-6">
       <PageHeader title="Orders" description="Ticket sales across all of your events." />
-      <EmptyState
-        title="No orders yet"
-        description="Orders appear here once checkout is live. Publish an event and add ticket types in the meantime."
-      />
+      {orders.length === 0 ? (
+        <EmptyState
+          title="No orders yet"
+          description="Orders appear here once a buyer completes checkout on one of your published events."
+        />
+      ) : (
+        <OrderTable orders={orders} />
+      )}
     </div>
   );
 }

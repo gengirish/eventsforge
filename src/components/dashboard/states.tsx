@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { CircleAlert, Lock } from "lucide-react";
-import type { AdminRole, EventStatus } from "@prisma/client";
+import type { AdminRole, EventStatus, OrderStatus, RefundStatus, TicketStatus } from "@prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -124,6 +124,58 @@ const STATUS_VARIANT: Record<
  */
 export function EventStatusBadge({ status }: { status: EventStatus }) {
   const { label, variant } = STATUS_VARIANT[status];
+  return <Badge variant={variant}>{label}</Badge>;
+}
+
+/**
+ * `Order.status` — DESIGN.md's semantic tokens, never a bare colour. `PARTIALLY_REFUNDED` gets
+ * its own `warning` colour rather than reusing `REFUNDED`'s — a partly-refunded order still has
+ * live tickets and is a different fact for an organizer scanning the list.
+ */
+const ORDER_STATUS_VARIANT: Record<
+  OrderStatus,
+  { label: string; variant: "secondary" | "positive" | "destructive" | "outline" | "warning" }
+> = {
+  PENDING: { label: "Pending", variant: "secondary" },
+  PAID: { label: "Paid", variant: "positive" },
+  FAILED: { label: "Failed", variant: "destructive" },
+  CANCELLED: { label: "Cancelled", variant: "outline" },
+  REFUNDED: { label: "Refunded", variant: "destructive" },
+  PARTIALLY_REFUNDED: { label: "Partially refunded", variant: "warning" },
+};
+
+export function OrderStatusBadge({ status }: { status: OrderStatus }) {
+  const { label, variant } = ORDER_STATUS_VARIANT[status];
+  return <Badge variant={variant}>{label}</Badge>;
+}
+
+/** `Ticket.status` — the per-ticket voidable state a refund ticket-picker has to show. */
+const TICKET_STATUS_VARIANT: Record<
+  TicketStatus,
+  { label: string; variant: "secondary" | "positive" | "destructive" | "outline" }
+> = {
+  ISSUED: { label: "Issued", variant: "positive" },
+  REFUNDED: { label: "Refunded", variant: "destructive" },
+  VOIDED: { label: "Voided", variant: "outline" },
+};
+
+export function TicketStatusBadge({ status }: { status: TicketStatus }) {
+  const { label, variant } = TICKET_STATUS_VARIANT[status];
+  return <Badge variant={variant}>{label}</Badge>;
+}
+
+/** `Refund.status` — PENDING is the gateway-in-flight state, not a failure. */
+const REFUND_STATUS_VARIANT: Record<
+  RefundStatus,
+  { label: string; variant: "secondary" | "positive" | "destructive" | "outline" | "warning" }
+> = {
+  PENDING: { label: "Pending", variant: "warning" },
+  PROCESSED: { label: "Processed", variant: "positive" },
+  FAILED: { label: "Failed", variant: "destructive" },
+};
+
+export function RefundStatusBadge({ status }: { status: RefundStatus }) {
+  const { label, variant } = REFUND_STATUS_VARIANT[status];
   return <Badge variant={variant}>{label}</Badge>;
 }
 

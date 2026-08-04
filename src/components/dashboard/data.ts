@@ -1,4 +1,5 @@
 import { cache } from "react";
+import type { OrderStatus, TicketStatus } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
@@ -111,4 +112,153 @@ export async function loadSeatCounts(
       { sold: r._sum.quantitySold ?? 0, total: r._sum.quantityTotal ?? 0 },
     ])
   );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Orders — PLAN-REFUNDS-SCANNER.md §R4 ("ef-ui")
+//
+// `GET /api/orders` does not exist (only `/api/refunds` was built this phase — see
+// CLAUDE.md "What exists"), so the order list and order detail pages read Postgres directly,
+// the same way `loadEvents`/`loadEvent` above already do. These are **not** the DTO types in
+// `src/app/api/_dto.ts` — that file has no `OrderDto` to import, and it belongs to `ef-api`,
+// not this agent. Money stays in paise `Int`, dates stay `Date` (converted to ISO only where a
+// client component needs a wire-safe value), and every query below carries an explicit
+// `orgId: session.orgId`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type OrderListItem = {
+  id: string;
+  reference: string;
+  status: OrderStatus;
+  buyerName: string;
+  buyerEmail: string;
+  totalPaise: number;
+  refundedPaise: number;
+  createdAt: string;
+  eventId: string;
+  eventTitle: string;
+  ticketCount: number;
+};
+
+export type OrderTicketRow = {
+  id: string;
+  code: string;
+  attendeeName: string;
+  attendeeEmail: string | null;
+  status: TicketStatus;
+  checkedInAt: string | null;
+  tierName: string;
+  unitPricePaise: number;
+};
+
+export type OrderDetail = {
+  id: string;
+  reference: string;
+  status: OrderStatus;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone: string | null;
+  subtotalPaise: number;
+  discountPaise: number;
+  platformFeePaise: number;
+  totalPaise: number;
+  refundedPaise: number;
+  paidAt: string | null;
+  createdAt: string;
+  eventId: string;
+  eventTitle: string;
+  eventSlug: string;
+  eventTimezone: string;
+  tickets: OrderTicketRow[];
+};
+
+const ORDER_LIST_TAKE = 100;
+
+/** The dashboard order list, newest first. Scoped to the org, optionally to one event. */
+export async function loadOrders(
+  session: Session,
+  opts?: { eventId?: string }
+): Promise<OrderListItem[]> {
+  const orders = await prisma.order.findMany({
+    where: {
+      orgId: session.orgId,
+      ...(opts?.eventId ? { eventId: opts.eventId } : {}),
+    },
+    orderBy: [{ createdAt: "desc" }],
+    take: ORDER_LIST_TAKE,
+    include: {
+      event: { select: { id: true, title: true } },
+      _count: { select: { tickets: true } },
+    },
+  });
+
+  return orders.map((o) => ({
+    id: o.id,
+    reference: o.reference,
+    status: o.status,
+    buyerName: o.buyerName,
+    buyerEmail: o.buyerEmail,
+    totalPaise: o.totalPaise,
+    refundedPaise: o.refundedPaise,
+    createdAt: o.createdAt.toISOString(),
+    eventId: o.event.id,
+    eventTitle: o.event.title,
+    ticketCount: o._count.tickets,
+  }));
+}
+
+/**
+ * One order, with its tickets, for the detail page's refund panel.
+ *
+ * An id belonging to another organization does not match `orgId: session.orgId`, so this
+ * returns `null` and the page 404s — the same posture `loadEvent` already takes.
+ */
+export async function loadOrder(
+  session: Session,
+  orderId: string
+): Promise<OrderDetail | null> {
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, orgId: session.orgId },
+    include: {
+      event: { select: { id: true, title: true, slug: true, timezone: true } },
+      tickets: {
+        orderBy: { id: "asc" },
+        include: { ticketType: { select: { name: true } } },
+      },
+      items: { select: { ticketTypeId: true, unitPricePaise: true, tierNameSnapshot: true } },
+    },
+  });
+  if (!order) return null;
+
+  const priceByTier = new Map(order.items.map((i) => [i.ticketTypeId, i.unitPricePaise]));
+
+  return {
+    id: order.id,
+    reference: order.reference,
+    status: order.status,
+    buyerName: order.buyerName,
+    buyerEmail: order.buyerEmail,
+    buyerPhone: order.buyerPhone,
+    subtotalPaise: order.subtotalPaise,
+    discountPaise: order.discountPaise,
+    platformFeePaise: order.platformFeePaise,
+    totalPaise: order.totalPaise,
+    refundedPaise: order.refundedPaise,
+    paidAt: order.paidAt ? order.paidAt.toISOString() : null,
+    createdAt: order.createdAt.toISOString(),
+    eventId: order.event.id,
+    eventTitle: order.event.title,
+    eventSlug: order.event.slug,
+    eventTimezone: order.event.timezone,
+    tickets: order.tickets.map((t) => ({
+      id: t.id,
+      code: t.code,
+      attendeeName: t.attendeeName,
+      attendeeEmail: t.attendeeEmail,
+      status: t.status,
+      checkedInAt: t.checkedInAt ? t.checkedInAt.toISOString() : null,
+      tierName: t.ticketType.name,
+      unitPricePaise: priceByTier.get(t.ticketTypeId) ?? 0,
+    })),
+  };
 }

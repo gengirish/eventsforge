@@ -37,6 +37,15 @@ const ASSET_CACHE = `ef-assets-${VERSION}`;
  */
 const SHELL = ["/scan", "/offline"];
 
+/**
+ * Precached alongside the shell, into the *asset* cache so the `cacheFirst` handler finds it.
+ *
+ * The decoder binary is the scanner's other half: the shell renders without a network and then
+ * cannot read a single QR if this had to be fetched on camera start. Precaching it is what
+ * makes "sign in once with signal, then work offline" literally true.
+ */
+const SHELL_ASSETS = ["/zxing_reader.wasm"];
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
@@ -44,6 +53,14 @@ self.addEventListener("install", (event) => {
       // `reload` bypasses the HTTP cache — otherwise a stale shell can be precached at the
       // exact moment a deploy was meant to replace it.
       await Promise.allSettled(SHELL.map((url) => cache.add(new Request(url, { cache: "reload" }))));
+
+      // Best-effort: a missing wasm must not fail the whole install and leave the door with no
+      // service worker at all. `cacheFirst` will still populate it on the first online scan.
+      const assets = await caches.open(ASSET_CACHE);
+      await Promise.allSettled(
+        SHELL_ASSETS.map((url) => assets.add(new Request(url, { cache: "reload" })))
+      );
+
       // Take over immediately. A door app that needs a second visit to start working offline
       // has failed at the one moment it was installed for.
       await self.skipWaiting();
@@ -72,7 +89,12 @@ function isStaticAsset(url) {
     url.origin === self.location.origin &&
     (url.pathname.startsWith("/_next/static/") ||
       url.pathname.startsWith("/icons/") ||
-      url.pathname === "/manifest.webmanifest")
+      url.pathname === "/manifest.webmanifest" ||
+      // The QR decoder. `use-qr-camera.ts` points zxing-wasm at our own origin rather than its
+      // default CDN so the first scan of the evening does not need the internet — which is only
+      // true if the service worker actually keeps a copy. Left out, the binary is fetched from
+      // the network on camera start and a phone with no signal decodes nothing.
+      url.pathname === "/zxing_reader.wasm")
   );
 }
 

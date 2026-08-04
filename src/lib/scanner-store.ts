@@ -37,18 +37,49 @@ const DB_VERSION = 1;
 const MANIFEST_STORE = "manifest";
 const QUEUE_STORE = "queue";
 
+/**
+ * How this check-in was captured, which decides what the drain sends.
+ *
+ * A `qr` entry replays the exact payload the camera decoded. A `code` entry **must not** —
+ * the manifest holds a truncated HMAC, so a payload rebuilt from it fails the server's
+ * signature check and a hand-typed ticket is refused as a forgery. The check-in endpoint
+ * accepts `{eventId, code}` precisely so the manual path has no signature to fake.
+ */
+export type CheckinMode = "qr" | "code";
+
 export type QueuedCheckin = {
   /** Client-generated. Also the idempotency handle if the drain is interrupted. */
   id: string;
   eventId: string;
   ticketId: string;
-  qr: string;
+  mode: CheckinMode;
+  /** Present when `mode === "qr"`. */
+  qr?: string;
+  /** Present when `mode === "code"` — the printed `EF-XXXXXX-NN`. */
+  code?: string;
+  /** Carried so a post-flush rejection can name a person, not an id. */
+  name?: string;
   /** When the person actually walked in — not when the server heard about it. */
   scannedAt: string;
   status: "pending" | "sent" | "failed";
   attempts: number;
   /** The server's last word, kept for the operator when something will not drain. */
   error?: string;
+  /** Set when the server answered 403 — the reason a person was admitted on a bad ticket. */
+  rejectedReason?: "REFUNDED" | "WRONG_EVENT" | "BAD_SIGNATURE";
+  /** Set when the server answered 409, so a later rescan can still name the first entry. */
+  alreadyCheckedInAt?: string;
+  by?: string;
+  /**
+   * True when the door actually waved this person through on local verification alone — i.e.
+   * the screen showed green before any server answer. Only these can become a post-flush
+   * rejection; an entry the server refused while the operator was still looking at the screen
+   * was shown as red and the person was turned away, so listing it later as "admitted" would
+   * be a false accusation and would train staff to ignore the list.
+   */
+  admittedLocally?: boolean;
+  /** Cleared once a human has seen the rejection. */
+  acknowledged?: boolean;
 };
 
 export type CachedManifest = {
@@ -156,6 +187,17 @@ export type OfflineVerdict =
  *
  * That is the whole trick: the scanner does not need the signing secret, which means a stolen
  * scanner phone cannot mint tickets. It can only recognise ones the server already issued.
+ *
+ * ── The manifest's HMAC is a *prefix* of the QR's, and that is deliberate ─────
+ *
+ * `signTicketQr()` emits a full base64url SHA-256 digest (43 chars); the manifest ships only
+ * the first `HMAC_TRUNC_CHARS` (24) of it, because the list of every attendee leaves the
+ * building on a shared door device and there is no reason to hand out full signatures.
+ *
+ * So the comparison here is prefix-against-prefix, **not** equality. Comparing the two whole
+ * strings makes every genuine ticket fail as `BAD_SIGNATURE` — a scanner that refuses the
+ * entire venue. 24 base64url chars is 144 bits of digest, which is far past the point where
+ * guessing one is the easy attack.
  */
 export function verifyAgainstManifest(
   payload: string,
@@ -175,9 +217,31 @@ export function verifyAgainstManifest(
 
   const ticket = manifest.tickets.find((t) => t.id === ticketId);
   if (!ticket) return { ok: false, reason: "UNKNOWN" };
-  if (ticket.hmac !== hmac) return { ok: false, reason: "BAD_SIGNATURE" };
+  if (!hmacMatches(ticket.hmac, hmac)) return { ok: false, reason: "BAD_SIGNATURE" };
 
   return { ok: true, ticket };
+}
+
+/** A base64url SHA-256 digest is always exactly this long — what `signTicketQr()` puts in a QR. */
+const FULL_DIGEST_CHARS = 43;
+
+/**
+ * `stored` is the manifest's truncated digest; `scanned` is the full one off the QR.
+ *
+ * Prefix matching alone would be too loose: it admits anything that merely *starts* with the
+ * stored value, so appending a character to a known truncation would forge a pass. So a
+ * prefix is only accepted when the candidate is a whole digest — a genuine QR always carries
+ * one, and a value of any other length has no legitimate way to exist.
+ *
+ * Exact equality is kept as the other branch so a manifest that was never truncated (and the
+ * unit fixtures, which are not real digests) still verify.
+ */
+function hmacMatches(stored: string, scanned: string): boolean {
+  if (!stored || !scanned) return false;
+  if (scanned === stored) return true;
+  if (scanned.length !== FULL_DIGEST_CHARS) return false;
+  if (stored.length >= scanned.length) return false;
+  return scanned.slice(0, stored.length) === stored;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -191,13 +255,19 @@ export function verifyAgainstManifest(
 export async function enqueueCheckin(entry: {
   eventId: string;
   ticketId: string;
-  qr: string;
+  mode: CheckinMode;
+  qr?: string;
+  code?: string;
+  name?: string;
 }): Promise<QueuedCheckin> {
   const record: QueuedCheckin = {
     id: `${entry.ticketId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     eventId: entry.eventId,
     ticketId: entry.ticketId,
-    qr: entry.qr,
+    mode: entry.mode,
+    ...(entry.qr ? { qr: entry.qr } : {}),
+    ...(entry.code ? { code: entry.code } : {}),
+    ...(entry.name ? { name: entry.name } : {}),
     scannedAt: new Date().toISOString(),
     status: "pending",
     attempts: 0,
@@ -206,19 +276,74 @@ export async function enqueueCheckin(entry: {
   return record;
 }
 
+/**
+ * The most recent record of this ticket on *this device*, whatever its sync status.
+ *
+ * This is what makes a second scan read amber while offline. The server cannot be asked, and
+ * the manifest carries no check-in state, so the queue itself is the only memory the door has
+ * that someone already walked through it. Without this, the same person scanned twice with no
+ * signal is waved in twice and both scans look identically green.
+ */
+export async function findLocalCheckin(
+  eventId: string,
+  ticketId: string
+): Promise<QueuedCheckin | null> {
+  const all = await listQueue(eventId);
+  const mine = all
+    .filter((q) => q.ticketId === ticketId && q.status !== "failed")
+    .sort((a, b) => a.scannedAt.localeCompare(b.scannedAt));
+  return mine[0] ?? null;
+}
+
+/**
+ * Entries the server refused outright, still unseen by a human.
+ *
+ * These are the honest cost of offline-first: the ticket verified against a manifest that was
+ * already stale, the door admitted the person, and only the flush found out it was void. The
+ * scanner cannot un-admit anyone, so the one useful thing left is to name them to staff rather
+ * than bury a string in IndexedDB.
+ */
+export async function listRejections(eventId: string): Promise<QueuedCheckin[]> {
+  const all = await listQueue(eventId);
+  return all
+    .filter((q) => q.status === "failed" && q.admittedLocally && !q.acknowledged)
+    .sort((a, b) => b.scannedAt.localeCompare(a.scannedAt));
+}
+
+export async function acknowledgeRejection(id: string): Promise<void> {
+  await markQueued(id, { acknowledged: true });
+}
+
 export async function listQueue(eventId?: string): Promise<QueuedCheckin[]> {
   const all = await tx<QueuedCheckin[]>(QUEUE_STORE, "readonly", (s) => s.getAll());
   return eventId ? all.filter((q) => q.eventId === eventId) : all;
 }
 
+/**
+ * Only genuinely-unsent entries. A `failed` one is never going to drain — it is surfaced
+ * through `listRejections()` instead — and counting it as "waiting to sync" would leave a
+ * number on screen that never reaches zero no matter how good the signal gets.
+ */
 export async function pendingCount(eventId: string): Promise<number> {
   const all = await listQueue(eventId);
-  return all.filter((q) => q.status !== "sent").length;
+  return all.filter((q) => q.status === "pending").length;
 }
 
 export async function markQueued(
   id: string,
-  patch: Partial<Pick<QueuedCheckin, "status" | "attempts" | "error">>
+  patch: Partial<
+    Pick<
+      QueuedCheckin,
+      | "status"
+      | "attempts"
+      | "error"
+      | "rejectedReason"
+      | "alreadyCheckedInAt"
+      | "by"
+      | "admittedLocally"
+      | "acknowledged"
+    >
+  >
 ): Promise<void> {
   const existing = await tx<QueuedCheckin | undefined>(QUEUE_STORE, "readonly", (s) => s.get(id));
   if (!existing) return;
@@ -226,15 +351,30 @@ export async function markQueued(
 }
 
 /**
- * Drop entries the server has confirmed. Kept separate from `markQueued` so that clearing is
+ * Drop entries the server has confirmed *and* which are old enough that nobody is going to
+ * present that ticket again this shift. Kept separate from `markQueued` so that clearing is
  * always a deliberate act — an automatic delete-on-success would make a failed drain
  * indistinguishable from an empty queue.
+ *
+ * ── Why confirmed entries are not deleted immediately ────────────────────────
+ *
+ * A `sent` entry is no longer needed for *syncing*, but it is still the only record this
+ * device holds that a given person came through the door. Deleting it the moment the server
+ * acknowledges means a rescan during the next signal drop reads green a second time, because
+ * the manifest carries no check-in state and the server cannot be asked. Holding them for the
+ * length of a door shift keeps that memory; the entries are a couple of hundred bytes each,
+ * so even a five-thousand-person event is about a megabyte.
  */
+const SENT_RETENTION_MS = 12 * 60 * 60 * 1000;
+
 export async function purgeSent(eventId: string): Promise<number> {
   const all = await listQueue(eventId);
-  const sent = all.filter((q) => q.status === "sent");
-  for (const entry of sent) {
+  const cutoff = Date.now() - SENT_RETENTION_MS;
+  const stale = all.filter(
+    (q) => q.status === "sent" && Date.parse(q.scannedAt) < cutoff
+  );
+  for (const entry of stale) {
     await tx(QUEUE_STORE, "readwrite", (s) => s.delete(entry.id));
   }
-  return sent.length;
+  return stale.length;
 }
