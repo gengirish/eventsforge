@@ -10,7 +10,7 @@ import { HOLD_TTL_MINUTES } from "@/lib/constants";
  *
  * ── The concurrency story, in full ────────────────────────────────────────────
  *
- * There are exactly three primitives here, and all three are **one SQL statement**. Postgres
+ * There are exactly four primitives here, and all four are **one SQL statement**. Postgres
  * serializes concurrent writers on the row, and in READ COMMITTED it re-evaluates the `WHERE`
  * clause against the *updated* row version once the blocking transaction commits
  * (EvalPlanQual). That single fact is the whole design:
@@ -28,6 +28,13 @@ import { HOLD_TTL_MINUTES } from "@/lib/constants";
  *
  *   3. **Convert** — hold → sold is `held -= q, sold += q` in one `UPDATE`, so `held + sold` is
  *      invariant across it and the CHECK constraint cannot be transiently violated.
+ *
+ *   4. **Void** — sold → back on sale (`releaseSoldSeats`, the refund path). Same shape as (2)
+ *      with a different latch: the decrement of `quantitySold` is gated on the **ticket's**
+ *      one-shot `ISSUED → REFUNDED` transition, inside the same statement as the decrement.
+ *      A `Refund` row can be retried, can fail at the gateway and can be re-created, so it is
+ *      not a latch; a ticket is voided exactly once, so it is. That is what makes a replayed
+ *      refund decrement `quantitySold` exactly once.
  *
  * There are no advisory locks, no `SERIALIZABLE` retry loop, no read-then-write on a counter,
  * and no application-level mutex. A mutex dies with the serverless instance; a read-then-write
@@ -164,6 +171,72 @@ export type ConsumeHoldResult =
     }
   | { ok: false; reason: ConsumeFailureReason; message: string };
 
+/**
+ * Why `releaseSoldSeats` did not void a ticket it was asked to void. Every id passed in that
+ * does not appear in `ReleaseSoldSeatsResult.voidedTicketIds` carries exactly one of these, so
+ * the API layer can say *which* tickets it refused and *why* instead of returning a count and
+ * a shrug.
+ *
+ * - `CHECKED_IN`    — the attendee walked through the door. Product decision, BLUEPRINT §4.4 /
+ *                     PLAN-REFUNDS-SCANNER DECISION 2: a used ticket is not voidable. The money
+ *                     may still be returned as a goodwill refund (`ticketIds: []`), which never
+ *                     reaches this function.
+ * - `ALREADY_VOIDED`— already `REFUNDED` or `VOIDED`. A replay, not an error: the seat was
+ *                     returned by whoever won the latch, and this call moved no counter.
+ * - `NOT_FOUND`     — no such ticket. The caller is expected to have checked the ids against
+ *                     the order first (R4), so this means a stale client or a deleted order.
+ * - `UNRESOLVED`    — the ticket is still `ISSUED` and un-checked-in *after* the claim
+ *                     statement committed, i.e. it satisfied the predicate and was still not
+ *                     claimed. Unreachable; reported rather than swallowed, and logged at
+ *                     error level, because the alternatives are to lie about it or to crash a
+ *                     refund over it.
+ */
+export type VoidSkipReason = "CHECKED_IN" | "ALREADY_VOIDED" | "NOT_FOUND" | "UNRESOLVED";
+
+export type TicketVoidSkip = { ticketId: string; reason: VoidSkipReason };
+
+export type ReleaseSoldSeatsResult = {
+  /** Tickets moved `ISSUED → REFUNDED` by **this** call. The authoritative "what happened". */
+  ticketsVoided: number;
+  /**
+   * Seats subtracted from `quantitySold` on behalf of this call, summed across tiers.
+   *
+   * One ticket is one seat, so this equals `ticketsVoided` in every healthy case. It is
+   * counted separately (from the per-tier totals rather than from the claim) so that a claimed
+   * ticket whose tier row did not join — structurally impossible, `Ticket.ticketTypeId` is
+   * `NOT NULL` with `onDelete: Restrict` — shows up as a divergence instead of nothing.
+   *
+   * Note this is the amount *owed* back, not the amount a clamped tier could actually give;
+   * see `tiersClamped`. Same definition as `ReapResult.seatsReturned`.
+   */
+  seatsReturned: number;
+  /** Distinct tiers whose `quantitySold` was decremented. */
+  tiersTouched: number;
+  /**
+   * Tiers where the `GREATEST(0, …)` clamp engaged — `quantitySold` was already **below** the
+   * number of `ISSUED` tickets this call voided on that tier.
+   *
+   * Non-zero is a data-corruption alarm, not a normal condition, and carries exactly the
+   * meaning `ReapResult.tiersClamped` does: the clamp keeps one corrupt tier from aborting a
+   * batch shared with unrelated tickets, and this counter is what stops the clamp from
+   * silently *healing* the corruption.
+   */
+  tiersClamped: number;
+  /** Ids skipped with `ALREADY_VOIDED`. A replayed refund reports these and moves no counter. */
+  alreadyVoided: number;
+  /** Ids skipped with `CHECKED_IN`. The API layer must name these to the organizer. */
+  checkedIn: number;
+  /** Ids skipped with `NOT_FOUND`. */
+  notFound: number;
+  /**
+   * Exactly the tickets this call voided, ascending. `refunds.ts` should persist *this*, not
+   * the requested list, as `Refund.ticketIds` — they differ whenever anything was skipped.
+   */
+  voidedTicketIds: string[];
+  /** Per-id reasons for everything in the request that is not in `voidedTicketIds`. */
+  skipped: TicketVoidSkip[];
+};
+
 export type ReapScope = {
   /** Restrict the reap to these events. Omit for a global sweep (the cron). */
   eventIds?: string[];
@@ -267,6 +340,20 @@ export const REAP_BATCH_LIMIT = 500;
  * than pinned to whichever events happen to sort first.
  */
 export const MAX_EVENTS_PER_SWEEP = 25;
+
+/**
+ * Cap on one `releaseSoldSeats` batch, for the same reason `REAP_BATCH_LIMIT` exists: the
+ * claim statement takes a row lock on every ticket *and* every tier it touches, and
+ * `refunds.ts` calls it inside a transaction that also writes the `Order` and the `Refund`.
+ * An unbounded id list would hold the tier lock — the one every concurrent buyer needs — for
+ * as long as the statement runs.
+ *
+ * Exported so `src/lib/validations.ts` can bound the request with the same number rather than
+ * inventing a second one; the throw inside `releaseSoldSeats` is then a backstop for a caller
+ * that skipped validation, not a user-facing path. `releaseSoldSeats` is idempotent, so a
+ * genuinely larger refund is chunked across calls with no risk of double-decrementing.
+ */
+export const VOID_BATCH_LIMIT = 500;
 
 const NO_REAP: ReapResult = {
   holdsReleased: 0,
@@ -1286,4 +1373,290 @@ export async function consumeHold(
     reason: "HOLD_RELEASED",
     message: "This reservation was already released",
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// releaseSoldSeats — sold → back on sale (refunds)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const NO_VOID: ReleaseSoldSeatsResult = {
+  ticketsVoided: 0,
+  seatsReturned: 0,
+  tiersTouched: 0,
+  tiersClamped: 0,
+  alreadyVoided: 0,
+  checkedIn: 0,
+  notFound: 0,
+  voidedTicketIds: [],
+  skipped: [],
+};
+
+type VoidRow = {
+  tickets: number;
+  tiers: number;
+  clamped: number;
+  seats: number;
+  voided_ids: string[] | null;
+};
+
+const NO_VOID_ROW: VoidRow = {
+  tickets: 0,
+  tiers: 0,
+  clamped: 0,
+  seats: 0,
+  voided_ids: [],
+};
+
+/**
+ * Deduplicated and sorted ascending, for the reason `normalizeItems` sorts tier ids: two
+ * concurrent callers over the same tickets must present the same ids in the same order, so
+ * they take the row locks in the same order and cannot deadlock against each other. A repeated
+ * id is summed nowhere here — a ticket is one seat and the claim is `IN (…)`, so a duplicate is
+ * simply redundant — but it would otherwise inflate `ids.length` and make an id look "skipped"
+ * against `voidedTicketIds`.
+ */
+function normalizeTicketIds(ticketIds: string[]): string[] {
+  return [...new Set(ticketIds ?? [])].filter((id) => id.length > 0).sort();
+}
+
+/**
+ * The claim-then-decrement statement for the void path. Structurally identical to
+ * `claimAndReleaseSql`, with the `Ticket` row as the latch instead of the `Hold` row.
+ *
+ *   claimed     — flips `ISSUED → REFUNDED` for the requested tickets. The `status = 'ISSUED'`
+ *                 predicate is the one-shot transition: two concurrent callers over the same
+ *                 ticket both name it, Postgres re-checks the predicate against the winner's
+ *                 committed row version (EvalPlanQual), and the loser's `RETURNING` does not
+ *                 contain it. Exactly one caller therefore decrements.
+ *   totals      — one row per tier: how many seats this call is returning, and the tier's
+ *                 pre-image `quantitySold` for the clamp counter.
+ *   decremented — returns the seats.
+ *
+ * `checkedInAt IS NULL` sits in the claim rather than in a pre-read, so it is enforced against
+ * the row version Postgres locks: a scan that lands between a caller's eligibility check and
+ * its refund loses the race and the ticket stays valid, instead of being voided out from under
+ * someone already inside the venue.
+ *
+ * The decrement is clamped for the same reason the reap's is. `quantitySold` only goes *down*
+ * here, so the only clause of `TicketType_quantity_check` this statement can reach is
+ * `quantitySold >= 0` (`held + sold <= total` gets strictly easier), and `GREATEST(0, …)` makes
+ * it unreachable — removing the only way the statement can abort. That matters because the
+ * batch is shared: without the clamp, one tier whose `quantitySold` is already corrupt would
+ * refuse the refund of every unrelated ticket in the same request, permanently. Clamping cannot
+ * oversell; it returns *fewer* seats than the ledger claims, never more. `tiersClamped` is what
+ * keeps that from being a silent repair.
+ *
+ * `sold_before` is read under this statement's snapshot rather than the locked row version, and
+ * as in `claimAndReleaseSql` that is not racy: the claimed tickets were `ISSUED` at that
+ * snapshot, so their seats are by construction part of `sold_before`, and `sold_before < qty`
+ * can only be true if the ledger was already broken.
+ */
+function voidTicketsSql(ids: string[]): Prisma.Sql {
+  return Prisma.sql`
+    WITH claimed AS (
+      UPDATE "Ticket" t
+      SET "status" = 'REFUNDED'::"TicketStatus", "updatedAt" = now()
+      WHERE t."id" IN (${Prisma.join(ids)})
+        AND t."status" = 'ISSUED'::"TicketStatus"
+        AND t."checkedInAt" IS NULL
+      RETURNING t."id", t."ticketTypeId"
+    ),
+    totals AS MATERIALIZED (
+      SELECT c."ticketTypeId" AS tid,
+             count(*)::int AS qty,
+             MAX(tt."quantitySold")::int AS sold_before
+      FROM claimed c
+      JOIN "TicketType" tt ON tt."id" = c."ticketTypeId"
+      GROUP BY c."ticketTypeId"
+    ),
+    decremented AS (
+      UPDATE "TicketType" t
+      SET "quantitySold" =
+            GREATEST(0, t."quantitySold" - (SELECT qty FROM totals WHERE totals.tid = t."id")),
+          "updatedAt" = now()
+      WHERE t."id" IN (SELECT tid FROM totals)
+      RETURNING
+        t."id",
+        (SELECT tot.sold_before < tot.qty FROM totals tot WHERE tot.tid = t."id") AS clamped
+    )
+    SELECT
+      (SELECT count(*) FROM claimed)::int     AS tickets,
+      (SELECT count(*) FROM decremented)::int AS tiers,
+      (SELECT count(*) FROM decremented WHERE clamped)::int AS clamped,
+      COALESCE((SELECT SUM(qty) FROM totals), 0)::int AS seats,
+      COALESCE((SELECT array_agg(c."id" ORDER BY c."id") FROM claimed c), ARRAY[]::text[])
+        AS voided_ids
+  `;
+}
+
+/**
+ * Void issued tickets and return their seats to sale. The fourth inventory primitive, and the
+ * only writer of `quantitySold` other than `consumeHold`.
+ *
+ * Called by `voidAndQueueRefund()` in `src/lib/refunds.ts`, inside the transaction that also
+ * bumps `Order.refundedPaise` and inserts the `PENDING` `Refund` row — void first, pay second,
+ * because money is recoverable by retry and a seat handed to two people is not.
+ *
+ * ── ⚠ THIS TAKES A TIER ROW LOCK THAT THE CALLER'S TRANSACTION HOLDS UNTIL IT COMMITS ⚠ ────
+ *
+ * Identical to `consumeHold`'s warning and for the identical reason: the `decremented` CTE
+ * `UPDATE`s `TicketType`, and when `tx` is supplied those row locks are held until the
+ * caller's transaction commits or rolls back. That is the same lock every `takeHold()` on
+ * those tiers needs, so for as long as the caller's transaction stays open **every buyer on
+ * those tiers is blocked** — measured at 6s of stall for a 6s transaction body.
+ *
+ * **Therefore the caller MUST NOT make a gateway call inside a transaction that has called
+ * this.** No Razorpay round trip, no email, no PDF, no blob upload. `processRefund()` runs
+ * after the commit, against the durable `PENDING` `Refund` row; that split is the whole reason
+ * R2 has three functions instead of one. Call this as late as possible in the transaction and
+ * commit immediately after.
+ *
+ * Without `tx` the statement runs as its own implicit transaction, so the lock lives for one
+ * round trip. Idempotency does not depend on the enclosing transaction either way — it is the
+ * one-shot `ISSUED → REFUNDED` transition inside the statement.
+ *
+ * ── What it will not do ───────────────────────────────────────────────────────
+ *
+ * **A checked-in ticket is never voided.** Someone who walked through the door got the goods
+ * (BLUEPRINT §4.4, PLAN-REFUNDS-SCANNER DECISION 2). It comes back as `CHECKED_IN` in
+ * `skipped`, *distinct* from `ALREADY_VOIDED`, so the API can answer "2 of these were already
+ * refunded, 1 was scanned at 19:42" rather than a bare count. A money-only goodwill refund
+ * (`ticketIds: []`) is `refunds.ts`'s business and never reaches here — an empty list is a
+ * no-op that touches no counter, not "void everything".
+ *
+ * **It does not look at the `Order`, the `Refund` or the money.** Eligibility, amounts and
+ * order-status transitions are `refunds.ts`; that this ticket belongs to the order being
+ * refunded is checked at the API layer. This function's entire contract is: given ticket ids,
+ * void the ones that can be voided and return exactly that many seats.
+ *
+ * ── Idempotency ───────────────────────────────────────────────────────────────
+ *
+ * A replayed refund — retry endpoint, double-clicked dashboard button, drain cron racing a
+ * webhook — finds the tickets already `REFUNDED`, claims nothing, decrements nothing, and
+ * reports them under `alreadyVoided`. n concurrent calls over the same ticket void it once.
+ *
+ * @throws if `ticketIds` exceeds `VOID_BATCH_LIMIT` (validate at the API layer; the throw is a
+ *   backstop, and this function being idempotent means chunking is always safe).
+ */
+export async function releaseSoldSeats(
+  ticketIds: string[],
+  tx?: InventoryTx
+): Promise<ReleaseSoldSeatsResult> {
+  // `prisma` satisfies `InventoryTx`; without a caller transaction each statement below is its
+  // own implicit transaction, which is what keeps the tier lock down to one round trip.
+  const db: InventoryTx = tx ?? prisma;
+
+  const ids = normalizeTicketIds(ticketIds);
+  // An empty request is a no-op, not "everything". `Prisma.join([])` would also be invalid SQL.
+  if (ids.length === 0) return { ...NO_VOID };
+
+  if (ids.length > VOID_BATCH_LIMIT) {
+    throw new Error(
+      `releaseSoldSeats: ${ids.length} ticket ids exceeds VOID_BATCH_LIMIT (${VOID_BATCH_LIMIT}). ` +
+        "Chunk the refund — this function is idempotent, so chunks cannot double-decrement."
+    );
+  }
+
+  const sql = voidTicketsSql(ids);
+
+  let row: VoidRow;
+  try {
+    const [first] = await db.$queryRaw<VoidRow[]>(sql);
+    row = first ?? NO_VOID_ROW;
+  } catch (err) {
+    // The single bounded deadlock retry `runClaim` applies to the reap, with one difference
+    // that matters: it is only correct **standalone**. A deadlock aborts the whole transaction,
+    // so retrying the statement inside a caller's transaction earns "current transaction is
+    // aborted" and nothing else — the caller has to retry its own transaction. (`takeHold`
+    // makes the same distinction by retrying around the transaction rather than inside it.)
+    // Nothing is half-applied either way: the statement is atomic, so a deadlocked void voids
+    // no ticket and moves no counter.
+    if (tx !== undefined || !isDeadlock(err)) throw err;
+    console.warn("[inventory] releaseSoldSeats deadlocked (40P01); retrying once", {
+      tickets: ids.length,
+    });
+    const [second] = await db.$queryRaw<VoidRow[]>(sql);
+    row = second ?? NO_VOID_ROW;
+  }
+
+  const voidedTicketIds = Array.isArray(row.voided_ids) ? row.voided_ids : [];
+  const skipped = await classifySkipped(db, ids, voidedTicketIds);
+
+  const result: ReleaseSoldSeatsResult = {
+    ticketsVoided: row.tickets,
+    seatsReturned: row.seats,
+    tiersTouched: row.tiers,
+    tiersClamped: row.clamped,
+    alreadyVoided: skipped.filter((s) => s.reason === "ALREADY_VOIDED").length,
+    checkedIn: skipped.filter((s) => s.reason === "CHECKED_IN").length,
+    notFound: skipped.filter((s) => s.reason === "NOT_FOUND").length,
+    voidedTicketIds,
+    skipped,
+  };
+
+  // Loud, and deliberately not fatal. Throwing here would roll back the caller's transaction
+  // and refuse the whole refund over a condition no write in this application can produce —
+  // and the failure direction is the safe one: a voided ticket whose seat was not returned
+  // under-reports availability, which can never oversell. `consumeHold` throws on its
+  // equivalent assertion because *its* failure direction is a paid order with no seats behind
+  // it; this one is not that.
+  if (result.tiersClamped > 0 || result.seatsReturned !== result.ticketsVoided) {
+    console.error(
+      "[inventory] INVENTORY CORRUPTION absorbed by a refund void: " +
+        `${result.tiersClamped} tier(s) had quantitySold below the ISSUED tickets being voided ` +
+        `(decrement clamped at 0); voided ${result.ticketsVoided} ticket(s) but returned ` +
+        `${result.seatsReturned} seat(s)`,
+      { ticketIds: ids }
+    );
+  }
+
+  const unresolved = skipped.filter((s) => s.reason === "UNRESOLVED");
+  if (unresolved.length > 0) {
+    console.error(
+      "[inventory] releaseSoldSeats: ticket(s) matched the claim predicate after the statement " +
+        "committed and were still not claimed — reporting them as skipped rather than voided",
+      { ticketIds: unresolved.map((s) => s.ticketId) }
+    );
+  }
+
+  return result;
+}
+
+/**
+ * Says *why* each requested ticket was not voided.
+ *
+ * A second round trip, taken only when something was skipped, and the same shape `releaseHold`
+ * and `consumeHold` use: the claim is authoritative and happens first, the explanation is a
+ * read afterwards. Folding the classification into the claim statement would be worse, not
+ * better — every CTE in one statement sees the same snapshot, so it would classify a ticket
+ * from the *pre-image* row and report a concurrent winner's ticket as "still ISSUED". Reading
+ * after the statement commits is what makes `ALREADY_VOIDED` true under concurrency.
+ *
+ * Reporting only; the refusal has already happened, so a further race here changes the wording
+ * of an error, never whether a seat moved.
+ */
+async function classifySkipped(
+  db: InventoryTx,
+  requested: string[],
+  voided: string[]
+): Promise<TicketVoidSkip[]> {
+  const won = new Set(voided);
+  const leftover = requested.filter((id) => !won.has(id));
+  if (leftover.length === 0) return [];
+
+  const rows = await db.ticket.findMany({
+    where: { id: { in: leftover } },
+    select: { id: true, status: true, checkedInAt: true },
+  });
+  const byId = new Map(rows.map((t) => [t.id, t]));
+
+  return leftover.map((ticketId) => {
+    const ticket = byId.get(ticketId);
+    if (!ticket) return { ticketId, reason: "NOT_FOUND" as const };
+    // Status first: a ticket that is both checked in and already void is *void*, and reporting
+    // it as `CHECKED_IN` would tell the organizer to retry something that is already done.
+    if (ticket.status !== "ISSUED") return { ticketId, reason: "ALREADY_VOIDED" as const };
+    if (ticket.checkedInAt !== null) return { ticketId, reason: "CHECKED_IN" as const };
+    return { ticketId, reason: "UNRESOLVED" as const };
+  });
 }

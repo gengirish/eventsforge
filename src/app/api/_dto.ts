@@ -217,7 +217,7 @@ export function toEventDto(
     pincode: event.pincode,
     latitude: event.latitude,
     longitude: event.longitude,
-    hasScannerPin: Boolean(event.scannerPin),
+    hasScannerPin: Boolean(event.scannerPinHash),
     cancelledAt: isoOrNull(event.cancelledAt),
     updatedAt: iso(event.updatedAt),
     tiers: tiers.map(toTierDto),

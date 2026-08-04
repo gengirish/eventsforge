@@ -161,14 +161,14 @@ model Organization {
   // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md is explicit that a
   // historical fee is never recomputed from current settings — an organizer disputing an
   // old invoice must get the number they were actually charged.
-  platformFeeBps      Int       @default(0) // promo: was 300 (3.00%)
-  platformFeeFlatPaise Int      @default(0) // promo: was 300 (₹3 per ticket)
-  feeBearer           FeeBearer @default(BUYER)
+  platformFeeBps       Int       @default(0) // promo: was 300 (3.00%)
+  platformFeeFlatPaise Int       @default(0) // promo: was 300 (₹3 per ticket)
+  feeBearer            FeeBearer @default(BUYER)
 
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.
-  payoutAccountName String?
+  payoutAccountName  String?
   payoutAccountLast4 String?
-  payoutIfsc        String?
+  payoutIfsc         String?
 
   verified  Boolean  @default(false)
   createdAt DateTime @default(now())
@@ -187,11 +187,11 @@ model Organization {
 }
 
 model Admin {
-  id      String @id @default(cuid())
-  orgId   String
-  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  clerkUserId String  @unique
+  clerkUserId String    @unique
   email       String
   name        String?
   role        AdminRole @default(MANAGER)
@@ -206,14 +206,14 @@ model Admin {
 }
 
 model AdminInvite {
-  id        String    @id @default(cuid())
-  orgId     String
-  email     String
-  role      AdminRole @default(MANAGER)
-  token     String    @unique
-  expiresAt DateTime
+  id         String    @id @default(cuid())
+  orgId      String
+  email      String
+  role       AdminRole @default(MANAGER)
+  token      String    @unique
+  expiresAt  DateTime
   acceptedAt DateTime?
-  createdAt DateTime  @default(now())
+  createdAt  DateTime  @default(now())
 
   @@unique([orgId, email])
   @@index([token])
@@ -241,18 +241,29 @@ model Event {
   endsAt   DateTime
   timezone String   @default("Asia/Kolkata")
 
-  isOnline    Boolean @default(false)
-  onlineUrl   String? // revealed only to ticket holders
-  venueName   String?
+  isOnline     Boolean @default(false)
+  onlineUrl    String? // revealed only to ticket holders
+  venueName    String?
   venueAddress String?
-  city        String? // lowercase slug, e.g. "bengaluru" — powers /[city]
-  state       String?
-  pincode     String?
-  latitude    Float?
-  longitude   Float?
+  city         String? // lowercase slug, e.g. "bengaluru" — powers /[city]
+  state        String?
+  pincode      String?
+  latitude     Float?
+  longitude    Float?
 
   // Door scanning without a Clerk account for venue staff.
-  scannerPin String?
+  //
+  /// scrypt hash of the door PIN — never the PIN itself. A 4–8 digit PIN is a shared
+  /// credential handed to volunteers; storing it in cleartext meant a DB read (backup,
+  /// support query, log of a `SELECT *`) was a working key to every gate. The DTO layer
+  /// exposes only `hasScannerPin`, and it must never learn to expose this column.
+  /// Written by src/lib/auth.ts (ef-api, wave 2); no route may read it back to a client.
+  scannerPinHash String?
+
+  /// When the current hash was set. Powers "PIN set 12/07/2025" in the dashboard and the
+  /// "rotate the pin" revocation story — PIN tokens are stateless, so the only revocation
+  /// granularity is re-setting the PIN, and the organizer needs to see when that last was.
+  scannerPinSetAt DateTime?
 
   publishedAt DateTime?
   cancelledAt DateTime?
@@ -316,9 +327,9 @@ model Hold {
   eventId String
   event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
-  status    HoldStatus @default(ACTIVE)
-  expiresAt DateTime
-  createdAt DateTime   @default(now())
+  status     HoldStatus @default(ACTIVE)
+  expiresAt  DateTime
+  createdAt  DateTime   @default(now())
   releasedAt DateTime?
 
   orderId String? @unique
@@ -351,15 +362,15 @@ model RegistrationField {
   eventId String
   event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
-  label       String
-  helpText    String?
-  type        FieldType
-  scope       FieldScope @default(PER_TICKET)
-  required    Boolean    @default(false)
-  sortOrder   Int        @default(0)
-  options     Json? // ["S","M","L"] for SELECT / MULTISELECT
-  maxLength   Int?
-  ticketTypeIds String[] @default([]) // empty = applies to every tier
+  label         String
+  helpText      String?
+  type          FieldType
+  scope         FieldScope @default(PER_TICKET)
+  required      Boolean    @default(false)
+  sortOrder     Int        @default(0)
+  options       Json? // ["S","M","L"] for SELECT / MULTISELECT
+  maxLength     Int?
+  ticketTypeIds String[]   @default([]) // empty = applies to every tier
 
   archivedAt DateTime?
   createdAt  DateTime  @default(now())
@@ -409,16 +420,23 @@ model Order {
   buyerPhone String? // E.164
 
   // Money, all paise. See BLUEPRINT.md §4.6.
-  subtotalPaise        Int
-  discountPaise        Int @default(0)
-  platformFeePaise     Int @default(0)
-  gatewayFeePaise      Int @default(0)
-  totalPaise           Int
-  refundedPaise        Int @default(0)
+  subtotalPaise    Int
+  discountPaise    Int @default(0)
+  platformFeePaise Int @default(0)
+  gatewayFeePaise  Int @default(0)
+  totalPaise       Int
+  /// Cumulative across every PROCESSED/PENDING refund on this order. Bumped by a conditional
+  /// UPDATE (`WHERE "refundedPaise" + $amt <= "totalPaise"`) so concurrent partial refunds
+  /// cannot sum past the total, and backed by a raw-SQL CHECK constraint from migration
+  /// 0002 — `Order_refunded_check` — which is the analogue of `TicketType_quantity_check`:
+  ///   CHECK ("refundedPaise" >= 0 AND "refundedPaise" <= "totalPaise")
+  /// The conditional UPDATE is the guard; the CHECK is the backstop that turns drifted
+  /// refund math into a failed write with a stack trace instead of a slow ledger discrepancy.
+  refundedPaise    Int @default(0)
 
   // Fee settings as they were at order time — never recompute from current org config.
-  feeBearerSnapshot     FeeBearer @default(BUYER)
-  platformFeeBpsSnapshot Int      @default(0)
+  feeBearerSnapshot      FeeBearer @default(BUYER)
+  platformFeeBpsSnapshot Int       @default(0)
 
   /// The registration field schema the buyer actually saw. Exports render from this,
   /// not from the live field list.
@@ -427,7 +445,7 @@ model Order {
   promoCodeId String?
   promoCode   PromoCode? @relation(fields: [promoCodeId], references: [id], onDelete: SetNull)
 
-  razorpayOrderId   String? @unique
+  razorpayOrderId   String?   @unique
   razorpayPaymentId String?
   paidAt            DateTime?
   paymentMethod     String?
@@ -463,23 +481,23 @@ model OrderItem {
   ticketTypeId String
   ticketType   TicketType @relation(fields: [ticketTypeId], references: [id], onDelete: Restrict)
 
-  quantity        Int
-  unitPricePaise  Int // snapshot — tier price may change later
+  quantity         Int
+  unitPricePaise   Int // snapshot — tier price may change later
   tierNameSnapshot String
 
   @@index([orderId])
 }
 
 model Ticket {
-  id      String       @id @default(cuid())
-  orgId   String
-  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  eventId String
-  event   Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  orderId String
-  order   Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  id           String       @id @default(cuid())
+  orgId        String
+  org          Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  eventId      String
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  orderId      String
+  order        Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
   ticketTypeId String
-  ticketType   TicketType @relation(fields: [ticketTypeId], references: [id], onDelete: Restrict)
+  ticketType   TicketType   @relation(fields: [ticketTypeId], references: [id], onDelete: Restrict)
 
   /// Bearer credential for /t/[token]. 32 random bytes, base64url. Regenerate to revoke.
   token String @unique
@@ -515,14 +533,14 @@ model Ticket {
 /// Razorpay retries aggressively. Insert first, process second; a unique violation
 /// means the event was already handled.
 model WebhookEvent {
-  id          String   @id @default(cuid())
-  provider    String   @default("razorpay")
+  id          String    @id @default(cuid())
+  provider    String    @default("razorpay")
   eventId     String
   eventType   String
   payload     Json
   processedAt DateTime?
   error       String?
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
 
   @@unique([provider, eventId])
   @@index([createdAt])
@@ -540,15 +558,46 @@ model Refund {
   /// Empty = money-only refund; tickets stay valid (goodwill / price adjustment).
   ticketIds   String[] @default([])
 
-  status            RefundStatus @default(PENDING)
-  razorpayRefundId  String?      @unique
+  /// Caller-supplied idempotency key. Refund creation is reachable from a dashboard button,
+  /// a retry endpoint and the drain cron, so "create if not exists" has to be enforced by
+  /// the database rather than by a read-then-write in application code. A double-clicked
+  /// button sends the same key twice and the second insert is a P2002, not a second refund.
+  /// The escalation path passes `escalation:{orderId}`, so it can only ever queue one.
+  /// Also sent to Razorpay as `Idempotency-Key` (R3), which makes a network-timeout retry
+  /// safe at the gateway too. Nullable because rows written before this column existed
+  /// (the escalation backlog) have no key, and NULLs do not collide in a Postgres unique index.
+  requestKey String? @unique
+
+  /// Platform fee returned to the buyer as part of THIS refund, in paise.
+  ///
+  /// Product decision: the platform fee comes back in full on any refund, partial or full.
+  /// The tempting implementation is to zero `Order.platformFeePaise` — do not. That column,
+  /// with `platformFeeBpsSnapshot` and `feeBearerSnapshot`, is a historical snapshot of what
+  /// the organizer was actually charged at order time, and CLAUDE.md forbids recomputing or
+  /// rewriting it: an organizer disputing a three-month-old invoice must be shown the number
+  /// on that invoice, not a number that later events silently edited. Mutating the snapshot
+  /// also destroys the audit trail for the *first* of two partial refunds.
+  ///
+  /// So the returned fee is recorded per refund row instead. The order snapshot stays
+  /// immutable; settlement subtracts SUM(feePortionPaise) over the order's refunds when it
+  /// needs the fee actually retained. `feePortionPaise` is a component OF `amountPaise`
+  /// (the total moved back to the buyer), not an addition to it.
+  ///
+  /// If you are here to "simplify" this into the order row: read CLAUDE.md "Fees and promos"
+  /// first. This shape is the reason, not an accident.
+  feePortionPaise Int @default(0)
+
+  status             RefundStatus @default(PENDING)
+  razorpayRefundId   String?      @unique
   initiatedByAdminId String?
-  processedAt       DateTime?
-  error             String?
-  createdAt         DateTime     @default(now())
+  processedAt        DateTime?
+  error              String?
+  createdAt          DateTime     @default(now())
 
   @@index([orderId])
   @@index([orgId, status])
+  /// The drain cron's access path: PENDING refunds, oldest first.
+  @@index([status, createdAt])
 }
 
 model PromoCode {
@@ -588,17 +637,17 @@ model Settlement {
   eventId String?
   event   Event?       @relation(fields: [eventId], references: [id], onDelete: SetNull)
 
-  grossPaise      Int
+  grossPaise       Int
   platformFeePaise Int
-  gatewayFeePaise Int
-  refundedPaise   Int
-  netPaise        Int
+  gatewayFeePaise  Int
+  refundedPaise    Int
+  netPaise         Int
 
-  status      SettlementStatus @default(PENDING)
+  status       SettlementStatus @default(PENDING)
   utrReference String?
-  settledAt   DateTime?
-  notes       String?
-  createdAt   DateTime         @default(now())
+  settledAt    DateTime?
+  notes        String?
+  createdAt    DateTime         @default(now())
 
   orders Order[]
 
@@ -610,9 +659,9 @@ model Settlement {
 // ─────────────────────────────────────────────────────────────────────────────
 
 model NotificationLog {
-  id      String       @id @default(cuid())
-  orgId   String
-  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   channel NotificationChannel
   type    NotificationType

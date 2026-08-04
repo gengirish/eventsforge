@@ -97,7 +97,8 @@ export const PATCH = withApiErrors(
           pincode: nullable(input.pincode),
           latitude: input.latitude,
           longitude: input.longitude,
-          scannerPin: nullable(input.scannerPin),
+          // Not settable here — the PIN is hashed and has its own endpoint. See the note in
+          // POST /api/events and PLAN-REFUNDS-SCANNER.md §S0/§S1.
           status: nextStatus,
           ...statusTimestamps(current.status, nextStatus),
         },

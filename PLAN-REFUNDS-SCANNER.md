@@ -434,21 +434,28 @@ service worker and manifest are served without a Clerk round trip. Do not change
 
 ---
 
-## Decisions needed before R2 and S0
+## Decisions — RESOLVED 2026-08-04
 
-These are policy, not engineering, and each changes code:
+1. **Platform fee on refund → ALWAYS RETURNED IN FULL**, on any refund, partial or full. The
+   platform absorbs the gateway cost.
 
-1. **Does the platform fee come back on a refund?** Recommendation: returned in full on a full
-   refund, retained pro-rata on a partial. It changes `quoteRefund()` and the
-   `organizerNetPaise()` reconciliation, and organizers will ask.
-2. **May a checked-in ticket be refunded?** Recommendation: no by default — the
-   `AND "checkedInAt" IS NULL` predicate in R1 — with an explicit OWNER override flag that
-   refunds money only (`ticketIds: []`, the "goodwill" shape BLUEPRINT §4.4 already describes).
-3. **Is PIN auth in scope for the first scanner release?** Dropping it collapses S0 and most of
-   S1 and saves ~1 day, at the cost of every door volunteer needing a Clerk invite. The
-   `Event.scannerPin` column and the ef-scanner spec both assume it ships. Recommendation: keep
-   it — but if it is cut, **still do S0's plaintext fix**, because the column is already
-   populated by the events API today.
+   **Implementation constraint, and it is not optional:** do *not* express this by zeroing
+   `Order.platformFeePaise`. That column, with `platformFeeBpsSnapshot` and
+   `feeBearerSnapshot`, is a historical snapshot, and CLAUDE.md is explicit that an organizer
+   disputing an old invoice must get the number they were actually charged. The returned fee
+   is recorded **per refund row** on `Refund.feePortionPaise` (added in R0), leaving the order
+   snapshot immutable. `quoteRefund()` computes it; `organizerNetPaise()` keeps reading stored
+   columns only.
+
+2. **A checked-in ticket may NOT be voided.** R1's claim predicate carries
+   `AND t."checkedInAt" IS NULL`. Someone who walked through the door got the goods. An OWNER
+   may still issue a money-only refund (`ticketIds: []` — the "goodwill" shape BLUEPRINT §4.4
+   describes), which returns money and leaves the seat consumed. That path is handled in
+   `refunds.ts` and never reaches the inventory primitive.
+
+3. **PIN auth ships in v1.** S0 hashes `Event.scannerPin` (scrypt, `node:crypto`, no new
+   dependency) and S1 adds `requireScannerAccess()` accepting either a Clerk `SCANNER` session
+   or an event-scoped PIN token. Door volunteers need no Clerk invite.
 
 ## Estimate
 

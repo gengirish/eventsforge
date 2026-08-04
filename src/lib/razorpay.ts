@@ -371,6 +371,196 @@ export async function fetchRazorpayPayment(
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Refunds
+// ─────────────────────────────────────────────────────────────────────────────
+
+const RAZORPAY_API_BASE = "https://api.razorpay.com/v1";
+
+function basicAuthHeader(config: RazorpayConfig): string {
+  return "Basic " + Buffer.from(`${config.keyId}:${config.keySecret}`).toString("base64");
+}
+
+export type RazorpayRefund = {
+  id: string;
+  paymentId: string;
+  amountPaise: number;
+  currency: string;
+  /**
+   * Razorpay's own status **for this call's response only**: normally `"pending"`, and
+   * occasionally `"processed"` when Razorpay settles instantly (rare, mostly UPI/card
+   * instant-refund flows). See the doc comment on `createRazorpayRefund()` — this field must
+   * not be read as confirmation that money has moved.
+   */
+  status: string;
+  /** `"normal"` or `"optimum"` once Razorpay has decided; `null` immediately after creation. */
+  speed: string | null;
+};
+
+/**
+ * Issue a refund against a captured payment.
+ *
+ * PLAN-REFUNDS-SCANNER.md §R3. Called by `voidAndQueueRefund()` / `processRefund()` in
+ * `src/lib/refunds.ts` and by `cron/drain-refunds` (both wave 2) — never by a route directly.
+ *
+ * ── Asynchronous by design — read this before wiring a caller ────────────────────────
+ *
+ * A Razorpay refund does not complete synchronously. This call's success response carries
+ * `status: "pending"`; the money actually moves minutes to days later. **`Refund.status` in
+ * this app must only be flipped `PENDING → PROCESSED` by the `refund.processed` webhook**
+ * (matched on `razorpayRefundId`, `@unique` in the schema), never by this function returning
+ * `ok: true`. This function's job ends at "Razorpay accepted the request"; it is not a
+ * receipt that the attendee has their money back. Getting this wrong marks refunds complete
+ * that have not happened.
+ *
+ * ── Why this talks to the REST API directly instead of the cached SDK client ─────────
+ *
+ * `createRazorpayOrder()` and `fetchRazorpayPayment()` go through `getClient()` /
+ * `cachedClient` — the `razorpay` npm package (2.9.8 as installed here). That SDK's
+ * `api.post()` (`node_modules/razorpay/dist/api.js`) never forwards a caller-supplied header:
+ * `getValidHeaders()` allowlists only `X-Razorpay-Account` and `Content-Type`, and only at
+ * client-construction time, not per call. There is no way to attach a per-request
+ * `Idempotency-Key` to `payments.refund()` through that SDK as installed.
+ *
+ * `Idempotency-Key` is not optional here: it is the only thing that makes a network-timeout
+ * retry of a refund safe, and a double-submitted refund is real money leaving the merchant
+ * account twice. Rather than silently drop that safety property to keep using the SDK object,
+ * this function authenticates the same way (`getRazorpayConfig()`, Basic auth) and calls the
+ * REST endpoint itself so the header can actually be set. It still honours every other guard
+ * the SDK path honours: `NOT_CONFIGURED` when unconfigured, never throwing for an ordinary
+ * failure, and the same discriminated `RazorpayResult` shape. If a future SDK version adds
+ * per-call header support, this can move back onto `getClient()` — until then this is a
+ * deliberate deviation from the sibling functions' shape, not an oversight.
+ */
+export async function createRazorpayRefund(input: {
+  paymentId: string;
+  amountPaise: number;
+  /**
+   * Sent as the `Idempotency-Key` header. Caller-supplied so a retried request is provably
+   * the same logical refund — `src/lib/refunds.ts` passes `Refund.requestKey`.
+   */
+  requestKey: string;
+  notes?: Record<string, string>;
+}): Promise<RazorpayResult<RazorpayRefund>> {
+  if (!input.paymentId) {
+    return { ok: false, reason: "REQUEST_FAILED", message: "A payment id is required" };
+  }
+  if (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0) {
+    return {
+      ok: false,
+      reason: "REQUEST_FAILED",
+      message: "Razorpay refunds need a positive whole number of paise",
+    };
+  }
+  if (!input.requestKey) {
+    return {
+      ok: false,
+      reason: "REQUEST_FAILED",
+      message: "A requestKey is required so a retried refund cannot double-submit",
+    };
+  }
+
+  const config = getRazorpayConfig();
+  if (!config) {
+    return { ok: false, reason: "NOT_CONFIGURED", message: "Razorpay is not configured" };
+  }
+
+  // Same guard as createRazorpayOrder(), and more consequential here — a refund moves real
+  // money immediately, where an order merely reserves one. See that function's comment for
+  // the full rationale; unchanged here.
+  if (
+    config.keyId.startsWith("rzp_live_") &&
+    process.env.NODE_ENV !== "production" &&
+    process.env.ALLOW_LIVE_RAZORPAY_IN_DEV !== "1"
+  ) {
+    return {
+      ok: false,
+      reason: "REQUEST_FAILED",
+      message:
+        "Refusing to issue a LIVE Razorpay refund outside production. Use rzp_test_ keys, " +
+        "or set ALLOW_LIVE_RAZORPAY_IN_DEV=1 if you really mean to hit the live account.",
+    };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `${RAZORPAY_API_BASE}/payments/${encodeURIComponent(input.paymentId)}/refund`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: basicAuthHeader(config),
+          "Content-Type": "application/json",
+          "Idempotency-Key": input.requestKey,
+        },
+        body: JSON.stringify({
+          amount: input.amountPaise,
+          notes: input.notes ?? {},
+        }),
+      }
+    );
+  } catch (err) {
+    // Network failure — the caller cannot tell whether Razorpay received the request before
+    // the connection dropped. This is exactly the case `Idempotency-Key` exists for: a retry
+    // with the same `requestKey` is safe even though this attempt's outcome is unknown.
+    return {
+      ok: false,
+      reason: "REQUEST_FAILED",
+      message: err instanceof Error ? err.message : "Razorpay refund request failed",
+    };
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    body = {};
+  }
+
+  if (!response.ok) {
+    if (response.status === 404) {
+      return { ok: false, reason: "NOT_FOUND", message: "Payment not found" };
+    }
+    const errorEntity = body.error as Record<string, unknown> | undefined;
+    const message =
+      (errorEntity && str(errorEntity.description)) ??
+      `Razorpay refund request failed (${response.status})`;
+    // The message may echo request context; the credentials are never in it, and nothing here
+    // stringifies `config`.
+    return { ok: false, reason: "REQUEST_FAILED", message };
+  }
+
+  const id = str(body.id);
+  if (!id) {
+    return { ok: false, reason: "REQUEST_FAILED", message: "Razorpay returned no refund id" };
+  }
+
+  return { ok: true, value: toRefund(body, input.paymentId) };
+}
+
+/**
+ * Normalise a refund entity — from `createRazorpayRefund()`'s response, or from
+ * `payload.refund.entity` in a `refund.processed` / `refund.failed` webhook.
+ *
+ * Exported so the webhook route reads the same shape this module returns rather than
+ * re-deriving field names, the same convention `toPayment()` follows below.
+ * `fallbackPaymentId` covers the (theoretical) case where Razorpay omits `payment_id` on the
+ * synchronous create response; every real payload observed includes it.
+ */
+export function toRefund(
+  entity: Record<string, unknown>,
+  fallbackPaymentId?: string
+): RazorpayRefund {
+  return {
+    id: str(entity.id) ?? "",
+    paymentId: str(entity.payment_id) ?? fallbackPaymentId ?? "",
+    amountPaise: num(entity.amount) ?? 0,
+    currency: str(entity.currency) ?? "INR",
+    status: str(entity.status) ?? "pending",
+    speed: str(entity.speed_processed) ?? str(entity.speed_requested),
+  };
+}
+
 /**
  * Normalise a payment entity — from a fetch, or from `payload.payment.entity` in a webhook.
  *
