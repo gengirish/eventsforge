@@ -457,6 +457,22 @@ service worker and manifest are served without a Clerk round trip. Do not change
    dependency) and S1 adds `requireScannerAccess()` accepting either a Clerk `SCANNER` session
    or an event-scoped PIN token. Door volunteers need no Clerk invite.
 
+4. **A money-only (goodwill) refund books against the platform fee first** —
+   `feePortionPaise = min(feeReturnable, amountPaise)`, the existing clamp, kept as-is.
+
+   Taken with the ledger consequence on the table, so it is intended behaviour rather than an
+   oversight: `organizerNetPaise()` already subtracts the whole `refundedPaise`, so attributing
+   part of a goodwill refund to the fee counts it twice and the three parties stop summing to
+   the order total — a 1,500 goodwill refund on a 102,000 order with a 2,000 fee leaves 1,500
+   unaccounted, and a 2,000 goodwill gesture zeroes the platform's fee while every attendee
+   still attends.
+
+   **If you are reconciling a settlement**, expect the shortfall to equal the sum of
+   `feePortionPaise` across the order's money-only refunds. The reasoning is restated at the
+   clamp in `src/lib/refunds.ts`; do not "fix" it there without revisiting this decision.
+   `tests/unit/refunds.test.ts` pins only the derivable invariants and asserts no particular
+   split for this case.
+
 ## Estimate
 
 | Track | Phases | Serial days |
