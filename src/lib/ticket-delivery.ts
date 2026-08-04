@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
 import { notify } from "@/lib/notifications";
@@ -13,8 +14,8 @@ import { prisma } from "@/lib/prisma";
  * email ever arrived, which is the property that lets `POST /api/admin/retry-delivery` be a
  * safe operation rather than a risky one.
  *
- * Registration is a side effect of importing this module, which is why it is imported from
- * `src/instrumentation.ts` rather than from `checkout.ts`. The money path must never depend on
+ * The default is resolved by `fulfillOrder()` via a lazy import of `deliverOrder`, not by
+ * self-registration — see the note on `resolveDeliveryHandler()`. The money path must not depend on
  * the email stack — a checkout unit test that transitively imported an SDK would be paying for
  * a network client it does not use.
  */
@@ -22,6 +23,35 @@ import { prisma } from "@/lib/prisma";
 /** The base the ticket links are built on. Same variable the canonical URLs use. */
 function siteUrl(): string {
   return (process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+}
+
+/**
+ * A ticket email is the one artefact a buyer keeps, and its only content of value is a link.
+ * A link to `localhost` is not a degraded email — it is a dead one, and the buyer has no way
+ * to tell it apart from a real one until they tap it.
+ *
+ * `NEXT_PUBLIC_APP_URL` falls back to `http://localhost:3000` for local development, which is
+ * right for rendering pages and catastrophic for sending mail. This turns that into a visible
+ * delivery failure instead of a silent bad send.
+ *
+ * Not hypothetical: a manual `fulfillOrder()` retry run from a laptop mailed a real buyer a
+ * `http://localhost:3000/t/…` link. Nothing in the system objected, because from its point of
+ * view the send succeeded. The order was marked delivered and the log row said SENT.
+ *
+ * Deliberately not gated on NODE_ENV. The machine that made that mistake was in development;
+ * the recipient was not.
+ */
+function unusableBaseUrl(base: string): string | null {
+  let host: string;
+  try {
+    host = new URL(base).hostname.toLowerCase();
+  } catch {
+    return `NEXT_PUBLIC_APP_URL is not a valid URL (${base})`;
+  }
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local")) {
+    return `refusing to email ticket links pointing at ${base} — set NEXT_PUBLIC_APP_URL to the public origin`;
+  }
+  return null;
 }
 
 /**
@@ -68,7 +98,12 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
     }).format(event.startsAt);
 
     const where = event.isOnline ? "Online" : (event.venueName ?? "Venue to be announced");
+
+    // Before composing anything: a link the recipient cannot open is worse than no email,
+    // because `deliveredAt` would be set and nobody would ever look again.
     const base = siteUrl();
+    const unusable = unusableBaseUrl(base);
+    if (unusable) return { ok: false, error: unusable };
 
     const links = tickets.map((t) => ({
       url: `${base}/t/${t.token}`,
@@ -129,9 +164,19 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         subject,
         text,
         html,
-        // Stable per order: a retry after a timeout returns the original message and sends no
-        // second email. Keyed on the order, not the attempt.
-        idempotencyKey: `order-${ctx.orderId}-tickets`,
+        /*
+         * Keyed on the order **and the content**.
+         *
+         * The order id alone dedupes a retry-after-timeout correctly — same message, no second
+         * email — but it also blocks a *corrective* resend for the full 24h key lifetime, which
+         * is exactly wrong when the first send went out with a broken link. That happened: a
+         * buyer received localhost ticket URLs and the fix could not be mailed to them.
+         *
+         * Hashing the body makes the distinction the right one. Identical content is the same
+         * message and stays deduped; content that genuinely differs is a different message and
+         * sends. Nothing here can produce a duplicate of an email the buyer already has.
+         */
+        idempotencyKey: `order-${ctx.orderId}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`,
       },
       { orderId: ctx.orderId }
     );
