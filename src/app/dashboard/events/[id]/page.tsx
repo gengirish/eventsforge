@@ -4,6 +4,7 @@ import { loadDashboard, loadEvent } from "@/components/dashboard/data";
 import { formatDateTime, formatEventWindow } from "@/components/format";
 import { EventForm } from "@/components/dashboard/event-form";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
+import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
 import { TierEditor } from "@/components/dashboard/tier-editor";
 import {
   ErrorPanel,
@@ -104,6 +105,8 @@ export default async function EventPage({ params }: Props) {
       </Card>
 
       <TierEditor event={event} />
+
+      <ScannerPinCard event={event} />
 
       <EventForm event={event} />
     </div>
