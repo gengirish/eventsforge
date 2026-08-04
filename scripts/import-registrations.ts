@@ -1,0 +1,438 @@
+/**
+ * Import external registrations (a Google Form CSV export) as free tickets.
+ *
+ *   npx dotenv -e .env.local -- tsx scripts/import-registrations.ts \
+ *     --csv "Event RSVP (Responses) - Form Responses 1.csv" --event outskill-hyderabad
+ *                                                                        # dry run (default)
+ *   ... --execute                                                        # actually write
+ *
+ * Dry-run by default, per the convention every script here follows: this mints real tickets
+ * and emails real people.
+ *
+ * ── Why it goes through createPendingOrder() + markOrderPaid() ────────────────
+ *
+ * The obvious shortcut is to INSERT `Ticket` rows directly. That is wrong, and the damage is
+ * silent. A ticket is downstream of an `Order` and a `Hold`: `quantitySold` is moved only by
+ * `consumeHold()`, and `Ticket.code` is derived from `Order.reference` under a unique index.
+ * A direct insert produces tickets the inventory ledger does not know about — the tier reads as
+ * having seats it has already given away, and `TicketType_quantity_check` will eventually abort
+ * an unrelated write on behalf of this one.
+ *
+ * So each registrant goes through the same spine a Razorpay purchase uses, on the ₹0 path.
+ * BLUEPRINT §4.7 and CLAUDE.md are explicit that a free order is indistinguishable from a paid
+ * one to every later query, export and check-in — which is exactly the property an import
+ * wants. The QR is signed, `/t/[token]` works, the scanner manifest picks it up, and a refund
+ * would even work. Nothing here is import-specific except the idempotency key.
+ *
+ * ── Idempotency ──────────────────────────────────────────────────────────────
+ *
+ * A half-finished run must be safe to repeat, or the recovery from one bad row is "email 22
+ * people two tickets each". Every row gets a stable key (form timestamp + sign-in email,
+ * hashed) written to `Order.formSnapshot.import.key`, and a row whose key already exists is
+ * skipped. Re-running after any failure resumes rather than duplicates.
+ */
+
+import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import { prisma } from "../src/lib/prisma";
+import { createPendingOrder, markOrderPaid } from "../src/lib/checkout";
+import { normalizeE164 } from "../src/lib/registration-forms";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CLI
+// ─────────────────────────────────────────────────────────────────────────────
+
+type Args = Record<string, string | boolean>;
+
+function parseArgs(argv: string[]): Args {
+  const args: Args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith("--")) continue;
+    const key = token.slice(2);
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("--")) {
+      args[key] = true;
+    } else {
+      args[key] = next;
+      i++;
+    }
+  }
+  return args;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const EXECUTE = args.execute === true;
+const SEND_EMAIL = args["no-email"] !== true;
+
+function str(key: string, fallback?: string): string | undefined {
+  const v = args[key];
+  return typeof v === "string" ? v : fallback;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CSV — RFC 4180, because the real export has commas inside quoted fields
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A hand-rolled parser rather than a dependency: the whole grammar is quotes, doubled quotes
+ * and separators. `cut -d,` gets this wrong on the very first file we were handed — one phone
+ * number is quoted and contains a comma — and a mis-split row would import a person under
+ * somebody else's email.
+ */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+
+  // Strip a UTF-8 BOM; Google Sheets exports one and it would poison the first header name.
+  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+
+    if (quoted) {
+      if (c === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += c;
+      }
+      continue;
+    }
+
+    if (c === '"') {
+      quoted = true;
+    } else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\r") {
+      // handled by the \n branch
+    } else if (c === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += c;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+
+  return rows.filter((r) => r.some((cell) => cell.trim() !== ""));
+}
+
+/** Case- and whitespace-insensitive header lookup; Google Forms headers carry stray spaces. */
+function findColumn(headers: string[], candidates: string[]): number {
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const normalized = headers.map(norm);
+  for (const candidate of candidates) {
+    const idx = normalized.indexOf(norm(candidate));
+    if (idx !== -1) return idx;
+  }
+  for (const candidate of candidates) {
+    const idx = normalized.findIndex((h) => h.includes(norm(candidate)));
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Row shaping
+// ─────────────────────────────────────────────────────────────────────────────
+
+type Row = {
+  lineNo: number;
+  key: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  note: string;
+  attending: boolean;
+  problems: string[];
+};
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function toPhone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    // Bare 10-digit Indian mobiles are what this form collects; normalizeE164 is the same
+    // helper checkout uses, so imported numbers match organically-collected ones exactly.
+    return normalizeE164(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Main
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function main() {
+  const csvPath = str("csv");
+  const eventRef = str("event");
+  if (!csvPath || !eventRef) {
+    console.error(
+      "usage: --csv <file> --event <slug|id> [--tier <id|name>] [--execute] [--no-email]\n" +
+        "       [--name-col X] [--email-col X] [--contact-email-col X] [--phone-col X]\n" +
+        "       [--attending-col X] [--attending-match Yes]"
+    );
+    process.exit(1);
+  }
+
+  const rows = parseCsv(readFileSync(csvPath, "utf8"));
+  if (rows.length < 2) {
+    console.error("The CSV has no data rows.");
+    process.exit(1);
+  }
+
+  const headers = rows[0];
+  const idx = {
+    timestamp: findColumn(headers, [str("timestamp-col") ?? "Timestamp"]),
+    name: findColumn(headers, [str("name-col") ?? "Full Name", "Name"]),
+    email: findColumn(headers, [str("email-col") ?? "Email Address", "Email"]),
+    contact: findColumn(headers, [
+      str("contact-email-col") ?? "Contact Email (if different from sign in email id)",
+      "Contact Email",
+    ]),
+    phone: findColumn(headers, [str("phone-col") ?? "Phone Number", "Phone"]),
+    attending: findColumn(headers, [
+      str("attending-col") ?? "Will you be attending the event?",
+      "attending",
+    ]),
+    note: findColumn(headers, ["Outskill Program Name and Cohort Number", "Program"]),
+  };
+
+  if (idx.name === -1 || idx.email === -1) {
+    console.error("Could not find a name and email column. Headers were:");
+    headers.forEach((h, i) => console.error(`  [${i}] ${h}`));
+    process.exit(1);
+  }
+
+  const attendingMatch = (str("attending-match") ?? "yes").toLowerCase();
+
+  const parsed: Row[] = rows.slice(1).map((cells, i) => {
+    const at = (n: number) => (n === -1 ? "" : (cells[n] ?? "").trim());
+    const signin = at(idx.email);
+    const contact = at(idx.contact);
+    // The contact column exists precisely because the sign-in address is often a shared or
+    // wrong one. Prefer it when supplied — it is where the person expects their ticket.
+    const email = (contact || signin).toLowerCase();
+    const name = at(idx.name);
+    const attendingRaw = at(idx.attending);
+
+    const problems: string[] = [];
+    if (!name) problems.push("no name");
+    if (!email) problems.push("no email");
+    else if (!EMAIL_RE.test(email)) problems.push(`invalid email "${email}"`);
+
+    return {
+      lineNo: i + 2,
+      // Timestamp + sign-in address identifies one form submission. Hashed only to keep the
+      // stored key opaque and fixed-length.
+      key: crypto
+        .createHash("sha256")
+        .update(`${at(idx.timestamp)}|${signin.toLowerCase()}`)
+        .digest("hex")
+        .slice(0, 32),
+      name,
+      email,
+      phone: toPhone(at(idx.phone)),
+      note: at(idx.note),
+      // Absent column => treat everyone as attending. Present => must match.
+      attending: idx.attending === -1 || attendingRaw.toLowerCase().startsWith(attendingMatch),
+      problems,
+    };
+  });
+
+  // ── The event and its free tier ────────────────────────────────────────────
+  const event = await prisma.event.findFirst({
+    where: { OR: [{ slug: eventRef }, { id: eventRef }] },
+    select: {
+      id: true,
+      slug: true,
+      title: true,
+      status: true,
+      orgId: true,
+      fields: { where: { archivedAt: null }, select: { label: true, required: true } },
+      ticketTypes: {
+        where: { archivedAt: null },
+        select: {
+          id: true,
+          name: true,
+          pricePaise: true,
+          quantityTotal: true,
+          quantityHeld: true,
+          quantitySold: true,
+        },
+      },
+    },
+  });
+
+  if (!event) {
+    console.error(`No event matches "${eventRef}".`);
+    process.exit(1);
+  }
+
+  const tierRef = str("tier");
+  const freeTiers = event.ticketTypes.filter((t) => t.pricePaise === 0);
+  const tier = tierRef
+    ? event.ticketTypes.find((t) => t.id === tierRef || t.name === tierRef)
+    : freeTiers[0];
+
+  // ── Which rows are already in ──────────────────────────────────────────────
+  const attending = parsed.filter((r) => r.attending && r.problems.length === 0);
+  const existingKeys = new Set<string>();
+  for (const row of attending) {
+    const found = await prisma.order.findFirst({
+      where: { eventId: event.id, formSnapshot: { path: ["import", "key"], equals: row.key } },
+      select: { id: true },
+    });
+    if (found) existingKeys.add(row.key);
+  }
+
+  const toCreate = attending.filter((r) => !existingKeys.has(r.key));
+  const available = tier
+    ? tier.quantityTotal - tier.quantityHeld - tier.quantitySold
+    : 0;
+
+  // ── Report ─────────────────────────────────────────────────────────────────
+  console.log(`\nEvent    : ${event.title}  (${event.slug})  [${event.status}]`);
+  console.log(`Tier     : ${tier ? `${tier.name} — ${available} of ${tier.quantityTotal} free` : "NONE FOUND"}`);
+  console.log(`CSV      : ${csvPath}`);
+  console.log(`\n  rows in file        ${parsed.length}`);
+  console.log(`  not attending       ${parsed.filter((r) => !r.attending).length}`);
+  console.log(`  unusable rows       ${parsed.filter((r) => r.attending && r.problems.length).length}`);
+  console.log(`  already imported    ${existingKeys.size}`);
+  console.log(`  would create        ${toCreate.length}`);
+
+  for (const r of parsed.filter((r) => r.attending && r.problems.length)) {
+    console.log(`    line ${r.lineNo}: ${r.problems.join(", ")}`);
+  }
+  for (const r of parsed.filter((r) => !r.attending)) {
+    console.log(`    line ${r.lineNo}: declined — ${r.name || r.email}`);
+  }
+
+  // ── Refusals that would waste a run ────────────────────────────────────────
+  const blockers: string[] = [];
+  if (event.status !== "PUBLISHED") {
+    blockers.push(`Event is ${event.status}; createPendingOrder() only accepts PUBLISHED.`);
+  }
+  if (!tier) {
+    blockers.push("No ₹0 ticket type on this event. Create one, or pass --tier.");
+  } else if (tier.pricePaise !== 0) {
+    blockers.push(`Tier "${tier.name}" costs ₹${tier.pricePaise / 100}; this script only does free tickets.`);
+  } else if (toCreate.length > available) {
+    blockers.push(`Need ${toCreate.length} seats, tier has ${available}. Raise quantityTotal.`);
+  }
+  const requiredFields = event.fields.filter((f) => f.required);
+  if (requiredFields.length > 0) {
+    blockers.push(
+      `Event has required registration fields (${requiredFields
+        .map((f) => f.label)
+        .join(", ")}). Imported rows carry no answers and would fail FORM_INVALID. ` +
+        "Make them optional, or extend this script to map CSV columns onto them."
+    );
+  }
+  if (!process.env.TICKET_SIGNING_SECRET) {
+    blockers.push("TICKET_SIGNING_SECRET is unset — tickets would mint with no QR code.");
+  }
+
+  if (blockers.length) {
+    console.log("\nBLOCKERS");
+    for (const b of blockers) console.log(`  - ${b}`);
+  }
+
+  if (!EXECUTE) {
+    console.log(
+      `\nDRY RUN — nothing was written. Re-run with --execute to create ${toCreate.length} ticket(s).` +
+        (SEND_EMAIL ? "" : "  (--no-email: tickets will be minted but not emailed)")
+    );
+    if (toCreate.length) {
+      console.log("\n  first few:");
+      for (const r of toCreate.slice(0, 5)) {
+        console.log(`    ${r.name}  <${r.email}>  ${r.phone ?? "no phone"}`);
+      }
+    }
+    return;
+  }
+
+  if (blockers.length) {
+    console.error("\nRefusing to run with blockers outstanding.");
+    process.exit(1);
+  }
+
+  // ── Execute ────────────────────────────────────────────────────────────────
+  let created = 0;
+  const failures: string[] = [];
+
+  for (const row of toCreate) {
+    const pending = await createPendingOrder({
+      eventId: event.id,
+      buyer: { name: row.name, email: row.email, phone: row.phone },
+      items: [{ ticketTypeId: tier!.id, quantity: 1 }],
+      attendees: [{ name: row.name, email: row.email, phone: row.phone }],
+    });
+
+    if (!pending.ok) {
+      failures.push(`line ${row.lineNo} (${row.email}): ${pending.reason} — ${pending.message}`);
+      continue;
+    }
+
+    // Stamp the idempotency key before the order becomes PAID, so a crash between here and
+    // markOrderPaid() still leaves the row recognisably imported rather than inviting a
+    // duplicate on the next run.
+    const current = await prisma.order.findUnique({
+      where: { id: pending.order.id },
+      select: { formSnapshot: true },
+    });
+    await prisma.order.update({
+      where: { id: pending.order.id },
+      data: {
+        formSnapshot: {
+          ...((current?.formSnapshot as object | null) ?? {}),
+          import: { source: "google-form", key: row.key, note: row.note, csv: csvPath },
+        } as never,
+      },
+    });
+
+    const paid = await markOrderPaid({
+      orderId: pending.order.id,
+      reason: "FREE",
+      fulfill: SEND_EMAIL,
+    });
+
+    if (!paid.ok) {
+      failures.push(`line ${row.lineNo} (${row.email}): ${paid.reason} — ${paid.message}`);
+      continue;
+    }
+
+    created++;
+    console.log(`  ✓ ${row.name} <${row.email}>  ${pending.order.reference}`);
+  }
+
+  console.log(`\nCreated ${created} ticket(s).`);
+  if (failures.length) {
+    console.log(`${failures.length} failed:`);
+    for (const f of failures) console.log(`  - ${f}`);
+    console.log("Re-running is safe: successful rows are skipped by their import key.");
+  }
+}
+
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  })
+  .finally(() => prisma.$disconnect());
