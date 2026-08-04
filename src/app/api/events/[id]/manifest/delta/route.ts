@@ -1,0 +1,80 @@
+import crypto from "node:crypto";
+import type { NextRequest } from "next/server";
+import { apiError, apiOk, requireScannerAccess, withApiErrors } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { getSigningKeys } from "@/lib/tickets";
+import { firstIssueMessage, manifestDeltaQuerySchema } from "@/lib/validations";
+import type { EventManifestDeltaDto, ManifestRevocationDto } from "@/app/api/_dto";
+
+/**
+ * GET /api/events/[id]/manifest/delta?since=<parent manifest's issuedAt> — revocations only.
+ * PLAN-REFUNDS-SCANNER.md §S3.
+ *
+ * The stale-manifest problem stated honestly: a ticket refunded *after* a scanner downloaded
+ * `GET /api/events/[id]/manifest` still verifies offline and shows green there — unavoidable in
+ * an offline-first design. This is what shortens that window to seconds whenever the scanner
+ * has any connectivity: it pulls this on every reconnect and drops anything it names from its
+ * local cache. It does not close the window by itself — the check-in endpoint's server-side
+ * conditional update (`POST /api/tickets/[id]/checkin`) is the actual backstop that rejects an
+ * offline-queued check-in against an already-refunded ticket at flush time; this only makes
+ * the *scanner's own display* catch up sooner.
+ *
+ * Same authorization and the same middleware caveat as the parent manifest route — see that
+ * file's header.
+ */
+
+type Ctx = { params: Promise<{ id: string }> };
+
+/** Bounds one response; a `since` far enough in the past to exceed this returns a partial
+ * revocation list rather than an unbounded payload. `since` is normally "the last manifest or
+ * delta fetch", i.e. recent, so this is a defensive cap, not the expected path. A caller that
+ * hits it should re-fetch the full manifest instead of paging a delta. */
+const DELTA_LIMIT = 10_000;
+
+const REVOKED_STATUSES = ["REFUNDED", "VOIDED"] as const;
+
+export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Response> => {
+  const { id: eventId } = await ctx.params;
+  await requireScannerAccess(eventId);
+
+  const keys = getSigningKeys();
+  const signingKey = keys[0];
+  if (!signingKey) {
+    return apiError("Ticket signing is not configured", 503);
+  }
+
+  const parsed = manifestDeltaQuerySchema.safeParse(
+    Object.fromEntries(req.nextUrl.searchParams)
+  );
+  if (!parsed.success) {
+    return apiError(firstIssueMessage(parsed.error), 400);
+  }
+  const since = new Date(parsed.data.since);
+
+  const rows = await prisma.ticket.findMany({
+    where: {
+      eventId,
+      status: { in: [...REVOKED_STATUSES] },
+      updatedAt: { gt: since },
+    },
+    select: { id: true, status: true },
+    orderBy: { updatedAt: "asc" },
+    take: DELTA_LIMIT,
+  });
+
+  const revoked: ManifestRevocationDto[] = rows.map((t) => ({
+    id: t.id,
+    status: t.status as "REFUNDED" | "VOIDED",
+  }));
+
+  const issuedAt = new Date().toISOString();
+  const unsigned = { eventId, keyVersion: signingKey.version, issuedAt, revoked };
+
+  return apiOk<EventManifestDeltaDto>({
+    ...unsigned,
+    signature: crypto
+      .createHmac("sha256", signingKey.secret)
+      .update(JSON.stringify(unsigned), "utf8")
+      .digest("base64url"),
+  });
+});

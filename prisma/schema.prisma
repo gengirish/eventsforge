@@ -6,6 +6,18 @@
 //   - timestamps UTC; display timezone is Asia/Kolkata
 //   - migrate deploy only, never db push
 //
+// EVERY DateTime column is @db.Timestamptz(3). This is not decoration — see migration
+// 0004_timestamptz. Prisma's bare `DateTime` is `timestamp(3)` (no zone), and comparing a
+// zoneless column against `now()` (which is `timestamptz`) makes Postgres resolve the
+// comparison through the session `TimeZone` GUC. On an Asia/Calcutta cluster that read every
+// freshly created Hold as already expired, and it sits inside `takeHold`'s conditional UPDATE
+// — the authoritative sold-out guard. A *mixed* schema is the trap: the next raw query written
+// against a zoneless column reintroduces the bug silently. So the rule is all-or-nothing, and
+// scripts/verify-constraints.mjs fails CI if a DateTime is ever added without the annotation.
+//
+// `timestamptz` costs the same 8 bytes, and Prisma maps both types to a JS `Date`, so no
+// application code changes with it.
+//
 // See BLUEPRINT.md §4 for the reasoning behind the inventory counters, the payment
 // idempotency spine, and the registration-form snapshot.
 
@@ -171,8 +183,8 @@ model Organization {
   payoutIfsc         String?
 
   verified  Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   admins        Admin[]
   events        Event[]
@@ -196,8 +208,8 @@ model Admin {
   name        String?
   role        AdminRole @default(MANAGER)
 
-  lastActiveAt DateTime?
-  createdAt    DateTime  @default(now())
+  lastActiveAt DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
 
   checkIns Ticket[] @relation("CheckedInBy")
 
@@ -211,9 +223,9 @@ model AdminInvite {
   email      String
   role       AdminRole @default(MANAGER)
   token      String    @unique
-  expiresAt  DateTime
-  acceptedAt DateTime?
-  createdAt  DateTime  @default(now())
+  expiresAt  DateTime  @db.Timestamptz(3)
+  acceptedAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
 
   @@unique([orgId, email])
   @@index([token])
@@ -237,8 +249,8 @@ model Event {
   status      EventStatus   @default(DRAFT)
 
   // Stored UTC with an explicit IANA zone — a venue does not move when DST does.
-  startsAt DateTime
-  endsAt   DateTime
+  startsAt DateTime @db.Timestamptz(3)
+  endsAt   DateTime @db.Timestamptz(3)
   timezone String   @default("Asia/Kolkata")
 
   isOnline     Boolean @default(false)
@@ -263,12 +275,12 @@ model Event {
   /// When the current hash was set. Powers "PIN set 12/07/2025" in the dashboard and the
   /// "rotate the pin" revocation story — PIN tokens are stateless, so the only revocation
   /// granularity is re-setting the PIN, and the organizer needs to see when that last was.
-  scannerPinSetAt DateTime?
+  scannerPinSetAt DateTime? @db.Timestamptz(3)
 
-  publishedAt DateTime?
-  cancelledAt DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  publishedAt DateTime? @db.Timestamptz(3)
+  cancelledAt DateTime? @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
   ticketTypes TicketType[]
   fields      RegistrationField[]
@@ -305,13 +317,13 @@ model TicketType {
   minPerOrder Int @default(1)
   maxPerOrder Int @default(10)
 
-  salesStartAt DateTime?
-  salesEndAt   DateTime?
+  salesStartAt DateTime? @db.Timestamptz(3)
+  salesEndAt   DateTime? @db.Timestamptz(3)
   hidden       Boolean   @default(false) // reachable by direct link only
 
-  archivedAt DateTime?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  archivedAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
 
   orderItems OrderItem[]
   tickets    Ticket[]
@@ -328,9 +340,9 @@ model Hold {
   event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
   status     HoldStatus @default(ACTIVE)
-  expiresAt  DateTime
-  createdAt  DateTime   @default(now())
-  releasedAt DateTime?
+  expiresAt  DateTime   @db.Timestamptz(3)
+  createdAt  DateTime   @default(now()) @db.Timestamptz(3)
+  releasedAt DateTime?  @db.Timestamptz(3)
 
   orderId String? @unique
   order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
@@ -372,8 +384,8 @@ model RegistrationField {
   maxLength     Int?
   ticketTypeIds String[]   @default([]) // empty = applies to every tier
 
-  archivedAt DateTime?
-  createdAt  DateTime  @default(now())
+  archivedAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
 
   answers RegistrationAnswer[]
 
@@ -393,7 +405,7 @@ model RegistrationAnswer {
 
   value     String? // scalar answers, and Blob URL for FILE
   valueJson Json? // MULTISELECT
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([fieldId, ticketId])
   @@unique([fieldId, orderId])
@@ -447,20 +459,20 @@ model Order {
 
   razorpayOrderId   String?   @unique
   razorpayPaymentId String?
-  paidAt            DateTime?
+  paidAt            DateTime? @db.Timestamptz(3)
   paymentMethod     String?
 
   /// Best-effort delivery failures land here; retried by /api/admin/retry-delivery.
   deliveryError String?
-  deliveredAt   DateTime?
+  deliveredAt   DateTime? @db.Timestamptz(3)
 
   settlementId String?
   settlement   Settlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
 
   ipAddress String?
   userAgent String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   items   OrderItem[]
   tickets Ticket[]
@@ -513,14 +525,14 @@ model Ticket {
 
   /// Check-in is a conditional UPDATE ... WHERE checkedInAt IS NULL AND status = 'ISSUED'.
   /// Zero rows affected = replay; the scanner shows when and by whom.
-  checkedInAt   DateTime?
+  checkedInAt   DateTime? @db.Timestamptz(3)
   checkedInById String?
   checkedInBy   Admin?    @relation("CheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
   checkInSource String? // "scanner" | "manual"
 
   pdfUrl    String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   answers RegistrationAnswer[]
 
@@ -538,9 +550,9 @@ model WebhookEvent {
   eventId     String
   eventType   String
   payload     Json
-  processedAt DateTime?
+  processedAt DateTime? @db.Timestamptz(3)
   error       String?
-  createdAt   DateTime  @default(now())
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
 
   @@unique([provider, eventId])
   @@index([createdAt])
@@ -590,9 +602,9 @@ model Refund {
   status             RefundStatus @default(PENDING)
   razorpayRefundId   String?      @unique
   initiatedByAdminId String?
-  processedAt        DateTime?
+  processedAt        DateTime?    @db.Timestamptz(3)
   error              String?
-  createdAt          DateTime     @default(now())
+  createdAt          DateTime     @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([orgId, status])
@@ -617,10 +629,10 @@ model PromoCode {
   maxRedemptions Int?
   redemptions    Int  @default(0)
 
-  startsAt  DateTime?
-  endsAt    DateTime?
+  startsAt  DateTime? @db.Timestamptz(3)
+  endsAt    DateTime? @db.Timestamptz(3)
   active    Boolean   @default(true)
-  createdAt DateTime  @default(now())
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
 
   orders Order[]
 
@@ -645,9 +657,9 @@ model Settlement {
 
   status       SettlementStatus @default(PENDING)
   utrReference String?
-  settledAt    DateTime?
+  settledAt    DateTime?        @db.Timestamptz(3)
   notes        String?
-  createdAt    DateTime         @default(now())
+  createdAt    DateTime         @default(now()) @db.Timestamptz(3)
 
   orders Order[]
 
@@ -677,8 +689,8 @@ model NotificationLog {
 
   providerMessageId String?
   error             String?
-  sentAt            DateTime?
-  createdAt         DateTime  @default(now())
+  sentAt            DateTime? @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([orgId, createdAt])
   @@index([orderId])
@@ -692,5 +704,5 @@ model NotificationPreference {
   phone         String?  @unique
   emailOptOut   Boolean  @default(false)
   whatsappOptIn Boolean  @default(false)
-  updatedAt     DateTime @updatedAt
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 }

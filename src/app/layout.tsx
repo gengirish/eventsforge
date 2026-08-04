@@ -1,6 +1,7 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans, Source_Sans_3 } from "next/font/google";
 import "./globals.css";
+import { PwaRegister } from "@/components/pwa-register";
 
 // ClerkProvider is still deliberately NOT mounted here. Phase 1 mounts it around the
 // /dashboard, /sign-in and /sign-up segments instead, so `npm run build` keeps working on a
@@ -41,6 +42,19 @@ const jetbrains = JetBrains_Mono({
   display: "swap",
 });
 
+/**
+ * `themeColor` and `viewportFit` belong in the viewport export, not metadata — Next warns and
+ * ignores them otherwise. `viewport-fit=cover` plus the safe-area insets in globals.css is what
+ * stops the scanner's controls sitting under a notch or a home indicator.
+ */
+export const viewport: Viewport = {
+  themeColor: "#0a0b1e",
+  colorScheme: "dark",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL(
     process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"
@@ -51,6 +65,16 @@ export const metadata: Metadata = {
   },
   description:
     "Publish an event, sell tickets, collect custom registration details, and check attendees in at the door.",
+  applicationName: "EventsForge",
+  appleWebApp: {
+    capable: true,
+    title: "EventsForge",
+    statusBarStyle: "black-translucent",
+  },
+  icons: {
+    icon: [{ url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" }],
+    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
 };
 
 export default function RootLayout({
@@ -61,7 +85,10 @@ export default function RootLayout({
       lang="en"
       className={`${jakarta.variable} ${sourceSans.variable} ${jetbrains.variable}`}
     >
-      <body>{children}</body>
+      <body>
+        {children}
+        <PwaRegister />
+      </body>
     </html>
   );
 }

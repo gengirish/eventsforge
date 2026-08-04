@@ -828,6 +828,30 @@ function buildQuote(snapshot: OrderSnapshot, request: RefundRequest): QuoteRefun
   // never an addition to it. The fee is preserved ahead of the ticket portion, because "the fee
   // always comes back" is the product rule and the ticket portion is the part that can be
   // legitimately short after an earlier goodwill refund ate into the balance.
+  //
+  // ── A money-only refund books against the fee first. DELIBERATE — do not "fix" it. ──────
+  //
+  // Product decision, 2026-08-04, taken with the consequence below on the table. A goodwill
+  // refund voids no ticket, so the attendee still attends, and yet the first `feeReturnable`
+  // paise of it are attributed to the platform fee rather than to the ticket portion.
+  //
+  // The consequence, stated plainly because settlement reconciliation depends on knowing it:
+  // `organizerNetPaise()` is `total - platformFee - gatewayFee - refundedPaise`, so it already
+  // charges the organizer the **whole** refund. Attributing part of that same refund to the fee
+  // ledger counts it twice, and the three parties no longer sum to the order total:
+  //
+  //     order 102,000 (100,000 tickets + 2,000 fee), goodwill refund 1,500
+  //       organizer 98,500 + platform 500 + buyer 1,500 = 100,500   <- 1,500 unaccounted
+  //
+  // At the limit a 2,000-paise goodwill gesture drives `retainedAfterPaise` to 0 while every
+  // attendee still walks in. Anyone reconciling a settlement against these columns should expect
+  // the shortfall to equal the fee portion of every money-only refund on the order, and should
+  // not treat it as a bug in this function.
+  //
+  // `tests/unit/refunds.test.ts` deliberately pins only the invariants that ARE derivable from
+  // the contract — `feePortion <= amount`, `SUM(feePortion) === platformFeePaise` at most once
+  // per order, the buyer total is exact, and the order still reaches REFUNDED. It does not pin a
+  // specific split for the money-only case, because that number is policy, not arithmetic.
   const feePortionPaise = Math.min(feeReturnablePaise, amountPaise);
   const ticketPortionPaise = amountPaise - feePortionPaise;
 

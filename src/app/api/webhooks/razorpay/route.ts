@@ -1,8 +1,10 @@
 import type { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
 import { cancelPendingOrder, markOrderPaid } from "@/lib/checkout";
+import { notifyRefundIssued } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
-import { gatewayFeePaiseFrom, toPayment, verifyWebhookSignatureFromEnv } from "@/lib/razorpay";
+import { gatewayFeePaiseFrom, toPayment, toRefund, verifyWebhookSignatureFromEnv } from "@/lib/razorpay";
+import { settleRefund } from "@/lib/refunds";
 import type { ApiResponse } from "@/lib/api-response";
 
 /**
@@ -163,6 +165,7 @@ type RazorpayWebhookBody = {
   payload?: {
     payment?: { entity?: Record<string, unknown> };
     order?: { entity?: Record<string, unknown> };
+    refund?: { entity?: Record<string, unknown> };
   };
 };
 
@@ -306,6 +309,57 @@ async function handleEvent(eventType: string, event: RazorpayWebhookBody): Promi
       // is the clearest signal there is that this cart is not going to convert, and on a
       // selling-out event those ten minutes are the difference between a sale and a bounce.
       await cancelPendingOrder(order.id, { status: "FAILED", reason: "Payment failed" });
+      return;
+    }
+
+    // ── Refunds — PLAN-REFUNDS-SCANNER.md R3 ────────────────────────────────
+    //
+    // A Razorpay refund is asynchronous: `createRazorpayRefund()` returns `status: "pending"`
+    // and the money moves minutes to days later. `settleRefund()` in `src/lib/refunds.ts` is
+    // the *only* thing allowed to say the money actually moved, and it is matched on
+    // `razorpayRefundId` (`@unique`) via `toRefund()` so this route never re-derives field
+    // names. It never touches `Order.refundedPaise` — that was already bumped when the refund
+    // was queued — and it is idempotent by the same conditional `WHERE status = 'PENDING'`
+    // claim as every other money transition here, so a replay changes nothing.
+    case "refund.processed":
+    case "refund.failed": {
+      const refundEntity = event.payload?.refund?.entity;
+      if (!refundEntity) {
+        console.warn(`[webhooks/razorpay] ${eventType} carried no refund entity`);
+        return;
+      }
+
+      const refund = toRefund(refundEntity);
+      if (!refund.id) {
+        console.warn(`[webhooks/razorpay] ${eventType} carried a refund entity with no id`);
+        return;
+      }
+
+      const outcome = eventType === "refund.processed" ? "PROCESSED" : "FAILED";
+      const settled = await settleRefund({
+        razorpayRefundId: refund.id,
+        outcome,
+        error: outcome === "FAILED" ? `Razorpay reported this refund as failed (${eventType})` : null,
+      });
+
+      if (!settled.found) {
+        // Not a refund this app queued (a different integration on the same merchant account,
+        // or a delivery that raced the create call). Recorded on WebhookEvent and acknowledged
+        // rather than retried — there is no row here that will ever appear.
+        console.warn(`[webhooks/razorpay] ${eventType} for unrecognised refund ${refund.id}`);
+        return;
+      }
+
+      // `changed: false` is either a replay of an event already applied, or a delivery that
+      // lost the race to a concurrent one — either way the state is already correct and
+      // notifying again would tell a buyer "refunded" twice for one refund.
+      if (settled.changed && outcome === "PROCESSED" && settled.orderId && settled.refundId) {
+        await notifyRefundIssued({
+          orderId: settled.orderId,
+          refundId: settled.refundId,
+          amountPaise: refund.amountPaise,
+        });
+      }
       return;
     }
 

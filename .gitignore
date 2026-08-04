@@ -55,3 +55,8 @@ agentmail_api_key*
 
 # Subagent worktrees (BUILD-PLAN.md Rule 4)
 .claude/worktrees/
+
+# Copied out of node_modules by scripts/sync-zxing-wasm.mjs on install and build. Committing it
+# lets the binary drift from the zxing-wasm JS that loads it; see that script's header.
+/public/zxing_reader.wasm
+/public/zxing-version.txt

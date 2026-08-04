@@ -58,16 +58,29 @@ const isProtectedRoute = createRouteMatcher([
  *                              before doing anything sensitive.
  *   /api/tickets/[id]/checkin
  *   /api/scan/*               — same reasoning, server-side. The handler calls
- *                              `requireScannerAccess(eventId)` (src/lib/auth.ts — landing in
- *                              PLAN-REFUNDS-SCANNER.md §S1 wave 2, not yet in this worktree)
- *                              as its first statement, and accepts *either* a Clerk session
- *                              whose Admin row is SCANNER-or-higher for the event's org, *or*
- *                              a valid event-scoped PIN token minted by
- *                              `/api/scan/[eventId]/auth`. Routing these through Clerk-only
- *                              middleware would make the PIN branch dead code. Authentication
- *                              for these routes moves into the handler; this file's invariant
- *                              — authentication here, authorization in the handler — is
- *                              unchanged, only *which* layer authenticates these two surfaces.
+ *                              `requireScannerAccess(eventId)` (src/lib/auth.ts) as its first
+ *                              statement, and accepts *either* a Clerk session whose Admin row
+ *                              is SCANNER-or-higher for the event's org, *or* a valid
+ *                              event-scoped PIN token minted by `/api/scan/[eventId]/auth`.
+ *                              Routing these through Clerk-only middleware would make the PIN
+ *                              branch dead code. Authentication for these routes moves into the
+ *                              handler; this file's invariant — authentication here,
+ *                              authorization in the handler — is unchanged, only *which* layer
+ *                              authenticates these surfaces.
+ *   /api/events/[id]/manifest*
+ *                            — the scanner's offline verification set, and the one entry here
+ *                              that is NOT matched by its own prefix. It sits under
+ *                              `/api/events(.*)`, which is Clerk-required above, so without
+ *                              this line a PIN-only volunteer is refused at the edge before
+ *                              `requireScannerAccess()` ever runs — the same bug this block
+ *                              already fixes for `/api/tickets/[id]/checkin`, reintroduced by
+ *                              nesting under a protected prefix. `isSelfVerifyingRoute` is
+ *                              tested *before* `isProtectedRoute`, so listing it here is what
+ *                              makes the PIN branch reachable. Guarded in the handler by
+ *                              `requireScannerAccess(eventId)`.
+ *
+ * Adding any route under an already-protected prefix? It needs a line here, or its
+ * self-verification is dead code.
  */
 const isSelfVerifyingRoute = createRouteMatcher([
   "/api/webhooks(.*)",
@@ -77,6 +90,7 @@ const isSelfVerifyingRoute = createRouteMatcher([
   "/scan(.*)",
   "/api/tickets/(.*)/checkin",
   "/api/scan(.*)",
+  "/api/events/(.*)/manifest(.*)",
 ]);
 
 // ─────────────────────────────────────────────────────────────────────────────

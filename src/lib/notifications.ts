@@ -1,5 +1,6 @@
 import type { NotificationChannel, NotificationType } from "@prisma/client";
 import { isAgentMailConfigured, sendEmail } from "@/lib/agentmail";
+import { formatPaise } from "@/components/format";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -180,6 +181,91 @@ async function deliverWhatsApp(
   const error = "WhatsApp hub is not wired up yet (src/lib/whatsapp-hub.ts)";
   await finishLog(log, { ok: false, error });
   return { channel: "WHATSAPP", ok: false, skipped: true, error, logId: log };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// notifyRefundIssued
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Tell a buyer their money is back — **only once the refund has actually settled.**
+ *
+ * PLAN-REFUNDS-SCANNER.md R3. The only two legitimate callers are `POST
+ * /api/webhooks/razorpay` (the `refund.processed` event) and `GET /api/cron/drain-refunds`
+ * (when `processRefund()` settles a refund immediately — a ₹0 refund, or the rare instant-
+ * settle response). Both call this rather than `notify()` directly so the lookup, the copy and
+ * the idempotency key live in one place instead of being duplicated across a webhook and a
+ * cron.
+ *
+ * **Never call this when a refund is merely queued (`PENDING`).** Telling someone their money
+ * is back before it is is worse than telling them late — see CLAUDE.md and R3's brief. Neither
+ * caller may write `Refund.status` themselves; only `settleRefund()` / `processRefund()` in
+ * `src/lib/refunds.ts` may say the money moved, and this function trusts that decision rather
+ * than re-deriving it.
+ *
+ * Never throws — both callers are a webhook and a cron, where an exception here must not turn
+ * a settled refund into a 500 that gets retried into a duplicate notification attempt.
+ */
+export async function notifyRefundIssued(input: {
+  orderId: string;
+  /** `Refund.id` — the idempotency key is keyed on this, not the order, so two separate
+   *  refunds on the same order (e.g. two partial refunds of an identical amount) each notify. */
+  refundId: string;
+  amountPaise: number;
+}): Promise<void> {
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id: input.orderId },
+      select: {
+        orgId: true,
+        reference: true,
+        buyerName: true,
+        buyerEmail: true,
+        buyerPhone: true,
+        org: { select: { name: true, supportEmail: true } },
+      },
+    });
+    if (!order) {
+      console.error(`[notify] REFUND_ISSUED: order ${input.orderId} not found; nothing sent`);
+      return;
+    }
+
+    const amount = formatPaise(input.amountPaise);
+    const subject = `Your refund of ${amount} — order ${order.reference}`;
+    const text = [
+      `Hi ${order.buyerName},`,
+      ``,
+      `We've refunded ${amount} for order ${order.reference}. It should reach your original`,
+      `payment method within a few business days, depending on your bank.`,
+      order.org?.supportEmail ? `\nQuestions? ${order.org.supportEmail}` : ``,
+      ``,
+      `— ${order.org?.name ?? "EventsForge"}`,
+    ].join("\n");
+
+    await notify(
+      {
+        orgId: order.orgId,
+        name: order.buyerName,
+        email: order.buyerEmail,
+        phone: order.buyerPhone,
+        // No WhatsApp opt-in column on Order yet — see deliverOrder() in ticket-delivery.ts.
+        // Explicitly false rather than assumed.
+        whatsappOptIn: false,
+      },
+      "REFUND_ISSUED",
+      {
+        subject,
+        text,
+        // Keyed on the refund row, not the order: a second, independent refund on the same
+        // order must still notify, and a genuine retry of the *same* settlement (a replayed
+        // webhook, or the cron re-observing an already-PROCESSED row) must not.
+        idempotencyKey: `refund-${input.refundId}`,
+      },
+      { orderId: input.orderId }
+    );
+  } catch (err) {
+    console.error(`[notify] notifyRefundIssued failed for order ${input.orderId}`, err);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

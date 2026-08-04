@@ -22,23 +22,24 @@ signed QR → wallet page → email. Landed under `src/`:
 | Org / event / tier / field CRUD | `api/org/*`, `api/events/*` |
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
 | Check-in API | `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin`, `api/events/[id]/scanner-pin` |
+| Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/scanner-store.ts` |
 | Refund engine | `src/lib/refunds.ts`, `api/cron/drain-refunds`, `refund.*` webhook events |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
 
 A real payment has been through the whole chain end to end in production: hold → Razorpay →
 HMAC webhook → mint → signed QR → emailed ticket link.
 
+The door scanner runs end to end in the browser — PIN sign-in, camera decode, offline
+verification against a cached manifest, and an IndexedDB check-in queue that drains when
+signal returns. It has **not** yet been exercised at a real door with real tickets; that is
+the first thing to do at the beta event.
+
 **Half-built — the logic exists, no human-facing surface does:**
 
-- **Refunds.** The engine, the `drain-refunds` cron and the `refund.*` webhook settlement
-  exist, so a queued `Refund` is now actually processed and the buyer told once it settles.
-  What is missing is a way to *ask* for one: no `/api/refunds/*` and no dashboard control, so
-  an organizer refunding a customer still does it from the Razorpay dashboard and this system
-  learns about it only through the webhook.
-- **Check-in.** `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin` and
-  `api/events/[id]/scanner-pin` work and are guarded. There is no `/scan/*` PWA, so nothing
-  drives them — camera, offline manifest and the IndexedDB queue are all unbuilt, and there
-  is currently no way to scan anyone in at a door.
+- **Refunds.** The engine, `drain-refunds` cron, `refund.*` webhook settlement and
+  `/api/refunds` + `/api/refunds/[id]/retry` all exist. What is missing is the *dashboard
+  control* — there is no button anywhere in `/dashboard/*` that calls them, so an organizer
+  refunding a customer still does it from the Razorpay dashboard.
 
 **Not built at all — do not assume these exist when a doc comment names them:**
 every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints
@@ -266,9 +267,48 @@ the wallet page, which never appears in the QR. `TICKET_SIGNING_SECRET` accepts 
 The first entry signs; every entry verifies. Rotation is prepend → deploy → wait out the old
 QRs → drop. `signTicketQr()` returns `null` rather than throwing when no key is configured.
 
-The scanner PWA (not built) caches a signed manifest and queues check-ins in IndexedDB.
-Venue wifi is reliably bad — a scanner that stops working at the door is a worse failure than
-a double-entry.
+### The PWA and the door scanner
+
+The app installs as a PWA, and `manifest.webmanifest` sets `start_url: "/scan"` on purpose:
+installing is a **staff** action, not an attendee one. Attendees have no accounts and reach a
+ticket through a link — an installed icon would be one more thing to lose.
+
+`public/sw.js` is hand-written; there is no Workbox. The rules it encodes:
+
+- **`/api/*` is never cached.** Inventory, check-in state and order status are exactly the
+  things a stale answer gets wrong, and a scanner that reads a cached "not yet checked in"
+  admits someone twice.
+- `/t/<token>` is stale-while-revalidate — a wallet page already opened must render in a
+  basement. `/_next/static/`, `/icons/` and the manifest are cache-first (content-hashed or
+  immutable); navigations are network-first with `/offline` as the fallback.
+
+**The scanner never holds `TICKET_SIGNING_SECRET`.** The server signs each QR when it cuts the
+manifest, and `verifyAgainstManifest()` in `src/lib/scanner-store.ts` is a map lookup plus a
+string comparison. A stolen scanner phone therefore cannot mint a ticket — it can only
+recognise ones the server already issued. Keep it that way: moving verification server-side
+breaks the door, and moving the secret client-side breaks the whole scheme.
+
+Its five refusals are deliberately distinct and must stay that way — `WRONG_KEY` (a real
+ticket under a rotated key: re-download) reads very differently at a door from `BAD_SIGNATURE`
+(a forgery), and collapsing them turns an operator mistake into a turned-away attendee.
+`tests/unit/scanner-store.test.ts` pins each one.
+
+**Record before send, always.** `useCheckinQueue` writes every scan to IndexedDB *before* any
+request, even when online — the post-then-fallback ordering loses the record whenever the tab
+dies mid-request, which is precisely when a struggling phone kills tabs. On drain, **409 marks
+an entry `sent`, not `failed`**: the check-in endpoint is a conditional UPDATE, so a
+redelivered entry meaning "already checked in" is success from the queue's point of view.
+
+`public/zxing_reader.wasm` is **gitignored and copied out of `node_modules` by
+`scripts/sync-zxing-wasm.mjs`** on `postinstall` and `build`. Committing it lets the binary
+drift from the `zxing-wasm` JS that loads it, and an ABI mismatch is a scanner that decodes
+nothing, discovered at a venue. It is served from our own origin rather than the package's
+default CDN so the first scan of the evening does not need the internet.
+
+`/scan/[eventId]` renders no server data and enforces no server-side auth, deliberately: it
+must render from cache with no network. The credential is the PIN token in the client's own
+storage, and `requireScannerAccess()` checks it on the manifest and on every check-in — the
+page alone is a viewfinder that can neither download a list nor record anything.
 
 ### Multi-tenant isolation
 
