@@ -285,11 +285,31 @@ async function main() {
     process.exit(1);
   }
 
+  // ── Free import, or an externally-settled one? ─────────────────────────────
+  //
+  // `--settled-externally "<note>"` is for registrants who already paid somewhere this system
+  // does not own — another Razorpay account, a bank transfer, cash. They are NOT free, and
+  // importing them onto a ₹0 tier would book real revenue as a giveaway and leave the tier's
+  // takings understated for ever.
+  //
+  // Instead they go through `reason: 'MANUAL'`, the same path `POST /api/admin/mark-paid`
+  // uses: the order carries the tier's real price, gets a synthesized `manual_…` reference,
+  // and `Order.paymentMethod` records where the money actually landed. Everything downstream —
+  // the ticket, the QR, the manifest, the settlement — then reflects a sale rather than a
+  // comp. It is deliberately opt-in: without this flag the script refuses a priced tier, so a
+  // paid cohort can never be silently imported as free.
+  const settledExternally = str("settled-externally");
   const tierRef = str("tier");
   const freeTiers = event.ticketTypes.filter((t) => t.pricePaise === 0);
   const tier = tierRef
     ? event.ticketTypes.find((t) => t.id === tierRef || t.name === tierRef)
-    : freeTiers[0];
+    : settledExternally
+      ? // A priced import has one obvious target only when the event has one tier; anything
+        // else has to be named, because guessing would attach 21 people to the wrong price.
+        event.ticketTypes.length === 1
+        ? event.ticketTypes[0]
+        : undefined
+      : freeTiers[0];
 
   // ── Which rows are already in ──────────────────────────────────────────────
   const attending = parsed.filter((r) => r.attending && r.problems.length === 0);
@@ -302,7 +322,19 @@ async function main() {
     if (found) existingKeys.add(row.key);
   }
 
-  const toCreate = attending.filter((r) => !existingKeys.has(r.key));
+  const pendingRows = attending.filter((r) => !existingKeys.has(r.key));
+
+  // `--limit N` exists so the first real run can be one person — ideally your own address —
+  // rather than 21 strangers. The cap is applied after the already-imported filter, so
+  // repeating `--limit 1` walks forward through the list instead of retrying the same row.
+  const limitRaw = str("limit");
+  const limit = limitRaw ? Number.parseInt(limitRaw, 10) : null;
+  if (limitRaw && (!Number.isInteger(limit) || limit! < 1)) {
+    console.error(`--limit must be a positive whole number, got "${limitRaw}"`);
+    process.exit(1);
+  }
+  const toCreate = limit === null ? pendingRows : pendingRows.slice(0, limit);
+
   const available = tier
     ? tier.quantityTotal - tier.quantityHeld - tier.quantitySold
     : 0;
@@ -315,7 +347,12 @@ async function main() {
   console.log(`  not attending       ${parsed.filter((r) => !r.attending).length}`);
   console.log(`  unusable rows       ${parsed.filter((r) => r.attending && r.problems.length).length}`);
   console.log(`  already imported    ${existingKeys.size}`);
-  console.log(`  would create        ${toCreate.length}`);
+  console.log(`  eligible to import  ${pendingRows.length}`);
+  if (limit !== null && pendingRows.length > toCreate.length) {
+    console.log(`  would create        ${toCreate.length}   (--limit ${limit}; ${pendingRows.length - toCreate.length} held back)`);
+  } else {
+    console.log(`  would create        ${toCreate.length}`);
+  }
 
   for (const r of parsed.filter((r) => r.attending && r.problems.length)) {
     console.log(`    line ${r.lineNo}: ${r.problems.join(", ")}`);
@@ -330,9 +367,17 @@ async function main() {
     blockers.push(`Event is ${event.status}; createPendingOrder() only accepts PUBLISHED.`);
   }
   if (!tier) {
-    blockers.push("No ₹0 ticket type on this event. Create one, or pass --tier.");
-  } else if (tier.pricePaise !== 0) {
-    blockers.push(`Tier "${tier.name}" costs ₹${tier.pricePaise / 100}; this script only does free tickets.`);
+    blockers.push(
+      settledExternally
+        ? "Could not pick a tier: this event has more than one. Name it with --tier."
+        : "No ₹0 ticket type on this event. Create one, pass --tier, or use --settled-externally if these people already paid."
+    );
+  } else if (tier.pricePaise !== 0 && !settledExternally) {
+    blockers.push(
+      `Tier "${tier.name}" costs ₹${tier.pricePaise / 100}. Importing onto it as free would book ` +
+        "real revenue as a giveaway. If these registrants already paid elsewhere, re-run with " +
+        `--settled-externally "<where the money landed>".`
+    );
   } else if (toCreate.length > available) {
     blockers.push(`Need ${toCreate.length} seats, tier has ${available}. Raise quantityTotal.`);
   }
@@ -347,6 +392,20 @@ async function main() {
   }
   if (!process.env.TICKET_SIGNING_SECRET) {
     blockers.push("TICKET_SIGNING_SECRET is unset — tickets would mint with no QR code.");
+  }
+
+  // `.env.local` sets NEXT_PUBLIC_APP_URL to localhost for development, which is correct there
+  // and useless here: `deliverOrder()` refuses to email a ticket link nobody can open, so every
+  // row would mint fine and then land in `Order.deliveryError`. Caught the hard way on the
+  // first real import — the ticket was valid, the email simply never went. Not a blocker when
+  // --no-email is set, because then nothing was going to be sent anyway.
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "";
+  if (SEND_EMAIL && (!appUrl || /localhost|127\.0\.0\.1/.test(appUrl))) {
+    blockers.push(
+      `NEXT_PUBLIC_APP_URL is "${appUrl || "unset"}", so ticket emails would be refused as ` +
+        "unopenable links. Prefix the command with the public origin " +
+        '(NEXT_PUBLIC_APP_URL="https://…" npx dotenv …), or pass --no-email to mint without sending.'
+    );
   }
 
   if (blockers.length) {
@@ -407,9 +466,18 @@ async function main() {
       },
     });
 
+    // FREE only ever applies to a genuinely ₹0 cart — markOrderPaid() refuses `reason: 'FREE'`
+    // on an order with a balance, which is the guard that stops a priced import slipping
+    // through as a comp.
     const paid = await markOrderPaid({
       orderId: pending.order.id,
-      reason: "FREE",
+      reason: settledExternally ? "MANUAL" : "FREE",
+      ...(settledExternally
+        ? {
+            payment: { method: settledExternally },
+            manual: { note: `Imported from ${csvPath}: ${settledExternally}` },
+          }
+        : {}),
       fulfill: SEND_EMAIL,
     });
 
