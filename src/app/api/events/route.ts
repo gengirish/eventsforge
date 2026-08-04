@@ -104,8 +104,11 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         longitude: input.longitude ?? null,
         // The scanner PIN is deliberately NOT settable here. Migration 0003 replaced the
         // plaintext `scannerPin` column with `scannerPinHash`, and a PIN must be hashed
-        // before it is stored — so it is set through its own endpoint, not smuggled in with
-        // the rest of the event body. See PLAN-REFUNDS-SCANNER.md §S0/§S1.
+        // before it is stored — so it is set through its own endpoint,
+        // `PUT /api/events/[id]/scanner-pin`, not smuggled in with the rest of the event
+        // body. `eventCreateSchema` no longer even declares the field (a trap it used to be:
+        // it validated a PIN, and this route silently discarded it). See
+        // PLAN-REFUNDS-SCANNER.md §S0/§S1.
         // status stays DRAFT. Publishing is PATCH /api/events/[id] { status: "PUBLISHED" }.
       },
       include: { ticketTypes: true },

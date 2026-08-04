@@ -18,8 +18,8 @@ import type {
  *   1. Every date crosses the wire as an ISO 8601 string. `NextResponse.json` would do that
  *      silently, but then the declared type would be `Date` and lie to the client. The mappers
  *      convert explicitly so the type is the truth.
- *   2. A DTO is an allowlist, never `...row`. `scannerPin`, payout details and the inventory
- *      counters only appear where they are meant to.
+ *   2. A DTO is an allowlist, never `...row`. `scannerPinHash`, payout details and the
+ *      inventory counters only appear where they are meant to.
  */
 
 const iso = (d: Date): string => d.toISOString();
@@ -174,8 +174,13 @@ export type EventDto = EventListItemDto & {
   pincode: string | null;
   latitude: number | null;
   longitude: number | null;
-  /** Whether a door PIN is configured. The PIN itself never leaves the database. */
+  /** Whether a door PIN is configured. The PIN itself — and its hash — never leaves the
+   * database; only this boolean and the timestamp below do. */
   hasScannerPin: boolean;
+  /** When the current PIN was set, powering "PIN set DD/MM/YYYY" in the dashboard. `null`
+   * when no PIN has ever been set. Written only by `setEventScannerPin()`
+   * (src/lib/auth.ts) via `PUT /api/events/[id]/scanner-pin`. */
+  scannerPinSetAt: string | null;
   cancelledAt: string | null;
   updatedAt: string;
   tiers: TierDto[];
@@ -218,6 +223,7 @@ export function toEventDto(
     latitude: event.latitude,
     longitude: event.longitude,
     hasScannerPin: Boolean(event.scannerPinHash),
+    scannerPinSetAt: isoOrNull(event.scannerPinSetAt),
     cancelledAt: isoOrNull(event.cancelledAt),
     updatedAt: iso(event.updatedAt),
     tiers: tiers.map(toTierDto),

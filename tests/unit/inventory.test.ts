@@ -283,6 +283,209 @@ async function seedExpiredBacklog(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Fixtures for the void path (`releaseSoldSeats`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+type VoidResult = Awaited<ReturnType<typeof import("@/lib/inventory").releaseSoldSeats>>;
+
+type TicketSpec = {
+  /** Index into the created tiers. Defaults to tier 0. */
+  tier?: number;
+  status?: "ISSUED" | "REFUNDED" | "VOIDED";
+  checkedIn?: boolean;
+};
+
+function uniqueRef() {
+  return `EF-${TAG.slice(-6).toUpperCase()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+}
+
+/**
+ * A paid order with minted tickets, and tier counters that agree with them.
+ *
+ * Tickets are written directly rather than through `takeHold` → `consumeHold` because the
+ * subject here is the *void* statement, and building 10 sold seats through the hold path would
+ * make every test depend on two other primitives to reach its own precondition.
+ *
+ * **The counter is set to match the tickets that were actually minted.** A fixture that mints a
+ * non-`ISSUED` ticket without moving `quantitySold` to match *is itself* the corruption these
+ * tests exist to detect, and would fail the ledger assertion for the wrong reason — the trap
+ * `tests/e2e/ticket-wallet.spec.ts:126` (which mints a `REFUNDED` ticket) has to avoid too.
+ * `quantitySold` counts every seat still sold, i.e. every ticket that is not `REFUNDED`, which
+ * is exactly the quantity `releaseSoldSeats` decrements against.
+ */
+async function makeSoldEvent(
+  specs: TicketSpec[],
+  opts: { tiers?: number; quantityTotal?: number } = {}
+) {
+  const tierCount = opts.tiers ?? 1;
+  const total = opts.quantityTotal ?? Math.max(50, specs.length * 2);
+  const { eventId, tierIds } = await makeEvent(
+    Array.from({ length: tierCount }, () => ({ quantityTotal: total, maxPerOrder: 100 }))
+  );
+
+  const order = await prisma.order.create({
+    data: {
+      orgId,
+      eventId,
+      reference: uniqueRef(),
+      status: "PAID",
+      buyerName: "Refund Buyer",
+      buyerEmail: "refund@example.com",
+      subtotalPaise: 50_000,
+      totalPaise: 50_000,
+      paidAt: new Date(),
+    },
+    select: { id: true },
+  });
+
+  const ticketIds: string[] = [];
+  for (const [i, spec] of specs.entries()) {
+    const suffix = `${Math.random().toString(36).slice(2, 10)}${i}`;
+    const created = await prisma.ticket.create({
+      data: {
+        orgId,
+        eventId,
+        orderId: order.id,
+        ticketTypeId: tierIds[spec.tier ?? 0],
+        token: `${TAG}-tok-${suffix}`,
+        code: `${TAG}-${suffix}`.toUpperCase(),
+        attendeeName: `Attendee ${i + 1}`,
+        status: spec.status ?? "ISSUED",
+        checkedInAt: spec.checkedIn ? new Date() : null,
+        checkInSource: spec.checkedIn ? "scanner" : null,
+      },
+      select: { id: true },
+    });
+    ticketIds.push(created.id);
+  }
+
+  for (const [i, tierId] of tierIds.entries()) {
+    const sold = specs.filter(
+      (s) => (s.tier ?? 0) === i && (s.status ?? "ISSUED") !== "REFUNDED"
+    ).length;
+    await prisma.$executeRaw`
+      UPDATE "TicketType" SET "quantitySold" = ${sold}::int WHERE "id" = ${tierId}::text
+    `;
+  }
+
+  return { eventId, tierIds, tierId: tierIds[0], orderId: order.id, ticketIds };
+}
+
+/**
+ * The ledger check for the void path, and the assertion that actually matters.
+ *
+ * `expectConsistent` cannot be reused here: it defines `quantitySold` as the sum of CONSUMED
+ * holds, and a refund deliberately drives `quantitySold` *below* that — the hold stays CONSUMED
+ * for ever, the ticket is what became void. So the sold ledger is recounted from the tickets
+ * themselves.
+ *
+ * This is the check that catches a counter which drifted while the return value still looked
+ * right, which is precisely the class of bug a double or missing decrement produces.
+ */
+async function expectSoldLedger(ticketTypeId: string) {
+  const tier = await counters(ticketTypeId);
+  const stillSold = await prisma.ticket.count({
+    where: { ticketTypeId, status: { not: "REFUNDED" } },
+  });
+
+  expect(
+    tier.quantitySold,
+    "quantitySold must equal the number of tickets that are still sold"
+  ).toBe(stillSold);
+  expect(tier.quantitySold, "quantitySold must never go negative").toBeGreaterThanOrEqual(0);
+  expect(
+    tier.quantityHeld + tier.quantitySold,
+    "held + sold must never exceed total — this is the oversell condition"
+  ).toBeLessThanOrEqual(tier.quantityTotal);
+  return tier;
+}
+
+/**
+ * The invariants `releaseSoldSeats` promises about its own return value, on a healthy fixture.
+ * Asserted on every result of every call rather than only on the interesting one, because a
+ * loser's return value is exactly where a miscount would hide.
+ */
+function expectVoidCoherent(r: VoidResult) {
+  expect(r.ticketsVoided, "voidedTicketIds is authoritative for ticketsVoided").toBe(
+    r.voidedTicketIds.length
+  );
+  expect(r.seatsReturned, "one ticket is one seat").toBe(r.ticketsVoided);
+  expect(
+    r.tiersClamped,
+    "a clamp on a healthy fixture is a corruption alarm, not an acceptable outcome"
+  ).toBe(0);
+  expect(new Set(r.voidedTicketIds).size, "no id may be reported voided twice").toBe(
+    r.voidedTicketIds.length
+  );
+  expect(r.skipped.filter((s) => s.reason === "UNRESOLVED"), "UNRESOLVED is unreachable").toEqual(
+    []
+  );
+}
+
+/**
+ * Fail the whole body if anything reaches `$queryRaw`. Used to prove the empty-list path issues
+ * no statement at all — "no rows changed" alone would also be satisfied by a query that ran and
+ * happened to match nothing, and the failure mode being guarded here (an empty `IN ()` widening
+ * to "void everything") is one where the statement running at all is the bug.
+ */
+async function withQueryRawBanned<T>(body: () => Promise<T>): Promise<T> {
+  type Callable = (...args: unknown[]) => unknown;
+  const patchable = prisma as unknown as Record<string, Callable>;
+  const original = patchable.$queryRaw;
+  patchable.$queryRaw = () => {
+    throw new Error("BANNED: releaseSoldSeats issued a statement for an empty request");
+  };
+  try {
+    return await body();
+  } finally {
+    patchable.$queryRaw = original;
+  }
+}
+
+/**
+ * Open the Prisma connection pool before a concurrency test fires.
+ *
+ * Without this the 50 callers contend for *connections* before they ever contend for a row:
+ * Prisma opens pool connections lazily, so the first caller can finish its whole statement
+ * while the fiftieth is still waiting to be handed a socket, and the test then passes because
+ * the calls quietly serialised rather than because the latch worked.
+ *
+ * Measured against this cluster with a read-then-write stand-in for `releaseSoldSeats`:
+ * unwarmed, 1 caller won and the counter landed on the correct value by luck; warmed and
+ * released from a barrier, 16 callers won and the counter reached -150. The race is real, and
+ * this is what makes the test face it.
+ */
+async function warmPool(connections = 25) {
+  // `pg_sleep` returns `void`, which Prisma cannot deserialize — cast it. The sleep is what
+  // forces the pool to actually open N sockets instead of serving N queries down one.
+  await Promise.all(
+    Array.from(
+      { length: connections },
+      () => prisma.$queryRaw<{ warm: string }[]>`SELECT pg_sleep(0.05)::text AS warm`
+    )
+  );
+}
+
+/**
+ * The check-in conditional UPDATE exactly as CLAUDE.md and BLUEPRINT §4.3 specify it.
+ *
+ * `POST /api/tickets/[id]/checkin` is phase S2 and does not exist yet, but the *predicate* is
+ * what `releaseSoldSeats` races against, and the race is real today: `voidTicketsSql` carries
+ * `checkedInAt IS NULL` specifically so a scan landing mid-refund wins. Returns whether the
+ * check-in took effect.
+ */
+async function checkInTicket(ticketId: string): Promise<boolean> {
+  const affected = await prisma.$executeRaw`
+    UPDATE "Ticket"
+    SET "checkedInAt" = now(), "checkInSource" = 'scanner', "updatedAt" = now()
+    WHERE "id" = ${ticketId}
+      AND "checkedInAt" IS NULL
+      AND "status" = 'ISSUED'::"TicketStatus"
+  `;
+  return affected === 1;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
   beforeAll(async () => {
@@ -1596,6 +1799,527 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
     },
     180_000
   );
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 13. releaseSoldSeats — the refund void path (R1 gate)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it(
+    "R1 GATE: 50 concurrent releaseSoldSeats over the same 10 tickets void exactly 10",
+    async () => {
+      // The gate condition from PLAN-REFUNDS-SCANNER.md R1, and the reason this file exists.
+      // `quantitySold` had exactly one writer before this primitive landed; a second writer
+      // that can double-decrement puts seats on sale that are still someone's ticket.
+      const { tierId, ticketIds } = await makeSoldEvent(
+        Array.from({ length: 10 }, () => ({})),
+        { quantityTotal: 20 }
+      );
+
+      expect((await counters(tierId)).quantitySold, "fixture precondition").toBe(10);
+
+      // The callers must contend on the ticket rows, not on connection setup — see `warmPool`.
+      await warmPool();
+      const results = await Promise.all(
+        Array.from({ length: 50 }, () => inv.releaseSoldSeats(ticketIds))
+      );
+
+      for (const r of results) expectVoidCoherent(r);
+
+      const totalVoided = results.reduce((n, r) => n + r.ticketsVoided, 0);
+      const totalSeats = results.reduce((n, r) => n + r.seatsReturned, 0);
+      expect(totalVoided, "exactly 10 tickets may be voided across 50 racing callers").toBe(10);
+      expect(totalSeats, "exactly 10 seats may be returned").toBe(10);
+
+      // Every id voided once and only once, across the whole set of callers.
+      const claimed = results.flatMap((r) => r.voidedTicketIds);
+      expect(claimed).toHaveLength(10);
+      expect(new Set(claimed).size, "no ticket may be claimed by two callers").toBe(10);
+      expect([...new Set(claimed)].sort()).toEqual([...ticketIds].sort());
+
+      // The implementer's ASSUMPTION, asserted rather than trusted: the claim is one statement
+      // over all 10 ids, so the first caller to take the row locks claims all of them and the
+      // other 49 find every ticket already REFUNDED.
+      const winners = results.filter((r) => r.ticketsVoided > 0);
+      expect(winners, "one statement over all 10 ids means a single winner").toHaveLength(1);
+      expect(winners[0].ticketsVoided).toBe(10);
+      expect(winners[0].tiersTouched).toBe(1);
+
+      const losers = results.filter((r) => r.ticketsVoided === 0);
+      expect(losers).toHaveLength(49);
+      for (const l of losers) {
+        expect(l.alreadyVoided, "every loser reports all 10 as already voided").toBe(10);
+        expect(l.seatsReturned, "a loser moves no counter").toBe(0);
+        expect(l.tiersTouched).toBe(0);
+        expect(l.checkedIn).toBe(0);
+        expect(l.notFound).toBe(0);
+        expect(l.voidedTicketIds).toEqual([]);
+      }
+
+      // THE LEDGER. The return value above can be exactly right while the counter has drifted;
+      // this is the assertion that catches that, and it is the point of the whole test.
+      const tier = await expectSoldLedger(tierId);
+      expect(tier.quantitySold, "quantitySold must have moved by exactly 10").toBe(0);
+
+      const refunded = await prisma.ticket.count({
+        where: { id: { in: ticketIds }, status: "REFUNDED" },
+      });
+      expect(refunded, "all 10 tickets are void in the database, not just in the return").toBe(10);
+    },
+    240_000
+  );
+
+  it(
+    "50 concurrent voids skip a checked-in ticket even while racing for the rest",
+    async () => {
+      // The same race, but the batch is not uniformly claimable. A checked-in attendee is
+      // inside the venue; voiding their ticket returns a seat that is genuinely occupied, and
+      // under concurrency is exactly where a predicate evaluated in a pre-read instead of in
+      // the statement would leak.
+      const { tierId, ticketIds } = await makeSoldEvent(
+        [
+          ...Array.from({ length: 7 }, () => ({})),
+          { checkedIn: true },
+          { checkedIn: true },
+          { status: "REFUNDED" as const },
+        ],
+        { quantityTotal: 20 }
+      );
+      const [checkedA, checkedB] = [ticketIds[7], ticketIds[8]];
+      const alreadyGone = ticketIds[9];
+
+      // 9 tickets are not REFUNDED, so the fixture starts at 9 sold.
+      expect((await counters(tierId)).quantitySold).toBe(9);
+
+      await warmPool();
+      const results = await Promise.all(
+        Array.from({ length: 50 }, () => inv.releaseSoldSeats(ticketIds))
+      );
+      for (const r of results) expectVoidCoherent(r);
+
+      expect(
+        results.reduce((n, r) => n + r.ticketsVoided, 0),
+        "only the 7 plain ISSUED tickets are voidable"
+      ).toBe(7);
+
+      for (const r of results) {
+        // Whatever this caller won, the two checked-in tickets are always refused as
+        // CHECKED_IN — never voided, and never reported as ALREADY_VOIDED.
+        expect(r.voidedTicketIds).not.toContain(checkedA);
+        expect(r.voidedTicketIds).not.toContain(checkedB);
+        expect(r.checkedIn, "both checked-in tickets are reported every time").toBe(2);
+        const reasons = new Map(r.skipped.map((s) => [s.ticketId, s.reason]));
+        expect(reasons.get(checkedA)).toBe("CHECKED_IN");
+        expect(reasons.get(checkedB)).toBe("CHECKED_IN");
+        expect(reasons.get(alreadyGone)).toBe("ALREADY_VOIDED");
+      }
+
+      const survivors = await prisma.ticket.findMany({
+        where: { id: { in: [checkedA, checkedB] } },
+        select: { status: true, checkedInAt: true },
+      });
+      for (const s of survivors) {
+        expect(s.status, "a checked-in ticket is never voided").toBe("ISSUED");
+        expect(s.checkedInAt).not.toBeNull();
+      }
+
+      const tier = await expectSoldLedger(tierId);
+      expect(tier.quantitySold, "9 sold minus the 7 voidable ones").toBe(2);
+    },
+    240_000
+  );
+
+  it(
+    "a void racing a check-in on the same ticket resolves to exactly one winner",
+    async () => {
+      // The doc claims a scan landing between a caller's eligibility check and its refund loses
+      // or wins cleanly, never both — because `checkedInAt IS NULL` is evaluated against the row
+      // version Postgres locks rather than in a pre-read. Both outcomes are acceptable; "both
+      // happened" is a person inside the venue whose seat was put back on sale.
+      let voidWins = 0;
+      let scanWins = 0;
+      await warmPool(4);
+
+      for (let round = 0; round < 12; round++) {
+        const { tierId, ticketIds } = await makeSoldEvent([{}]);
+        const [ticketId] = ticketIds;
+
+        const [voided, scanned] = await Promise.all([
+          inv.releaseSoldSeats([ticketId]),
+          checkInTicket(ticketId),
+        ]);
+
+        const ticket = await prisma.ticket.findUniqueOrThrow({
+          where: { id: ticketId },
+          select: { status: true, checkedInAt: true },
+        });
+
+        expect(
+          voided.ticketsVoided === 1 !== scanned,
+          "exactly one of {void, check-in} may take effect on one ticket"
+        ).toBe(true);
+
+        if (voided.ticketsVoided === 1) {
+          voidWins++;
+          expect(ticket.status).toBe("REFUNDED");
+          expect(ticket.checkedInAt, "a voided ticket was never checked in").toBeNull();
+        } else {
+          scanWins++;
+          expect(ticket.status).toBe("ISSUED");
+          expect(ticket.checkedInAt).not.toBeNull();
+          expect(voided.checkedIn).toBe(1);
+          expect(voided.skipped[0]?.reason).toBe("CHECKED_IN");
+        }
+
+        // The ledger holds under either outcome: a scanned ticket keeps its seat sold, a
+        // voided one gives it back.
+        await expectSoldLedger(tierId);
+      }
+
+      // Not an assertion about which side wins — only that the loop exercised the path at all.
+      expect(voidWins + scanWins).toBe(12);
+    },
+    240_000
+  );
+
+  it(
+    "classification is status-first: checked in AND already void reports ALREADY_VOIDED",
+    async () => {
+      // These are different product outcomes and the API depends on telling them apart.
+      // Reporting a ticket that is already refunded as CHECKED_IN would tell the organizer to
+      // retry something that is already done.
+      const { tierId, ticketIds } = await makeSoldEvent([
+        { status: "REFUNDED", checkedIn: true },
+        { status: "VOIDED", checkedIn: true },
+        { status: "VOIDED" },
+        { checkedIn: true },
+        {},
+      ]);
+      const [refundedAndScanned, voidedAndScanned, voidedOnly, scannedOnly, plain] = ticketIds;
+
+      const result = await inv.releaseSoldSeats([...ticketIds, "no-such-ticket-id"]);
+      expectVoidCoherent(result);
+
+      expect(result.ticketsVoided, "only the plain ISSUED ticket is voidable").toBe(1);
+      expect(result.voidedTicketIds).toEqual([plain]);
+
+      const reasons = new Map(result.skipped.map((s) => [s.ticketId, s.reason]));
+      expect(reasons.get(refundedAndScanned), "status wins over check-in").toBe("ALREADY_VOIDED");
+      expect(reasons.get(voidedAndScanned), "status wins over check-in").toBe("ALREADY_VOIDED");
+      expect(reasons.get(voidedOnly)).toBe("ALREADY_VOIDED");
+      expect(reasons.get(scannedOnly)).toBe("CHECKED_IN");
+      expect(reasons.get("no-such-ticket-id")).toBe("NOT_FOUND");
+
+      expect(result.alreadyVoided).toBe(3);
+      expect(result.checkedIn).toBe(1);
+      expect(result.notFound).toBe(1);
+
+      // A `VOIDED` ticket is not `REFUNDED`, so its seat stays sold — the fixture counted it
+      // and the void left it alone.
+      const tier = await expectSoldLedger(tierId);
+      expect(tier.quantitySold, "4 sold at the start, minus the one plain ticket").toBe(3);
+    },
+    120_000
+  );
+
+  it(
+    "a replayed void claims nothing and moves no counter",
+    async () => {
+      // Idempotency, sequentially: the retry endpoint, the double-clicked dashboard button and
+      // the drain cron racing a webhook all land here.
+      const { tierId, ticketIds } = await makeSoldEvent(
+        Array.from({ length: 4 }, () => ({}))
+      );
+      const target = ticketIds.slice(0, 3);
+
+      const first = await inv.releaseSoldSeats(target);
+      expectVoidCoherent(first);
+      expect(first.ticketsVoided).toBe(3);
+      expect(first.seatsReturned).toBe(3);
+      expect(first.tiersTouched).toBe(1);
+      expect(first.alreadyVoided).toBe(0);
+      expect([...first.voidedTicketIds].sort()).toEqual([...target].sort());
+      expect((await expectSoldLedger(tierId)).quantitySold).toBe(1);
+
+      for (let replay = 0; replay < 3; replay++) {
+        const again = await inv.releaseSoldSeats(target);
+        expectVoidCoherent(again);
+        expect(again.ticketsVoided, "a replay claims nothing").toBe(0);
+        expect(again.seatsReturned).toBe(0);
+        expect(again.tiersTouched).toBe(0);
+        expect(again.voidedTicketIds).toEqual([]);
+        expect(again.alreadyVoided, "and reports the tickets as already voided").toBe(3);
+        expect(
+          (await expectSoldLedger(tierId)).quantitySold,
+          "the counter moved once, not once per replay"
+        ).toBe(1);
+      }
+
+      // Duplicated ids inside one request are deduplicated, not counted twice.
+      const dupes = await inv.releaseSoldSeats([
+        ticketIds[3],
+        ticketIds[3],
+        ticketIds[3],
+      ]);
+      expectVoidCoherent(dupes);
+      expect(dupes.ticketsVoided).toBe(1);
+      expect(dupes.voidedTicketIds).toEqual([ticketIds[3]]);
+      expect((await expectSoldLedger(tierId)).quantitySold).toBe(0);
+    },
+    180_000
+  );
+
+  it(
+    "an empty ticket list is a no-op that issues no statement — not 'void everything'",
+    async () => {
+      // The goodwill-refund path (`ticketIds: []`, money back but the ticket stays valid).
+      // Getting this wrong would void an entire event, so it is asserted two ways: no statement
+      // is issued at all, and nothing in the database moved.
+      const { tierId, ticketIds } = await makeSoldEvent(
+        Array.from({ length: 3 }, () => ({}))
+      );
+
+      for (const empty of [[], ["", ""], [""]]) {
+        const result = await withQueryRawBanned(() => inv.releaseSoldSeats(empty));
+        expectVoidCoherent(result);
+        expect(result.ticketsVoided).toBe(0);
+        expect(result.seatsReturned).toBe(0);
+        expect(result.tiersTouched).toBe(0);
+        expect(result.alreadyVoided).toBe(0);
+        expect(result.checkedIn).toBe(0);
+        expect(result.notFound).toBe(0);
+        expect(result.voidedTicketIds).toEqual([]);
+        expect(result.skipped).toEqual([]);
+      }
+
+      const stillIssued = await prisma.ticket.count({
+        where: { id: { in: ticketIds }, status: "ISSUED" },
+      });
+      expect(stillIssued, "an empty request must not touch a single ticket").toBe(3);
+      expect((await expectSoldLedger(tierId)).quantitySold).toBe(3);
+    },
+    120_000
+  );
+
+  it(
+    "a batch above VOID_BATCH_LIMIT throws instead of taking an unbounded lock",
+    async () => {
+      expect(inv.VOID_BATCH_LIMIT).toBe(500);
+
+      const overLimit = Array.from({ length: inv.VOID_BATCH_LIMIT + 1 }, (_, i) => `ghost-${i}`);
+      await expect(inv.releaseSoldSeats(overLimit)).rejects.toThrow(/VOID_BATCH_LIMIT/);
+
+      // The limit is on *deduplicated* ids, so a request that is only nominally over it is fine.
+      const paddedWithDupes = [
+        ...Array.from({ length: inv.VOID_BATCH_LIMIT }, (_, i) => `ghost-${i}`),
+        "ghost-0",
+        "ghost-1",
+      ];
+      const atLimit = await inv.releaseSoldSeats(paddedWithDupes);
+      expect(atLimit.ticketsVoided).toBe(0);
+      expect(atLimit.notFound).toBe(inv.VOID_BATCH_LIMIT);
+
+      // And the throw is a refusal, not a partial write: a real ticket named in an over-limit
+      // request must survive untouched.
+      const { tierId, ticketIds } = await makeSoldEvent([{}]);
+      await expect(
+        inv.releaseSoldSeats([...overLimit, ticketIds[0]])
+      ).rejects.toThrow(/VOID_BATCH_LIMIT/);
+      expect(
+        (await prisma.ticket.findUniqueOrThrow({ where: { id: ticketIds[0] } })).status
+      ).toBe("ISSUED");
+      expect((await expectSoldLedger(tierId)).quantitySold).toBe(1);
+    },
+    180_000
+  );
+
+  it(
+    "a void spanning two tiers decrements each by its own count",
+    async () => {
+      const { tierIds, ticketIds } = await makeSoldEvent(
+        [
+          { tier: 0 },
+          { tier: 0 },
+          { tier: 0 },
+          { tier: 1 },
+          { tier: 1 },
+        ],
+        { tiers: 2 }
+      );
+      const [tierA, tierB] = tierIds;
+      expect((await counters(tierA)).quantitySold).toBe(3);
+      expect((await counters(tierB)).quantitySold).toBe(2);
+
+      // Two from tier A, one from tier B.
+      const result = await inv.releaseSoldSeats([ticketIds[0], ticketIds[1], ticketIds[3]]);
+      expectVoidCoherent(result);
+      expect(result.ticketsVoided).toBe(3);
+      expect(result.seatsReturned).toBe(3);
+      expect(result.tiersTouched, "both tiers were decremented").toBe(2);
+
+      expect((await expectSoldLedger(tierA)).quantitySold).toBe(1);
+      expect((await expectSoldLedger(tierB)).quantitySold).toBe(1);
+    },
+    120_000
+  );
+
+  it(
+    "releaseSoldSeats inside a caller transaction rolls back with it",
+    async () => {
+      // `voidAndQueueRefund()` commits the void, the `Order.refundedPaise` bump and the PENDING
+      // `Refund` row in one transaction. If the refund insert fails, the tickets must come back
+      // — otherwise the seat is void with no refund row to drive the money.
+      const { tierId, ticketIds } = await makeSoldEvent(
+        Array.from({ length: 3 }, () => ({}))
+      );
+
+      await expect(
+        prisma.$transaction(async (tx) => {
+          const r = await inv.releaseSoldSeats(ticketIds, tx);
+          expect(r.ticketsVoided).toBe(3);
+          throw new Error("simulated Refund insert failure");
+        })
+      ).rejects.toThrow("simulated Refund insert failure");
+
+      const tier = await expectSoldLedger(tierId);
+      expect(tier.quantitySold, "the void must have rolled back with the caller").toBe(3);
+      expect(
+        await prisma.ticket.count({ where: { id: { in: ticketIds }, status: "ISSUED" } })
+      ).toBe(3);
+
+      // …and the tickets are still voidable afterwards, so the rollback left no latch stuck.
+      const retry = await inv.releaseSoldSeats(ticketIds);
+      expectVoidCoherent(retry);
+      expect(retry.ticketsVoided).toBe(3);
+      expect((await expectSoldLedger(tierId)).quantitySold).toBe(0);
+    },
+    180_000
+  );
+
+  it(
+    "overlapping concurrent voids across many tickets keep the ledger exact",
+    async () => {
+      // Adversarial shape: 20 tickets, 50 callers, each naming a different overlapping subset,
+      // so callers contend on some rows and not others rather than all racing for one batch.
+      // Whatever the interleaving, each ticket may be voided by exactly one caller.
+      const { tierId, ticketIds } = await makeSoldEvent(
+        Array.from({ length: 20 }, () => ({})),
+        { quantityTotal: 40 }
+      );
+
+      const requests = Array.from({ length: 50 }, (_, i) => {
+        const start = (i * 3) % ticketIds.length;
+        return ticketIds.slice(start, start + 7);
+      });
+
+      await warmPool();
+      const results = await Promise.all(requests.map((ids) => inv.releaseSoldSeats(ids)));
+      for (const r of results) expectVoidCoherent(r);
+
+      const claimed = results.flatMap((r) => r.voidedTicketIds);
+      const requested = new Set(requests.flat());
+      expect(
+        new Set(claimed).size,
+        "every id claimed at most once across all 50 callers"
+      ).toBe(claimed.length);
+      expect(
+        new Set(claimed),
+        "and every requested id was claimed exactly once by somebody"
+      ).toEqual(requested);
+
+      const totalSeats = results.reduce((n, r) => n + r.seatsReturned, 0);
+      expect(totalSeats).toBe(claimed.length);
+
+      const tier = await expectSoldLedger(tierId);
+      expect(tier.quantitySold).toBe(ticketIds.length - claimed.length);
+    },
+    240_000
+  );
+
+  it(
+    "a tier whose quantitySold is already corrupt clamps at zero and reports it",
+    async () => {
+      // The counterpart to section 8's reap test, and the reason `tiersClamped` is not dead
+      // code. The corruption is real, not mocked: `TicketType_quantity_check` permits lowering
+      // `quantitySold`, so a tier can be driven below the ISSUED tickets it owns. Without the
+      // clamp the decrement drives the row negative, the CHECK aborts the statement, and the
+      // whole refund batch — including unrelated tickets — is refused permanently.
+      const { tierIds, ticketIds } = await makeSoldEvent(
+        [{ tier: 0 }, { tier: 0 }, { tier: 0 }, { tier: 1 }, { tier: 1 }],
+        { tiers: 2 }
+      );
+      const [badTier, goodTier] = tierIds;
+
+      await prisma.$executeRaw`
+        UPDATE "TicketType" SET "quantitySold" = 1 WHERE "id" = ${badTier}
+      `;
+
+      // One batch spanning both tiers: the corrupt one must not refuse the healthy one's void.
+      const result = await inv.releaseSoldSeats(ticketIds);
+
+      expect(result.ticketsVoided, "every ticket is still voided").toBe(5);
+      expect(result.seatsReturned).toBe(5);
+      expect(result.tiersTouched).toBe(2);
+      expect(
+        result.tiersClamped,
+        "the clamp must be counted — silently healing corruption is its own failure mode"
+      ).toBe(1);
+
+      // Clamped at 0 rather than driven to -2. Clamping returns *fewer* seats than the ledger
+      // claims, never more, so it cannot oversell.
+      const bad = await counters(badTier);
+      expect(bad.quantitySold).toBe(0);
+      expect(bad.quantitySold).toBeGreaterThanOrEqual(0);
+
+      // The healthy tier in the same batch was decremented normally.
+      expect((await expectSoldLedger(goodTier)).quantitySold).toBe(0);
+    },
+    180_000
+  );
+
+  it(
+    "voided seats go back on sale and can be bought again",
+    async () => {
+      // The end-to-end point of the primitive: a refund is only a refund if the seat is
+      // actually sellable afterwards. Asserted through `takeHold`, not by reading the counter.
+      const { eventId, tierId, ticketIds } = await makeSoldEvent(
+        Array.from({ length: 5 }, () => ({})),
+        { quantityTotal: 5 }
+      );
+
+      const soldOut = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 1 }],
+      });
+      expect(soldOut.ok, "the fixture starts genuinely sold out").toBe(false);
+      if (!soldOut.ok) expect(soldOut.reason).toBe("SOLD_OUT");
+
+      const voided = await inv.releaseSoldSeats(ticketIds.slice(0, 2));
+      expectVoidCoherent(voided);
+      expect(voided.ticketsVoided).toBe(2);
+
+      const available = await inv.getTierAvailability(tierId);
+      expect(available?.quantityAvailable).toBe(2);
+      expect(available?.onSale).toBe(true);
+
+      const rebought = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 2 }],
+      });
+      expect(rebought.ok, "the returned seats must be genuinely sellable").toBe(true);
+
+      const third = await inv.takeHold({
+        eventId,
+        items: [{ ticketTypeId: tierId, quantity: 1 }],
+      });
+      expect(third.ok, "and only the returned seats — not one more").toBe(false);
+
+      const tier = await expectSoldLedger(tierId);
+      expect(tier.quantitySold).toBe(3);
+      expect(tier.quantityHeld).toBe(2);
+      expect(tier.quantityHeld + tier.quantitySold).toBe(5);
+    },
+    180_000
+  );
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1678,6 +2402,14 @@ describe("inventory — structural guarantees", () => {
 
     // Every seat return is gated on a one-shot Hold transition in the same statement.
     expect(source).toContain(`h."status" = 'ACTIVE'::"HoldStatus"`);
+
+    // The void path's latch is the Ticket row, and both of its predicates must live in the
+    // claim statement rather than in a pre-read. Behaviour proves they are enforced; only this
+    // proves they are enforced *in the same statement as the decrement*, which is what makes
+    // them hold under concurrency rather than merely under a sequential test.
+    expect(source).toContain(`t."status" = 'ISSUED'::"TicketStatus"`);
+    expect(source).toContain(`t."checkedInAt" IS NULL`);
+    expect(source).toContain(`GREATEST(0, t."quantitySold"`);
 
     // The patterns BLUEPRINT.md §4.1 forbids. Comments are stripped first — the file
     // *describes* these mechanisms at length in order to explain why it does not use them.
