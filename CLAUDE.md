@@ -21,11 +21,27 @@ signed QR → wallet page → email. Landed under `src/`:
 | Payment surface | `api/checkout/{hold,confirm}`, `api/webhooks/razorpay` |
 | Org / event / tier / field CRUD | `api/org/*`, `api/events/*` |
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
+| Check-in API | `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin`, `api/events/[id]/scanner-pin` |
+| Refund engine | `src/lib/refunds.ts`, `api/cron/drain-refunds`, `refund.*` webhook events |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
 
-**Not built yet — do not assume these exist when reading a doc comment that names them:**
-the scanner PWA (`/scan/*`) and `POST /api/tickets/*/checkin`; refunds (`/api/refunds/*`);
-every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints that
+A real payment has been through the whole chain end to end in production: hold → Razorpay →
+HMAC webhook → mint → signed QR → emailed ticket link.
+
+**Half-built — the logic exists, no human-facing surface does:**
+
+- **Refunds.** The engine, the `drain-refunds` cron and the `refund.*` webhook settlement
+  exist, so a queued `Refund` is now actually processed and the buyer told once it settles.
+  What is missing is a way to *ask* for one: no `/api/refunds/*` and no dashboard control, so
+  an organizer refunding a customer still does it from the Razorpay dashboard and this system
+  learns about it only through the webhook.
+- **Check-in.** `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin` and
+  `api/events/[id]/scanner-pin` work and are guarded. There is no `/scan/*` PWA, so nothing
+  drives them — camera, offline manifest and the IndexedDB queue are all unbuilt, and there
+  is currently no way to scan anyone in at a door.
+
+**Not built at all — do not assume these exist when a doc comment names them:**
+every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints
 `src/lib/checkout.ts` refers to by name; `src/lib/whatsapp-hub.ts`; PDF rendering;
 `/[city]` and `/[city]/[category]` discovery pages.
 
@@ -168,16 +184,26 @@ appear between the braces.
 
 **Minting is transactional with the status flip; delivery is best-effort.** `fulfillOrder()`
 runs after the commit, cannot throw, and writes failures to `Order.deliveryError` while
-leaving the tickets valid at `/t/[token]`. It dispatches through a registry
-(`setOrderDeliveryHandler`), not an import — `src/lib/ticket-delivery.ts` registers itself as
-a side effect of being imported from `src/instrumentation.ts`, so the money path never drags
-the email SDK into a checkout unit test.
+leaving the tickets valid at `/t/[token]`. It resolves the handler through a lazy
+`await import()` of `ticket-delivery`, reading the `deliverOrder` export directly — **not**
+through self-registration, which does not survive per-route bundling. See "Ticket delivery"
+under Notifications; that failure shipped a paid order with no email.
 
 **When the seats are gone, escalate — never mint.** `consumeHold()` returning `HOLD_EXPIRED`
 / `HOLD_EMPTY`, or an order with no hold at all, rolls the whole transaction back (order
 stays PENDING, no ticket exists, no counter moved) and then calls
 `escalateUnfulfillablePayment()`: the payment is recorded, `deliveryError` names the
 condition, and a PENDING full-value `Refund` row is queued.
+
+**A payment we can never match is acknowledged, not retried.** `payment.captured` with no
+matching order retries three times over about a second — covering the narrow window where
+`attachRazorpayOrder()` has not committed — then logs it as an unmatched payment and returns
+**200**. The order row is written at `/hold`, before the buyer reaches the gateway, so a miss
+is far more likely a payment this system did not sell (a dashboard payment link, another
+integration on the same merchant account) than a race. Razorpay retries a 5xx for 24 hours,
+which would bury the one delivery a human needs to look at. Acknowledging is not discarding:
+the `WebhookEvent` row keeps the full payload with `processedAt` null and the reason recorded.
+`WRITE_FAILED` still returns 500, because that one really is transient.
 
 A ₹0 total skips Razorpay entirely and enters `markOrderPaid()` with `reason: 'FREE'`.
 `MarkPaidReason` is recorded for diagnostics only — **nothing downstream may branch on it**;
@@ -202,6 +228,19 @@ bearing never changes the buyer's total — it comes out of `organizerNetPaise()
 
 Promo codes are redeemed at **order creation**, in the same transaction as the `Order` row,
 not at payment. Redeeming at payment fails after the buyer has already been charged.
+
+**Launch promotion — the platform fee is currently zero.** Schema defaults are `0` bps / `0`
+paise (migration `zero_platform_fee_launch_promo`, set 2026-08-03) and every existing
+organization was updated to match. **Revisit 2026-09-03** and restore `300` / `300`, which is
+what the fee arithmetic and its unit tests were written against. Razorpay's own cut is
+unaffected and still recorded per order in `gatewayFeePaise`, so payout reconciliation stays
+correct while the platform takes nothing.
+
+Both rates are editable by an `OWNER` through `PUT /api/org` and the settings form, bounded at
+2500 bps and ₹100 — they multiply into every order, and a fat-fingered `30000` would otherwise
+be a silently accepted 300% fee. Note that `OWNER` is the *organizer's* role, not a platform
+superadmin: as built, any organizer can zero their own platform fee. Fine while the platform
+runs one organization; move these two fields behind `ADMIN_SECRET` before onboarding others.
 
 ### Check-in
 
@@ -305,6 +344,35 @@ real email reached a real person and there is no record of it".
 WhatsApp is modelled but unimplemented: `deliverWhatsApp()` logs and returns `NOT_CONFIGURED`
 because `src/lib/whatsapp-hub.ts` does not exist. The app holds no Meta secrets — it is
 tenant `events` of the central hub on Fly, and the hub requires opt-in before it will send.
+
+### Ticket delivery — three rules learned the hard way
+
+Each of these was a live failure on a real paid order, not a precaution.
+
+**1. `fulfillOrder()` resolves the handler itself. Do not "restore" self-registration.**
+`ticket-delivery.ts` exports `deliverOrder`; `fulfillOrder()` reaches it through a lazy
+`await import()`. It used to register itself at module scope with `setOrderDeliveryHandler()`,
+imported for the side effect from `src/instrumentation.ts` — which works in one long-lived
+process and silently does not once the app is bundled per route. The route's bundle holds its
+*own* module instance of `checkout.ts`, whose `deliveryHandler` was never assigned. One
+mutation, two instances, reader sees null. The order was PAID with a ticket minted and the
+buyer got nothing but a `DELIVERY_PENDING` string nobody was watching. Reading the export
+directly is immune to module identity; the import stays dynamic so the money path keeps no
+static dependency on the email stack. `setOrderDeliveryHandler()` still wins when called
+explicitly, including with `null`, which is what the tests use.
+
+**2. Never compose a ticket link against a localhost origin.** `NEXT_PUBLIC_APP_URL` falls
+back to `http://localhost:3000`, which is correct for rendering and catastrophic for mail: a
+ticket email's entire value is a link, and a dead one is indistinguishable from a live one
+until the buyer taps it. `deliverOrder()` refuses `localhost` / `127.0.0.1` / `::1` / `.local`
+and reports it as a delivery failure. Deliberately not gated on `NODE_ENV` — the machine that
+made this mistake was in development; the recipient was not.
+
+**3. The AgentMail `Idempotency-Key` is hashed over the message body, not just the order id.**
+`order-{id}` alone dedupes a retry-after-timeout correctly and *also* blocks a corrective
+resend for the full 24h key lifetime — which is how a buyer with broken links could not be
+sent working ones. Keying on `order-{id}-{sha256(text).slice(0,16)}` keeps identical content
+deduped while letting genuinely different content through.
 
 ## Testing
 

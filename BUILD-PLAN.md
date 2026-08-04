@@ -1,5 +1,15 @@
 # EventsForge — Subagent Build Plan
 
+> **Status, 2026-08-04.** This is the *original design intent*, kept for the reasoning behind
+> each decision. It is not a description of what is currently built, and several things here
+> were amended during construction — the scanner PIN is now scrypt-hashed rather than stored,
+> the platform fee is zero for the launch month, and delivery resolves its handler by import
+> rather than registration.
+>
+> **For what actually exists right now, read [CLAUDE.md](CLAUDE.md) "What exists".** Where the
+> two disagree, CLAUDE.md is correct and this file is history.
+
+
 How to build the MVP in [BLUEPRINT.md](BLUEPRINT.md) using Claude Code subagents.
 
 This is an execution plan, not a second blueprint. It answers three questions per phase:
