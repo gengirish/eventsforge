@@ -1058,9 +1058,14 @@ describe.skipIf(!RAW_DATABASE_URL)("refunds (real Postgres)", () => {
       // predictable, which is the point -- the ledger must hold whatever the interleaving.
       const fx = await makePaidOrder({ tickets: 8, unitPricePaise: 12_500 });
 
-      const work: Array<Promise<unknown>> = [];
+      // Thunks, not promises. `observeTransactions` patches `prisma.$transaction` at the
+      // moment it is called, so work constructed before that runs against the unpatched
+      // original and is invisible to the observer. The eager version of this loop still
+      // raced 32 real transactions — it just reported `obs.entered === 0` and failed the
+      // meta-assertion that proves the burst was a burst.
+      const work: Array<() => Promise<unknown>> = [];
       for (let i = 0; i < 8; i++) {
-        work.push(
+        work.push(() =>
           refunds.voidAndQueueRefund({
             orgId,
             orderId: fx.orderId,
@@ -1068,14 +1073,14 @@ describe.skipIf(!RAW_DATABASE_URL)("refunds (real Postgres)", () => {
             requestKey: `mix-one:${fx.orderId}:${i}`,
           })
         );
-        work.push(
+        work.push(() =>
           refunds.voidAndQueueRefund({
             orgId,
             orderId: fx.orderId,
             requestKey: `mix-full:${fx.orderId}:${i}`,
           })
         );
-        work.push(
+        work.push(() =>
           refunds.voidAndQueueRefund({
             orgId,
             orderId: fx.orderId,
@@ -1084,7 +1089,7 @@ describe.skipIf(!RAW_DATABASE_URL)("refunds (real Postgres)", () => {
             requestKey: `mix-money:${fx.orderId}:${i}`,
           })
         );
-        work.push(
+        work.push(() =>
           refunds.voidAndQueueRefund({
             orgId,
             orderId: fx.orderId,
@@ -1095,7 +1100,7 @@ describe.skipIf(!RAW_DATABASE_URL)("refunds (real Postgres)", () => {
       }
 
       await warmPool();
-      const { obs } = await observeTransactions(() => Promise.all(work));
+      const { obs } = await observeTransactions(() => Promise.all(work.map((run) => run())));
       expect(obs.entered).toBe(work.length);
       expect(peakOverlap(obs.spans)).toBeGreaterThanOrEqual(MIN_RACERS);
       expectNoCheckConstraintViolation(obs.errors);
