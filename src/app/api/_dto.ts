@@ -3,10 +3,22 @@ import type {
   EventCategory,
   EventStatus,
   FeeBearer,
+  OrderStatus,
   Organization,
   Event as PrismaEvent,
+  RefundStatus,
   TicketType,
 } from "@prisma/client";
+import type {
+  OrderRefundSummary,
+  ProcessRefundResult,
+  QueuedRefund,
+  RefundLine,
+  RefundQuote,
+  RefundTicketSkip,
+  RefundSkipReason,
+  VoidAndQueueRefundResult,
+} from "@/lib/refunds";
 
 /**
  * The wire contract. `ef-ui` imports these types (type-only, so nothing server-side is pulled
@@ -255,3 +267,231 @@ export function tierCapacityConflictMessage(t: {
   const floor = t.quantitySold + t.quantityHeld;
   return `Capacity cannot go below ${floor} — ${t.quantitySold} sold and ${t.quantityHeld} currently held`;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Refunds — PLAN-REFUNDS-SCANNER.md §R4. `src/lib/refunds.ts` owns the domain types; every
+// mapper here does exactly one thing beyond a passthrough — turn a `Date` into an ISO string —
+// because that is the one place a DTO silently lying about its own type would slip in.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type RefundTicketSkipDto = {
+  ticketId: string;
+  reason: RefundSkipReason;
+  checkedInAt: string | null;
+  code: string | null;
+  attendeeName: string | null;
+};
+
+function toRefundTicketSkipDto(skip: RefundTicketSkip): RefundTicketSkipDto {
+  return {
+    ticketId: skip.ticketId,
+    reason: skip.reason,
+    checkedInAt: isoOrNull(skip.checkedInAt),
+    code: skip.code,
+    attendeeName: skip.attendeeName,
+  };
+}
+
+export type RefundLineDto = RefundLine;
+
+export type RefundFeeBreakdownDto = {
+  chargedPaise: number;
+  bearer: FeeBearer;
+  alreadyReturnedPaise: number;
+  returningPaise: number;
+  retainedAfterPaise: number;
+};
+
+export type RefundQuoteDto = {
+  orderId: string;
+  orgId: string;
+  eventId: string;
+  reference: string;
+  orderStatus: OrderStatus;
+  totalPaise: number;
+  refundedPaise: number;
+  remainingPaise: number;
+  amountPaise: number;
+  feePortionPaise: number;
+  ticketPortionPaise: number;
+  clampedPaise: number;
+  ticketIds: string[];
+  skipped: RefundTicketSkipDto[];
+  lines: RefundLineDto[];
+  moneyOnly: boolean;
+  resultingOrderStatus: OrderStatus;
+  isFullRefund: boolean;
+  fee: RefundFeeBreakdownDto;
+};
+
+function toRefundQuoteDto(quote: RefundQuote): RefundQuoteDto {
+  return {
+    orderId: quote.orderId,
+    orgId: quote.orgId,
+    eventId: quote.eventId,
+    reference: quote.reference,
+    orderStatus: quote.orderStatus,
+    totalPaise: quote.totalPaise,
+    refundedPaise: quote.refundedPaise,
+    remainingPaise: quote.remainingPaise,
+    amountPaise: quote.amountPaise,
+    feePortionPaise: quote.feePortionPaise,
+    ticketPortionPaise: quote.ticketPortionPaise,
+    clampedPaise: quote.clampedPaise,
+    ticketIds: quote.ticketIds,
+    skipped: quote.skipped.map(toRefundTicketSkipDto),
+    lines: quote.lines,
+    moneyOnly: quote.moneyOnly,
+    resultingOrderStatus: quote.resultingOrderStatus,
+    isFullRefund: quote.isFullRefund,
+    fee: quote.fee,
+  };
+}
+
+export type QueuedRefundDto = {
+  id: string;
+  orgId: string;
+  orderId: string;
+  amountPaise: number;
+  feePortionPaise: number;
+  /** Exactly what was voided — see `QueuedRefund`'s doc comment. Empty for a goodwill refund. */
+  ticketIds: string[];
+  status: RefundStatus;
+  requestKey: string | null;
+  razorpayRefundId: string | null;
+  reason: string | null;
+  createdAt: string;
+};
+
+function toQueuedRefundDto(refund: QueuedRefund): QueuedRefundDto {
+  return {
+    id: refund.id,
+    orgId: refund.orgId,
+    orderId: refund.orderId,
+    amountPaise: refund.amountPaise,
+    feePortionPaise: refund.feePortionPaise,
+    ticketIds: refund.ticketIds,
+    status: refund.status,
+    requestKey: refund.requestKey,
+    razorpayRefundId: refund.razorpayRefundId,
+    reason: refund.reason,
+    createdAt: iso(refund.createdAt),
+  };
+}
+
+/** POST /api/refunds success body. */
+export type RefundCreateDto = {
+  refund: QueuedRefundDto;
+  /** True when a refund with this idempotency key already existed and nothing new was
+   * written — the double-clicked button. `refund` is the original row either way. */
+  alreadyQueued: boolean;
+  /** Null only when `alreadyQueued` — the authoritative quote computed under the order lock. */
+  quote: RefundQuoteDto | null;
+  order: { refundedPaise: number; status: OrderStatus } | null;
+  /**
+   * `releaseSoldSeats()`'s per-ticket outcome, verbatim (mirrors `quote.skipped` when a quote
+   * is present) — so a caller renders "2 already refunded, 1 was scanned at 19:42" without
+   * having to know whether to look at the top level or drill into a possibly-null quote.
+   */
+  skipped: RefundTicketSkipDto[];
+};
+
+export function toRefundCreateDto(
+  result: Extract<VoidAndQueueRefundResult, { ok: true }>
+): RefundCreateDto {
+  const quote = result.quote ? toRefundQuoteDto(result.quote) : null;
+  return {
+    refund: toQueuedRefundDto(result.refund),
+    alreadyQueued: result.alreadyQueued,
+    quote,
+    order: result.order,
+    skipped: quote?.skipped ?? [],
+  };
+}
+
+/** GET /api/refunds — plain org-scoped list (no `orderId` filter). */
+export type RefundListDto = {
+  refunds: QueuedRefundDto[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export function toRefundListDto(
+  refunds: QueuedRefund[],
+  total: number,
+  limit: number,
+  offset: number
+): RefundListDto {
+  return { refunds: refunds.map(toQueuedRefundDto), total, limit, offset };
+}
+
+/** GET /api/refunds?orderId=... — one order's refund state, including the fee actually
+ * retained (computed by `getOrderRefundSummary()`, never recomputed here). */
+export type OrderRefundSummaryDto = {
+  orderId: string;
+  totalPaise: number;
+  refundedPaise: number;
+  remainingPaise: number;
+  fee: RefundFeeBreakdownDto;
+  refunds: QueuedRefundDto[];
+};
+
+export function toOrderRefundSummaryDto(
+  summary: OrderRefundSummary
+): OrderRefundSummaryDto {
+  return {
+    orderId: summary.orderId,
+    totalPaise: summary.totalPaise,
+    refundedPaise: summary.refundedPaise,
+    remainingPaise: summary.remainingPaise,
+    fee: summary.fee,
+    refunds: summary.refunds.map(toQueuedRefundDto),
+  };
+}
+
+/** POST /api/refunds/[id]/retry. No `Date` field to convert — passed through as-is. */
+export type RefundRetryDto = ProcessRefundResult;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Manifest — PLAN-REFUNDS-SCANNER.md §S3
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** One ticket's offline-verifiable entry. Deliberately minimal — id, a truncated HMAC, the
+ * printable code, attendee name and tier name. No email, no phone, no answers: this leaves
+ * the building on a shared door device. */
+export type ManifestTicketDto = {
+  id: string;
+  hmac: string;
+  code: string;
+  name: string;
+  tierName: string;
+};
+
+/** GET /api/events/[id]/manifest */
+export type EventManifestDto = {
+  eventId: string;
+  keyVersion: string;
+  issuedAt: string;
+  ttlSeconds: number;
+  tickets: ManifestTicketDto[];
+  /** Keyset cursor for the next page; `null` when this page is the last one. */
+  nextCursor: string | null;
+  /** HMAC over the rest of this object (stable key order), so a tampered cache is detectable
+   * offline without a network round trip. */
+  signature: string;
+};
+
+export type ManifestRevocationDto = {
+  id: string;
+  status: "REFUNDED" | "VOIDED";
+};
+
+/** GET /api/events/[id]/manifest/delta?since=... — revocations only. */
+export type EventManifestDeltaDto = {
+  eventId: string;
+  keyVersion: string;
+  issuedAt: string;
+  revoked: ManifestRevocationDto[];
+  signature: string;
+};

@@ -4,6 +4,7 @@
 //   - TicketType_quantity_check  (migration 0001) rejects an oversell        — phase 3 gate 2
 //   - Order_refunded_check       (migration 0002) rejects an over-refund     — R0 gate
 //   - Refund.requestKey          (migration 0002) rejects a duplicate request key
+//   - every DateTime column      (migration 0004) is timestamptz, not zoneless timestamp
 //   - the indexes the two crons' query paths depend on still exist
 //
 // Cleans up after itself. Runs in the integration CI job.
@@ -156,7 +157,80 @@ try {
     check(`index ${name} exists`, have.has(name), why);
   }
 
-  // 12. tenant isolation is structural
+  // ── Timestamps (migration 0004) ──────────────────────────────────────────────────────
+  //
+  // Every DateTime column must be `timestamptz`. Prisma's bare `DateTime` is `timestamp`
+  // (no zone), and comparing a zoneless column against `now()` (a `timestamptz`) makes
+  // Postgres supply the missing offset from the session `TimeZone` GUC. Four such
+  // comparisons live in raw SQL, three of them inside `takeHold`'s conditional UPDATE, so
+  // on a non-UTC cluster a wide-open tier refuses every buyer with SOLD_OUT and every fresh
+  // Hold reads as already expired. Neon and CI both happen to run UTC, which is exactly why
+  // this needs a catalog assertion rather than a passing test suite.
+  //
+  // This is a whole-schema sweep, not a list of known columns, because the failure mode is a
+  // *new* DateTime added later without `@db.Timestamptz(3)`. A list would not catch that.
+  const zoneless = await prisma.$queryRaw`
+    SELECT table_name, column_name
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND data_type = 'timestamp without time zone'
+    ORDER BY table_name, column_name`;
+  check("every timestamp column is timestamptz", zoneless.length === 0,
+    zoneless.length === 0
+      ? "no zoneless timestamp columns"
+      : `add @db.Timestamptz(3): ${zoneless.map((r) => `${r.table_name}.${r.column_name}`).join(", ")}`);
+
+  // 13. the six columns whose comparison is load-bearing, named explicitly. The sweep above
+  //     already covers them; this fails with a more useful message if someone "fixes" a
+  //     migration by converting only the columns a test happened to exercise.
+  const critical = await prisma.$queryRaw`
+    SELECT table_name, column_name, data_type
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND (table_name, column_name) IN (
+        (${"Hold"}, ${"expiresAt"}), (${"Event"}, ${"endsAt"}),
+        (${"TicketType"}, ${"salesStartAt"}), (${"TicketType"}, ${"salesEndAt"}),
+        (${"PromoCode"}, ${"startsAt"}), (${"PromoCode"}, ${"endsAt"}))`;
+  const wrong = critical.filter((r) => r.data_type !== "timestamp with time zone");
+  check("now()-compared columns are timestamptz", critical.length === 6 && wrong.length === 0,
+    `${critical.length}/6 found, ${wrong.length} wrong` +
+      (wrong.length ? `: ${wrong.map((r) => `${r.table_name}.${r.column_name}`).join(", ")}` : ""));
+
+  // 14. the behavioural regression, not just the catalog shape. A hold created a moment ago
+  //     with the standard TTL must not satisfy the reap predicate from src/lib/inventory.ts.
+  //     This is the exact assertion that failed on an Asia/Calcutta cluster.
+  const freshHold = await prisma.hold.create({
+    data: { eventId: event.id, expiresAt: new Date(Date.now() + 10 * 60_000) },
+  });
+  const reapable = await prisma.$queryRaw`
+    SELECT c."id" FROM "Hold" c
+    WHERE c."status" = 'ACTIVE'::"HoldStatus" AND c."expiresAt" < now() AND c."id" = ${freshHold.id}`;
+  check("a freshly created hold does not read as expired", reapable.length === 0,
+    reapable.length === 0
+      ? "reap predicate correctly skips it"
+      : "REAPED ON CREATION — timestamptz regression; checkout is broken on this cluster");
+
+  // 15. the sale-window half of takeHold's conditional UPDATE, in both directions.
+  const soon = new Date(Date.now() + 2 * 60 * 60_000);
+  const past = new Date(Date.now() - 2 * 60 * 60_000);
+  const notOpen = await prisma.ticketType.create({
+    data: { eventId: event.id, name: "not-open", quantityTotal: 5, salesStartAt: soon },
+  });
+  const onSale = await prisma.ticketType.create({
+    data: { eventId: event.id, name: "on-sale", quantityTotal: 5, salesStartAt: past, salesEndAt: soon },
+  });
+  const windows = await prisma.$queryRaw`
+    SELECT t."id",
+           (t."salesStartAt" IS NULL OR t."salesStartAt" <= now())
+       AND (t."salesEndAt"   IS NULL OR t."salesEndAt"   >  now()) AS open
+    FROM "TicketType" t WHERE t."id" IN (${notOpen.id}, ${onSale.id})`;
+  const openById = Object.fromEntries(windows.map((r) => [r.id, r.open]));
+  check("a tier that opens in 2h reads as closed", openById[notOpen.id] === false,
+    `window_open=${openById[notOpen.id]} (true would sell before the on-sale time)`);
+  check("a tier closing in 2h reads as open", openById[onSale.id] === true,
+    `window_open=${openById[onSale.id]} (false would refuse every buyer with SOLD_OUT)`);
+
+  // 16. tenant isolation is structural
   await prisma.organization.delete({ where: { id: org.id } });
   const orphanEvents = await prisma.event.count({ where: { orgId: org.id } });
   const orphanTiers = await prisma.ticketType.count({ where: { eventId: event.id } });

@@ -473,6 +473,91 @@ export const ticketCheckinSchema = z
 export type TicketCheckinInput = z.infer<typeof ticketCheckinSchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Refunds — PLAN-REFUNDS-SCANNER.md §R4
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Client-supplied idempotency material for a money-only ("goodwill") refund.
+ *
+ * `src/lib/refunds.ts`'s `voidAndQueueRefund()` requires a caller-derived `requestKey`, never
+ * a randomised one — the money-only path voids no ticket, so it has no one-shot
+ * `ISSUED → REFUNDED` latch protecting it, and `requestKey`'s uniqueness is the *only* guard
+ * against a double-clicked button queuing two goodwill refunds. A ticket-based refund derives
+ * its key from the (sorted) ticket ids themselves; a goodwill refund voids nothing, so there
+ * is no ticket list to derive from, and the route needs this from the client instead. The
+ * client must reuse the same value on a retry of the same logical refund, not regenerate one
+ * per attempt.
+ */
+export const refundIdempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(128, "Too long")
+  .regex(/^[A-Za-z0-9_-]+$/, "Use letters, numbers, hyphens or underscores");
+
+export const refundCreateSchema = z.object({
+  orderId: z.string().min(1, "Order is required"),
+  /**
+   * The three-way switch `RefundRequest.ticketIds` (`src/lib/refunds.ts`) documents: absent
+   * refunds everything still voidable, a list refunds exactly those (re-checked server-side
+   * against the order — never trusted as-is), and `[]` is money-only ("goodwill" — nothing is
+   * voided and `amountPaise` is then required).
+   */
+  ticketIds: z
+    .array(z.string().min(1, "Ticket id required"))
+    .max(1000, "Too many tickets in one request")
+    .optional(),
+  /** Only used for a money-only refund; refused by `src/lib/refunds.ts` when tickets are named
+   * — the amount is derived from them, never trusted from the client. */
+  amountPaise: z
+    .number()
+    .int("Amount must be a whole number of paise")
+    .positive("Amount must be greater than zero")
+    .max(100_000_000, "Amount is too large")
+    .optional(),
+  reason: z.string().trim().max(500).optional().nullable(),
+  /** Required only for a money-only refund (`ticketIds: []`) — see `refundIdempotencyKeySchema`. */
+  idempotencyKey: refundIdempotencyKeySchema.optional(),
+});
+
+export type RefundCreateInput = z.infer<typeof refundCreateSchema>;
+
+export const refundListQuerySchema = z.object({
+  /** When present, the response is that one order's refund summary (fee-retained math
+   * included) rather than a plain org-wide list. */
+  orderId: z.string().min(1).optional(),
+  status: z.enum(["PENDING", "PROCESSED", "FAILED"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export type RefundListQuery = z.infer<typeof refundListQuerySchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Manifest — PLAN-REFUNDS-SCANNER.md §S3
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Keyset pagination over `ISSUED` tickets, ordered ascending by id. `limit` defaults to (and
+ * caps at) 10,000 — PLAN-REFUNDS-SCANNER.md §S3's own size note (~600KB before gzip at 5,000
+ * tickets) is comfortable up to that default, so a typical event is one request with
+ * `nextCursor: null`; only an event bigger than that needs the scanner to loop.
+ */
+export const manifestQuerySchema = z.object({
+  cursor: z.string().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(10_000).default(10_000),
+});
+
+export type ManifestQuery = z.infer<typeof manifestQuerySchema>;
+
+/** `GET /api/events/[id]/manifest/delta` — `since` is the parent manifest's `issuedAt`. */
+export const manifestDeltaQuerySchema = z.object({
+  since: isoDateTimeSchema,
+});
+
+export type ManifestDeltaQuery = z.infer<typeof manifestDeltaQuerySchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
