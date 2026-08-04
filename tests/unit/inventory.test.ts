@@ -532,6 +532,10 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
       const [tierId] = tierIds;
 
+      // The 50 callers must contend on the tier row, not on connection acquisition — see
+      // `warmPool`. Unwarmed, the pool holds 1 backend when the burst starts and the early
+      // callers finish before the late ones are handed a socket.
+      await warmPool();
       const results = await Promise.all(
         Array.from({ length: 50 }, () =>
           inv.takeHold({ eventId, items: [{ ticketTypeId: tierId, quantity: 1 }] })
@@ -567,6 +571,7 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       const { eventId, tierIds } = await makeEvent([{ quantityTotal: 10 }]);
       const [tierId] = tierIds;
 
+      await warmPool();
       const results = await Promise.all(
         Array.from({ length: 50 }, () =>
           inv.takeHold({ eventId, items: [{ ticketTypeId: tierId, quantity: 3 }] })
@@ -601,6 +606,7 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       // Two reapers at once. If both decremented, quantityHeld would be -4 and the CHECK
       // constraint would have aborted one of them; if the guard were merely "read then write"
       // it would land on 0 by luck sometimes and on -4 the rest of the time.
+      await warmPool(2);
       const [a, b] = await Promise.all([
         inv.reapExpiredHolds({ eventIds: [eventId] }),
         inv.reapExpiredHolds({ eventIds: [eventId] }),
@@ -638,6 +644,7 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       expect((await counters(tierId)).quantityHeld).toBe(24);
       await expireHolds(eventId);
 
+      await warmPool(8);
       const sweeps = await Promise.all(
         Array.from({ length: 8 }, () => inv.reapExpiredHolds({ eventIds: [eventId] }))
       );
@@ -743,6 +750,7 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       });
       if (!held.ok) throw new Error("fixture hold failed");
 
+      await warmPool(2);
       const [a, b] = await Promise.all([
         inv.consumeHold(held.hold.id),
         inv.consumeHold(held.hold.id),
@@ -852,6 +860,7 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       });
       if (!held.ok) throw new Error("fixture hold failed");
 
+      await warmPool(2);
       const [consumed, reaped] = await Promise.all([
         inv.consumeHold(held.hold.id),
         inv.reapExpiredHolds({ eventIds: [eventId] }),
@@ -883,6 +892,7 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
       });
       if (!held.ok) throw new Error("fixture hold failed");
 
+      await warmPool(3);
       const [a, b, c] = await Promise.all([
         inv.releaseHold(held.hold.id),
         inv.releaseHold(held.hold.id),
@@ -1245,6 +1255,9 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
         );
         if (i % 3 === 0) work.push(inv.reapExpiredHolds({ eventIds: [eventId] }));
       }
+      // 40 queued callers against a pool of 25 — warm the whole pool so the buyers and the
+      // reapers interleave on the row instead of queueing for sockets.
+      await warmPool();
       await Promise.all(work);
 
       // The ledger check is the assertion that matters: quantityHeld must equal the seats
@@ -1293,6 +1306,7 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
           inv.takeHold({ eventId, items: [{ ticketTypeId: tierId, quantity: 1 }] })
         );
       }
+      await warmPool();
       await Promise.all(work);
 
       await expectConsistent(tierId);
@@ -1321,6 +1335,9 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
           data: { salesEndAt: new Date(Date.now() - 1000) },
         })
       );
+      // Unwarmed, the window-closing update lands while most buyers are still waiting for a
+      // socket, so the gap between the pre-check and the conditional UPDATE never gets exercised.
+      await warmPool();
       await Promise.all(work);
 
       await expectConsistent(tierId);
@@ -1646,6 +1663,12 @@ describe.skipIf(!RAW_DATABASE_URL)("inventory (real Postgres)", () => {
         items: [{ ticketTypeId: tierId, quantity: 4 }],
       });
       if (!held.ok) throw new Error("fixture hold failed");
+
+      // Warmed *before* the payment transaction opens, and deliberately not later: the stall
+      // being measured has to be the tier row lock, not five buyers opening sockets. Warming
+      // inside the measured window would inflate `elapsedMs` and turn the assertion below into
+      // a tautology.
+      await warmPool(6);
 
       // `locked` opens once the conversion has taken the tier row lock; `slowStep` stands in for
       // minting, PDF rendering or email — the work that must not sit inside the transaction.
