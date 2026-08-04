@@ -60,3 +60,6 @@ agentmail_api_key*
 # lets the binary drift from the zxing-wasm JS that loads it; see that script's header.
 /public/zxing_reader.wasm
 /public/zxing-version.txt
+
+# Attendee exports (PII) — never commit registration CSVs
+/*.csv
