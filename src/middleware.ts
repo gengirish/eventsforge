@@ -35,29 +35,48 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
  */
 const isProtectedRoute = createRouteMatcher([
   "/dashboard(.*)",
-  "/scan(.*)",
   "/api/org(.*)",
   "/api/events(.*)",
   "/api/orders(.*)",
   "/api/refunds(.*)",
   "/api/promo(.*)",
-  "/api/tickets/(.*)/checkin",
 ]);
 
 /**
  * Public and self-verifying. Listed for documentation and to make the boundary greppable —
  * these paths never reach `isProtectedRoute`:
- *   /api/webhooks/*  — Razorpay HMAC against RAZORPAY_WEBHOOK_SECRET
- *   /api/checkout/*  — public + rateLimitAsync()
- *   /api/cron/*      — Authorization: Bearer ${CRON_SECRET}
- *   /api/admin/*     — ADMIN_SECRET
- *   /api/tickets/[id]/pdf — bearer ticket token
+ *   /api/webhooks/*          — Razorpay HMAC against RAZORPAY_WEBHOOK_SECRET
+ *   /api/checkout/*          — public + rateLimitAsync()
+ *   /api/cron/*              — Authorization: Bearer ${CRON_SECRET}
+ *   /api/admin/*             — ADMIN_SECRET
+ *   /api/tickets/[id]/pdf    — bearer ticket token
+ *   /scan/*                  — venue staff running the door PWA have no Clerk account by
+ *                              design (PLAN-REFUNDS-SCANNER.md §S1 "The problem"); a Clerk
+ *                              gate here would make the PIN-only path unreachable, which is
+ *                              the whole reason it exists. The page itself verifies the
+ *                              scanner's identity client-side against a signed PIN token
+ *                              before doing anything sensitive.
+ *   /api/tickets/[id]/checkin
+ *   /api/scan/*               — same reasoning, server-side. The handler calls
+ *                              `requireScannerAccess(eventId)` (src/lib/auth.ts — landing in
+ *                              PLAN-REFUNDS-SCANNER.md §S1 wave 2, not yet in this worktree)
+ *                              as its first statement, and accepts *either* a Clerk session
+ *                              whose Admin row is SCANNER-or-higher for the event's org, *or*
+ *                              a valid event-scoped PIN token minted by
+ *                              `/api/scan/[eventId]/auth`. Routing these through Clerk-only
+ *                              middleware would make the PIN branch dead code. Authentication
+ *                              for these routes moves into the handler; this file's invariant
+ *                              — authentication here, authorization in the handler — is
+ *                              unchanged, only *which* layer authenticates these two surfaces.
  */
 const isSelfVerifyingRoute = createRouteMatcher([
   "/api/webhooks(.*)",
   "/api/checkout(.*)",
   "/api/cron(.*)",
   "/api/admin(.*)",
+  "/scan(.*)",
+  "/api/tickets/(.*)/checkin",
+  "/api/scan(.*)",
 ]);
 
 // ─────────────────────────────────────────────────────────────────────────────

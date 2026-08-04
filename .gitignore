@@ -52,3 +52,6 @@ agentmail_api_key*
 
 .vercel
 .env*
+
+# Subagent worktrees (BUILD-PLAN.md Rule 4)
+.claude/worktrees/

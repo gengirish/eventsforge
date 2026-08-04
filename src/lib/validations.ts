@@ -179,10 +179,14 @@ const eventBase = {
     .nullable(),
   latitude: z.number().min(-90).max(90).optional().nullable(),
   longitude: z.number().min(-180).max(180).optional().nullable(),
-  scannerPin: z
-    .union([z.string().regex(/^\d{4,8}$/, "PIN must be 4-8 digits"), z.literal("")])
-    .optional()
-    .nullable(),
+  /**
+   * Deliberately absent. A PIN has to be scrypt-hashed before it is stored (migration 0003
+   * dropped the plaintext `scannerPin` column for exactly this reason), so it cannot share a
+   * schema with fields written verbatim — see `scannerPinSetSchema` below and
+   * `PUT /api/events/[id]/scanner-pin`. Zod strips unknown keys on parse, so a `scannerPin` in
+   * the request body is now silently discarded rather than silently *accepted and dropped by
+   * the handler* — the trap PLAN-REFUNDS-SCANNER.md §S1 "Priority 1" called out.
+   */
 };
 
 export const eventCreateSchema = z
@@ -411,6 +415,62 @@ export const checkoutConfirmSchema = z
   );
 
 export type CheckoutConfirmInput = z.infer<typeof checkoutConfirmSchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Scanner — door PIN and check-in. PLAN-REFUNDS-SCANNER.md §S0-S2.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const doorPinSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4,8}$/, "PIN must be 4-8 digits");
+
+/**
+ * `PUT /api/events/[id]/scanner-pin`. `pin` absent, `null`, or `""` all mean "clear the PIN" —
+ * the route accepts a null/empty body for exactly that (PLAN-REFUNDS-SCANNER.md §S1
+ * "Priority 1"). A present, non-empty `pin` must be 4-8 digits like the old inline field was.
+ */
+export const scannerPinSetSchema = z.object({
+  pin: z.union([doorPinSchema, z.literal("")]).nullable().optional(),
+});
+
+export type ScannerPinSetInput = z.infer<typeof scannerPinSetSchema>;
+
+/**
+ * `POST /api/scan/[eventId]/auth` — the PIN exchange. Public and unauthenticated by design (a
+ * door volunteer has no Clerk account), so this is the only gate standing between a guesser
+ * and 10,000 four-digit PINs; `rateLimitAsync()` in the route is the other half.
+ *
+ * `label` names the device/gate ("gate-2") so the check-in it later performs can attribute
+ * itself in `Ticket.checkInSource` as `"pin:gate-2"` — optional because most venues run one
+ * door and "gate" is a fine default.
+ */
+export const scannerPinExchangeSchema = z.object({
+  pin: doorPinSchema,
+  label: z.string().trim().max(40).optional(),
+});
+
+export type ScannerPinExchangeInput = z.infer<typeof scannerPinExchangeSchema>;
+
+/**
+ * `POST /api/tickets/[id]/checkin`. `eventId` is required so `requireScannerAccess()` has
+ * something to authorize against before any ticket lookup happens. Exactly one of `qr` (the
+ * raw signed payload the scanner read off the camera — re-verified server-side by
+ * `verifyTicketQr()`) or `code` (the typable `EF-XXXXXX-NN` fallback for a denied camera) must
+ * be present; the URL `[id]` alone is never trusted as authorization for a scan.
+ */
+export const ticketCheckinSchema = z
+  .object({
+    eventId: z.string().min(1, "Event is required"),
+    qr: z.string().trim().min(1).max(500).optional(),
+    code: z.string().trim().min(1).max(64).optional(),
+  })
+  .refine((v) => Boolean(v.qr) || Boolean(v.code), {
+    message: "Provide a scanned QR payload or a ticket code",
+    path: ["qr"],
+  });
+
+export type TicketCheckinInput = z.infer<typeof ticketCheckinSchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers

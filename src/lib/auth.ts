@@ -1,9 +1,11 @@
+import crypto from "node:crypto";
 import { auth, currentUser } from "@clerk/nextjs/server";
 import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { Prisma, type AdminRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { ApiResponse } from "@/lib/api-response";
+import { getSigningKeys, type SigningKey } from "@/lib/tickets";
 
 /**
  * The authorization spine. BLUEPRINT.md §3.2 "Amended 2026-08-01":
@@ -350,4 +352,269 @@ export async function bootstrapOrganization(
     }
     throw err;
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Scanner PIN — hash, org-scoped write. PLAN-REFUNDS-SCANNER.md §S0/§S1.
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// `Event.scannerPinHash` replaced the plaintext `scannerPin` column in migration 0003. A PIN
+// is a shared door credential handed to volunteers, so it is never stored, logged, or returned
+// as anything but a hash — `_dto.ts` exposes only `hasScannerPin` (+ `scannerPinSetAt`), never
+// this column.
+//
+// NOTE (worktree state, see BLOCKED in the handoff): as of this change,
+// `prisma/schema.prisma` in *this* worktree still declares `Event.scannerPin String?`, not
+// `scannerPinHash` / `scannerPinSetAt`. `prisma/` has exactly one writer (`ef-schema`) per
+// BUILD-PLAN.md §1, so this file is written against the target column names from
+// PLAN-REFUNDS-SCANNER.md §S0 rather than blocking on a file this agent does not own. It will
+// not typecheck until migration 0003 lands in this branch — see the handoff's BLOCKED section.
+
+const SCRYPT_KEYLEN = 64;
+
+function scryptHash(input: string, salt: Buffer, keylen = SCRYPT_KEYLEN): Buffer {
+  return crypto.scryptSync(input, salt, keylen);
+}
+
+/**
+ * `scrypt:<saltHex>:<hashHex>`. A fresh random salt on every call, so hashing the same PIN
+ * twice produces two different stored values (the S0 gate) — a stolen hash cannot be
+ * dictionary-matched against another event's PIN of the same digits.
+ */
+export function hashScannerPin(pin: string): string {
+  const salt = crypto.randomBytes(16);
+  const hash = scryptHash(pin, salt);
+  return `scrypt:${salt.toString("hex")}:${hash.toString("hex")}`;
+}
+
+/** Never throws on a malformed stored value — a corrupt hash fails the PIN, it does not 500. */
+function verifyScannerPinHash(pin: string, stored: string): boolean {
+  const parts = stored.split(":");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, saltHex, hashHex] = parts;
+  try {
+    const salt = Buffer.from(saltHex, "hex");
+    const expected = Buffer.from(hashHex, "hex");
+    if (expected.length === 0) return false;
+    const actual = scryptHash(pin, salt, expected.length);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+export type SetScannerPinResult =
+  | { ok: true; hasScannerPin: boolean; scannerPinSetAt: Date | null }
+  | { ok: false };
+
+/**
+ * Org-scoped write, called by `PUT /api/events/[id]/scanner-pin`. `pin: null` (or `""`, the
+ * route normalizes both to `null`) clears the PIN — the only revocation granularity a
+ * stateless PIN token supports (S0 decision: no `ScannerSession` table).
+ *
+ * `updateMany` rather than `update`: `Event.id` alone is not org-scoped, so a plain `update`
+ * would happily write a row belonging to another organization if the id merely existed. A
+ * `count of 0` here means "not found *for this org*" and is mapped to 404 by the caller,
+ * never a Prisma "record not found" throw carrying a record id.
+ */
+export async function setEventScannerPin(
+  orgId: string,
+  eventId: string,
+  pin: string | null
+): Promise<SetScannerPinResult> {
+  const result = await prisma.event.updateMany({
+    where: { id: eventId, orgId },
+    data: pin
+      ? { scannerPinHash: hashScannerPin(pin), scannerPinSetAt: new Date() }
+      : { scannerPinHash: null, scannerPinSetAt: null },
+  });
+  if (result.count === 0) return { ok: false };
+
+  const event = await prisma.event.findFirst({
+    where: { id: eventId, orgId },
+    select: { scannerPinHash: true, scannerPinSetAt: true },
+  });
+  return {
+    ok: true,
+    hasScannerPin: Boolean(event?.scannerPinHash),
+    scannerPinSetAt: event?.scannerPinSetAt ?? null,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Scanner PIN token — stateless, event-scoped, ~12h. PLAN-REFUNDS-SCANNER.md §S0/§S1.
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// No session table: the token is an HMAC over `{eventId, label, exp}`, signed with the same
+// rotating key set `src/lib/tickets.ts` uses for QR codes (`TICKET_SIGNING_SECRET`). Reusing
+// `getSigningKeys()` rather than a second secret means a key rotation retires outstanding PIN
+// tokens on the identical schedule to outstanding QR codes, and there is exactly one place
+// that owns "which secret is currently active". Revocation is "rotate the PIN"
+// (`setEventScannerPin`) — a table would buy per-device revocation nobody asked for.
+
+const PIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // ~12h, per S0
+const PIN_SEP = ".";
+const PIN_LABEL_PATTERN = /[^A-Za-z0-9 _-]/g;
+
+/** A device/gate label ("gate-2"), sanitized so it cannot smuggle the token separator. */
+function sanitizePinLabel(label: string | undefined): string {
+  const cleaned = (label ?? "").replace(PIN_LABEL_PATTERN, "").trim().slice(0, 40);
+  return cleaned || "gate";
+}
+
+function pinTokenDigest(key: SigningKey, eventId: string, label: string, exp: number): string {
+  return crypto
+    .createHmac("sha256", key.secret)
+    .update(`scanpin${PIN_SEP}${key.version}${PIN_SEP}${eventId}${PIN_SEP}${label}${PIN_SEP}${exp}`, "utf8")
+    .digest("base64url");
+}
+
+/** Constant-time, and never throws on a malformed candidate. Mirrors `tickets.ts`'s helper. */
+function pinDigestsMatch(expected: string, candidate: string): boolean {
+  if (typeof candidate !== "string" || candidate.length !== expected.length) return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(candidate, "utf8");
+  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+}
+
+export type ScannerPinToken = { token: string; expiresAt: string };
+
+/** `null` when no signing key is configured — mirrors `signTicketQr()`'s degrade-not-throw. */
+export function signScannerPinToken(eventId: string, label?: string): ScannerPinToken | null {
+  const [key] = getSigningKeys();
+  if (!key || !eventId) return null;
+  const safeLabel = sanitizePinLabel(label);
+  const exp = Date.now() + PIN_TOKEN_TTL_MS;
+  const signature = pinTokenDigest(key, eventId, safeLabel, exp);
+  return {
+    token: [key.version, eventId, safeLabel, String(exp), signature].join(PIN_SEP),
+    expiresAt: new Date(exp).toISOString(),
+  };
+}
+
+type PinTokenClaim = { ok: true; label: string } | { ok: false };
+
+/**
+ * Well-formed, unexpired, signed by a still-configured key, and scoped to exactly this event
+ * — a token minted for event A must not authorize event B (the same "WRONG_EVENT" concern
+ * S2's check-in handler enforces on the ticket itself).
+ */
+function verifyScannerPinToken(token: string, eventId: string): PinTokenClaim {
+  const keys = getSigningKeys();
+  if (keys.length === 0 || !token || !eventId) return { ok: false };
+
+  const parts = token.trim().split(PIN_SEP);
+  if (parts.length !== 5) return { ok: false };
+  const [version, tokenEventId, label, expRaw, signature] = parts;
+  if (!version || !tokenEventId || !label || !expRaw || !signature) return { ok: false };
+  if (tokenEventId !== eventId) return { ok: false };
+
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || exp < Date.now()) return { ok: false };
+
+  const key = keys.find((k) => k.version === version);
+  if (!key) return { ok: false };
+
+  if (!pinDigestsMatch(pinTokenDigest(key, tokenEventId, label, exp), signature)) {
+    return { ok: false };
+  }
+  return { ok: true, label };
+}
+
+export type ScannerPinExchangeResult =
+  | { ok: true; token: string; expiresAt: string }
+  | { ok: false; reason: "NOT_FOUND" | "NO_PIN_SET" | "INVALID_PIN" | "NOT_CONFIGURED" };
+
+/**
+ * The PIN exchange, called by `POST /api/scan/[eventId]/auth`. Deliberately not session-scoped
+ * — a door volunteer has no Clerk account — so the only gate is "does this PIN match this
+ * event's hash". The four failure reasons collapse to one client-facing message in the route
+ * (an unauthenticated caller distinguishing "no PIN set" from "wrong PIN" is an oracle);
+ * rate-limiting the guesses is the route's job (`rateLimitAsync`, mandatory per S2).
+ */
+export async function exchangeScannerPin(
+  eventId: string,
+  pin: string,
+  label?: string
+): Promise<ScannerPinExchangeResult> {
+  const event = await prisma.event.findUnique({
+    where: { id: eventId },
+    select: { scannerPinHash: true },
+  });
+  if (!event) return { ok: false, reason: "NOT_FOUND" };
+  if (!event.scannerPinHash) return { ok: false, reason: "NO_PIN_SET" };
+  if (!verifyScannerPinHash(pin, event.scannerPinHash)) {
+    return { ok: false, reason: "INVALID_PIN" };
+  }
+  const signed = signScannerPinToken(eventId, label);
+  if (!signed) return { ok: false, reason: "NOT_CONFIGURED" };
+  return { ok: true, token: signed.token, expiresAt: signed.expiresAt };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// requireScannerAccess — S1 wave 2
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ScannerIdentity =
+  | { kind: "admin"; adminId: string; name: string }
+  | { kind: "pin"; label: string };
+
+/** `Authorization: Bearer <token>` carries the PIN token — the venue-staff branch has no
+ * cookie, so the credential has to travel as an explicit header the scanner PWA stores itself
+ * (IndexedDB), set from the response of `POST /api/scan/[eventId]/auth`. */
+async function bearerToken(): Promise<string | null> {
+  const h = await headers();
+  const value = h.get("authorization");
+  if (!value) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(value.trim());
+  return match?.[1]?.trim() || null;
+}
+
+/**
+ * The scanner's own guard, sitting beside `requireRole()` and throwing the identical
+ * `AuthError` so `withApiErrors()` maps both the same way (PLAN-REFUNDS-SCANNER.md §S1).
+ * Accepts *either*:
+ *
+ *   - a Clerk session whose `Admin` row is SCANNER-or-higher (a ranked check, so MANAGER and
+ *     OWNER pass too) **and** whose org owns `eventId`; or
+ *   - a valid event-scoped PIN token for that exact `eventId`, carried as
+ *     `Authorization: Bearer <token>`.
+ *
+ * No Clerk session at all is the *expected* shape for a door volunteer, not an error, so the
+ * function falls through to the PIN branch on any Clerk miss rather than throwing early.
+ */
+export async function requireScannerAccess(eventId: string): Promise<ScannerIdentity> {
+  if (!eventId) {
+    throw new AuthError("FORBIDDEN", 403, "Event is required");
+  }
+
+  const clerkUserId = await getClerkUserId();
+  if (clerkUserId) {
+    const admin = await prisma.admin.findUnique({
+      where: { clerkUserId },
+      select: { id: true, orgId: true, role: true, name: true, email: true },
+    });
+    if (admin && hasRole(admin.role, "SCANNER")) {
+      const event = await prisma.event.findFirst({
+        where: { id: eventId, orgId: admin.orgId },
+        select: { id: true },
+      });
+      if (event) {
+        return { kind: "admin", adminId: admin.id, name: admin.name || admin.email };
+      }
+    }
+    // Signed in, but not a SCANNER+ for this event's org — fall through to the PIN branch
+    // rather than deny immediately (e.g. staff covering a co-hosted door on someone else's
+    // event, carrying that event's PIN token in the same browser).
+  }
+
+  const token = await bearerToken();
+  if (token) {
+    const claim = verifyScannerPinToken(token, eventId);
+    if (claim.ok) {
+      return { kind: "pin", label: claim.label };
+    }
+  }
+
+  throw new AuthError("UNAUTHENTICATED", 401, "Scanner access required");
 }
