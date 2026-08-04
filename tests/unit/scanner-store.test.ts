@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { verifyAgainstManifest, type CachedManifest } from "@/lib/scanner-store";
 import type { ManifestTicketDto } from "@/app/api/_dto";
@@ -36,6 +37,46 @@ describe("verifyAgainstManifest", () => {
     const result = verifyAgainstManifest("v1.tkt_alpha.sig-alpha", manifest());
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.ticket.name).toBe("Priya Sharma");
+  });
+
+  /**
+   * The manifest ships a *truncated* digest (24 chars, `HMAC_TRUNC_CHARS` in the manifest
+   * route) while the QR carries the full 43-char base64url one. Comparing the two for equality
+   * makes every genuine ticket a `BAD_SIGNATURE` — a scanner that refuses the entire venue —
+   * and the fixtures above cannot catch it, because they use the same short string on both
+   * sides. So this case builds a realistic pair instead of a self-consistent one.
+   */
+  it("admits when the manifest holds only a truncated prefix of the QR's digest", () => {
+    const full = createHmac("sha256", "secret").update("v1.tkt_alpha").digest("base64url");
+    expect(full.length).toBeGreaterThan(24);
+
+    const result = verifyAgainstManifest(
+      `v1.tkt_alpha.${full}`,
+      manifest({ tickets: [ticket({ hmac: full.slice(0, 24) })] })
+    );
+
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("still refuses a digest that merely shares a prefix with a different one", () => {
+    const full = createHmac("sha256", "secret").update("v1.tkt_alpha").digest("base64url");
+    const forged = `${full.slice(0, 12)}${"x".repeat(full.length - 12)}`;
+
+    const result = verifyAgainstManifest(
+      `v1.tkt_alpha.${forged}`,
+      manifest({ tickets: [ticket({ hmac: full.slice(0, 24) })] })
+    );
+
+    expect(result).toEqual({ ok: false, reason: "BAD_SIGNATURE" });
+  });
+
+  it("refuses a payload whose digest is shorter than the stored prefix", () => {
+    // Otherwise a one-character digest could pass by being a prefix of the stored value.
+    const result = verifyAgainstManifest(
+      "v1.tkt_alpha.sig",
+      manifest({ tickets: [ticket({ hmac: "sig-alpha" })] })
+    );
+    expect(result).toEqual({ ok: false, reason: "BAD_SIGNATURE" });
   });
 
   it("tolerates the whitespace a camera decode can carry", () => {
