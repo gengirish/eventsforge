@@ -311,8 +311,39 @@ async function main() {
         : undefined
       : freeTiers[0];
 
-  // ── Which rows are already in ──────────────────────────────────────────────
-  const attending = parsed.filter((r) => r.attending && r.problems.length === 0);
+  // ── Selection: everyone attending, or specific people by name ──────────────
+  //
+  // `--only "koushik,krishna rao"` targets named rows. Naming someone is itself the override,
+  // so a matched row is imported **even if they answered "not attending"** — an organizer
+  // asking for a specific person by name has more current information than a form answer from
+  // last week. The override is reported loudly rather than applied quietly, because silently
+  // ticketing someone who declined is exactly the kind of thing nobody notices until they
+  // don't turn up.
+  const onlyRaw = str("only");
+  const onlyTerms = onlyRaw
+    ? onlyRaw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+    : null;
+
+  const matchesOnly = (r: Row) =>
+    onlyTerms !== null && onlyTerms.some((t) => `${r.name} ${r.email}`.toLowerCase().includes(t));
+
+  // A term that matches nobody is a typo, and the failure mode is importing silently fewer
+  // people than asked for. Refuse instead.
+  if (onlyTerms) {
+    const unmatched = onlyTerms.filter(
+      (t) => !parsed.some((r) => `${r.name} ${r.email}`.toLowerCase().includes(t))
+    );
+    if (unmatched.length) {
+      console.error(`--only matched nobody for: ${unmatched.join(", ")}`);
+      console.error("Names in the file:");
+      for (const r of parsed) console.error(`  ${r.name} <${r.email}>`);
+      process.exit(1);
+    }
+  }
+
+  const attending = onlyTerms
+    ? parsed.filter((r) => matchesOnly(r) && r.problems.length === 0)
+    : parsed.filter((r) => r.attending && r.problems.length === 0);
   const existingKeys = new Set<string>();
   for (const row of attending) {
     const found = await prisma.order.findFirst({
@@ -357,8 +388,18 @@ async function main() {
   for (const r of parsed.filter((r) => r.attending && r.problems.length)) {
     console.log(`    line ${r.lineNo}: ${r.problems.join(", ")}`);
   }
-  for (const r of parsed.filter((r) => !r.attending)) {
-    console.log(`    line ${r.lineNo}: declined — ${r.name || r.email}`);
+
+  // Anyone selected by name who had declined. Called out separately and prefixed OVERRIDE so
+  // it cannot be mistaken for an ordinary import line.
+  const overridden = toCreate.filter((r) => !r.attending);
+  for (const r of overridden) {
+    console.log(`    OVERRIDE line ${r.lineNo}: ${r.name} answered "not attending" — importing anyway (named via --only)`);
+  }
+
+  if (!onlyTerms) {
+    for (const r of parsed.filter((r) => !r.attending)) {
+      console.log(`    line ${r.lineNo}: declined — ${r.name || r.email}`);
+    }
   }
 
   // ── Refusals that would waste a run ────────────────────────────────────────
