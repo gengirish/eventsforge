@@ -1,5 +1,28 @@
 # PLAN — Refunds & Scanner
 
+> **STATUS: DELIVERED, 2026-08-05.** Both tracks shipped and are live in production.
+> Kept as the record of what was decided and why — the RESOLVED decisions at the end are
+> still binding, and the reasoning behind the inventory latch, the void-first ordering and
+> the fee treatment is not repeated anywhere else.
+>
+> | Phase | | Phase | |
+> |---|---|---|---|
+> | R0 schema guards | ✅ | S0 PIN hashing | ✅ |
+> | R1 seat-return primitive | ✅ gate MET | S1 middleware + `requireScannerAccess` | ✅ |
+> | R2 refund core | ✅ gate MET | S2 check-in API | ✅ |
+> | R3 gateway, webhook, drain cron | ✅ | S3 signed manifest + delta | ✅ |
+> | R4 refund API + dashboard | ✅ | S4 scanner PWA | ✅ verified at a real door |
+>
+> Two things landed that this plan did not anticipate: **migration 0004** converted all 44
+> `DateTime` columns to `timestamptz` after `Hold.expiresAt` turned out to be one of four
+> zoneless columns compared against `now()` — three of them inside `takeHold`'s conditional
+> UPDATE, where the failure is a total sales outage on a non-UTC session. And the scanner's
+> HMAC comparison was **broken on arrival**: the manifest ships a truncated 24-char digest
+> against a QR's full 43-char one, so it refused every genuine ticket while its unit test
+> passed on a fixture that used the same string on both sides.
+>
+> Ongoing production concerns moved to **[PRODUCTION-HARDENING.md](PRODUCTION-HARDENING.md)**.
+
 Execution plan for the two unbuilt surfaces named in CLAUDE.md "What exists". Follows
 [BUILD-PLAN.md](BUILD-PLAN.md) conventions: one owning agent per phase, disjoint file
 ownership, an explicit gate before the next phase starts. `prisma/` has exactly one writer

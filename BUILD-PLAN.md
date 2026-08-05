@@ -6,8 +6,23 @@
 > the platform fee is zero for the launch month, and delivery resolves its handler by import
 > rather than registration.
 >
+> **Amended again, 2026-08-05.** Phases 7 (check-in) and 9 (refunds) are complete, but were
+> built in the opposite order to the one below and as their own plan —
+> [PLAN-REFUNDS-SCANNER.md](PLAN-REFUNDS-SCANNER.md). Refunds went first because
+> `escalateUnfulfillablePayment()` was already queueing `PENDING` refunds with nothing to drain
+> them, and because the scanner's "a refunded ticket is rejected" gate is not end-to-end
+> testable without them.
+>
+> Rule 4 ("use worktree isolation when parallel agents write") needs a caveat: in this session
+> every worktree branched from `master` regardless of the checked-out branch, so agents
+> silently started without the previous wave's work. **Verify the base commit as the first
+> step of every dispatch** — three agents self-corrected, one did not and had to be caught
+> mid-flight.
+>
 > **For what actually exists right now, read [CLAUDE.md](CLAUDE.md) "What exists".** Where the
-> two disagree, CLAUDE.md is correct and this file is history.
+> two disagree, CLAUDE.md is correct and this file is history. For what still needs doing
+> before this carries real money at scale, read
+> [PRODUCTION-HARDENING.md](PRODUCTION-HARDENING.md).
 
 
 How to build the MVP in [BLUEPRINT.md](BLUEPRINT.md) using Claude Code subagents.

@@ -14,7 +14,9 @@ because two of the rules there protect real money.
 **1. Payments are LIVE. Real money moves.** This is not a sandbox. Razorpay is in live mode,
 so every purchase charges a real card or UPI account. Only buy tickets on events whose title
 begins with `TEST —`, and keep amounts at ₹1. If you accidentally pay for something real,
-say so immediately; a refund currently has to be issued by hand from the Razorpay dashboard.
+say so immediately — refunds are now issued from the organizer dashboard
+(`/dashboard/orders/<order>`), and the money takes minutes to days to reach you because
+Razorpay settles refunds asynchronously. Tell us either way, so it is not missed.
 
 **2. Your ticket link is a bearer credential.** `/t/<token>` needs no login — anyone holding
 the URL holds the ticket. Do not paste one into a shared channel, a screenshot with the

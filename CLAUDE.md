@@ -23,32 +23,37 @@ signed QR → wallet page → email. Landed under `src/`:
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
 | Check-in API | `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin`, `api/events/[id]/scanner-pin` |
 | Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/scanner-store.ts` |
-| Refund engine | `src/lib/refunds.ts`, `api/cron/drain-refunds`, `refund.*` webhook events |
+| Refund engine | `src/lib/refunds.ts`, `api/refunds/*`, `api/cron/drain-refunds`, `refund.*` webhook events |
+| Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
+| Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only |
+| External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
 
-A real payment has been through the whole chain end to end in production: hold → Razorpay →
-HMAC webhook → mint → signed QR → emailed ticket link.
+Both halves are proven in production, not merely built:
 
-The door scanner runs end to end in the browser — PIN sign-in, camera decode, offline
-verification against a cached manifest, and an IndexedDB check-in queue that drains when
-signal returns. It has **not** yet been exercised at a real door with real tickets; that is
-the first thing to do at the beta event.
-
-**Half-built — the logic exists, no human-facing surface does:**
-
-- **Refunds.** The engine, `drain-refunds` cron, `refund.*` webhook settlement and
-  `/api/refunds` + `/api/refunds/[id]/retry` all exist. What is missing is the *dashboard
-  control* — there is no button anywhere in `/dashboard/*` that calls them, so an organizer
-  refunding a customer still does it from the Razorpay dashboard.
+- A real payment has been through the whole chain: hold → Razorpay → HMAC webhook → mint →
+  signed QR → emailed ticket link.
+- **A real phone has scanned a real printed ticket at `/scan/[eventId]`** (2026-08-05). That
+  closed the last link nothing else could substitute for — every earlier check ran in headless
+  Chromium, which has no camera. The bug it would have missed is worth remembering: the
+  manifest ships a *truncated* 24-char HMAC and a QR carries the full 43-char digest, and the
+  scanner compared them with `!==`, so it refused **every genuine ticket**. Its unit test
+  passed throughout, because the fixture used the same string on both sides.
 
 **Not built at all — do not assume these exist when a doc comment names them:**
 every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints
 `src/lib/checkout.ts` refers to by name; `src/lib/whatsapp-hub.ts`; PDF rendering;
 `/[city]` and `/[city]/[category]` discovery pages.
 
-`vercel.json` declares four crons but only `/api/cron/release-holds` has a handler — the
-other three (`reconcile-orders`, `event-reminder`, `post-event`) are scheduled against
-routes that 404. Add the handler in the same change as any work that depends on them.
+`vercel.json` declares **five** crons and only two have handlers — `release-holds` and
+`drain-refunds`. `reconcile-orders`, `event-reminder` and `post-event` are scheduled against
+routes that 404 on every tick. `reconcile-orders` is the one that matters: §5.1 and the
+"dual-path idempotency" section both describe it as the recovery path when the webhook never
+arrives *and* the buyer closed the tab, and it does not exist. Until it does, that money is
+recovered by hand or not at all.
+
+Before shipping to a paying audience, read **[PRODUCTION-HARDENING.md](PRODUCTION-HARDENING.md)**
+— it is the standing list of what is configured, what is not, and which gaps cost money.
 
 ## Commands
 
