@@ -35,8 +35,19 @@ first and copy their structure rather than writing fresh:
   retrying forever. Return non-2xx only when you want a retry.
 - Delivery failures are logged and swallowed — they must never roll back a paid order. Write
   the reason to `Order.deliveryError` so `/api/admin/retry-delivery` can pick it up.
-- This app holds no Meta secrets. It is tenant `events` of the central WhatsApp hub. The hub
-  requires opt-in before it will send to a contact.
+- This app holds no Meta secrets. It is tenant `events` of the central WhatsApp hub. Before
+  touching `whatsapp-hub.ts`, `notifications.ts`'s `deliverWhatsApp()`, or anything OTP,
+  **read `.claude/skills/otp-whatsapp-tenant-integration/SKILL.md`** — it carries the tenant
+  provisioning command, the opt-in and approved-template preconditions, and the gotchas.
+- **Email is the ticket channel; WhatsApp is secondary.** WhatsApp cannot carry the PDF, and
+  outside Meta's 24h window cannot carry free-form text — only a short approved template with
+  a link. `ticket-delivery.ts` hardcodes `whatsappOptIn: false`; leave it false until the hub
+  is wired *and* `Order` has an opt-in column. When you do enable it, note that
+  `notify()` reports `delivered` if **any** channel succeeded, so a failed email plus a
+  successful WhatsApp would set `deliveredAt` and strand the buyer without their ticket —
+  the success test for `TICKET_ISSUED` must be that the **email** channel succeeded.
+- The hub requires opt-in before it will send to a contact, keyed per `(tenant, phone)`, and
+  nothing auto-creates it — tenant `events` starts with zero opted-in contacts.
 
 ## Before returning
 
