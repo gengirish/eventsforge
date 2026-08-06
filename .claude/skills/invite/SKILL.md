@@ -86,12 +86,25 @@ Auto-detected, overridable with `--name-col`, `--email-col`, `--contact-email-co
   Change with `--attending-match`.
 - **Phones normalise to E.164** through the same helper checkout uses.
 
-## Idempotency
+## Idempotency — identity is the person, not the submission
 
-Each row gets a stable key (form timestamp + sign-in email, hashed) written to
-`Order.formSnapshot.import.key` **before** the order becomes PAID. Already-imported rows are
-skipped and reported. A run that dies halfway is safe to repeat — which matters, because the
-alternative recovery is emailing people a second ticket.
+A row is skipped when **that person already holds a live ticket** for the event. The check is
+`Ticket.attendeeEmail` where `status = 'ISSUED'`, plus every address any previous import
+recorded (`Order.formSnapshot.import.emails`), matched against *both* addresses on the row.
+
+That matters because the obvious key — hashing the form timestamp — identifies a *submission*.
+It breaks two ways, and both happened here: a hand-appended row carries an invented timestamp,
+so re-exporting the same registration looks new; and anyone submitting the form twice gets two
+tickets. Matching only the address the ticket was sent to breaks a third way, when a re-export
+omits the contact column and presents just the sign-in address.
+
+Also deduplicated **within a run**, so an export listing the same person twice mints one ticket.
+
+Because the test is "holds an ISSUED ticket", a **refunded** ticket does not block a re-invite —
+which is what you want when someone is being re-issued after a mistake.
+
+A run that dies halfway is safe to repeat. That matters: the alternative recovery is emailing
+people a second ticket.
 
 ## Door check
 

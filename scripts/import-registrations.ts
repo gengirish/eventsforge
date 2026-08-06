@@ -155,6 +155,13 @@ type Row = {
   key: string;
   name: string;
   email: string;
+  /**
+   * Every address on the row — sign-in and contact — lowercased. Identity is checked against
+   * *all* of them, not just the resolved one: a person who supplies a contact address on one
+   * submission and omits it on the next resolves to two different `email` values, and matching
+   * only the resolved address would hand them a second ticket.
+   */
+  emails: string[];
   phone: string | null;
   note: string;
   attending: boolean;
@@ -248,6 +255,7 @@ async function main() {
         .slice(0, 32),
       name,
       email,
+      emails: [...new Set([signin, contact].map((e) => e.trim().toLowerCase()).filter(Boolean))],
       phone: toPhone(at(idx.phone)),
       note: at(idx.note),
       // Absent column => treat everyone as attending. Present => must match.
@@ -344,16 +352,59 @@ async function main() {
   const attending = onlyTerms
     ? parsed.filter((r) => matchesOnly(r) && r.problems.length === 0)
     : parsed.filter((r) => r.attending && r.problems.length === 0);
-  const existingKeys = new Set<string>();
-  for (const row of attending) {
-    const found = await prisma.order.findFirst({
-      where: { eventId: event.id, formSnapshot: { path: ["import", "key"], equals: row.key } },
-      select: { id: true },
-    });
-    if (found) existingKeys.add(row.key);
+  // ── Identity is the person, not the form submission ────────────────────────
+  //
+  // This keyed on `hash(timestamp + sign-in email)` at first, which is exact but brittle: it
+  // identifies a *submission*, not a *person*. Two things break it and both happened here.
+  // Rows appended by hand carry an invented timestamp, so a later re-export of the same
+  // registration looks new. And anyone who submits the form twice gets two tickets.
+  //
+  // So the question asked is now the one that matters: **does this person already hold a live
+  // ticket for this event?** `Ticket.attendeeEmail` where `status = 'ISSUED'` answers it, and
+  // is also right about refunds — a REFUNDED ticket does not block a re-invite, which is what
+  // you want when someone is re-issued after a mistake.
+  //
+  // The submission key is still written and still checked; it costs one set lookup and catches
+  // a re-run whose email column was edited between exports.
+  const issuedTickets = await prisma.ticket.findMany({
+    where: { eventId: event.id, status: "ISSUED" },
+    select: { attendeeEmail: true },
+  });
+  const ticketedEmails = new Set(
+    issuedTickets
+      .map((t) => t.attendeeEmail?.trim().toLowerCase())
+      .filter((e): e is string => Boolean(e))
+  );
+
+  const importedOrders = await prisma.order.findMany({
+    where: { eventId: event.id },
+    select: { formSnapshot: true },
+  });
+  type ImportStamp = { import?: { key?: string; emails?: string[] } };
+  const importedKeys = new Set<string>();
+  for (const o of importedOrders) {
+    const stamp = (o.formSnapshot as ImportStamp | null)?.import;
+    if (stamp?.key) importedKeys.add(stamp.key);
+    // Fold every address a previous import saw into the identity set, so a person is
+    // recognised through whichever of their addresses this export happens to carry.
+    for (const e of stamp?.emails ?? []) ticketedEmails.add(e.trim().toLowerCase());
   }
 
-  const pendingRows = attending.filter((r) => !existingKeys.has(r.key));
+  const alreadyHas = (r: Row) =>
+    importedKeys.has(r.key) || r.emails.some((e) => ticketedEmails.has(e));
+
+  const existingKeys = new Set(attending.filter(alreadyHas).map((r) => r.key));
+
+  // Deduplicate *within this run* as well. A fresh export listing the same person twice would
+  // otherwise mint two tickets in one pass, because neither row is in the database when the
+  // batch starts.
+  const seenInRun = new Set<string>();
+  const pendingRows = attending.filter((r) => {
+    if (alreadyHas(r)) return false;
+    if (r.emails.some((e) => seenInRun.has(e))) return false;
+    r.emails.forEach((e) => seenInRun.add(e));
+    return true;
+  });
 
   // `--limit N` exists so the first real run can be one person — ideally your own address —
   // rather than 21 strangers. The cap is applied after the already-imported filter, so
@@ -377,7 +428,12 @@ async function main() {
   console.log(`\n  rows in file        ${parsed.length}`);
   console.log(`  not attending       ${parsed.filter((r) => !r.attending).length}`);
   console.log(`  unusable rows       ${parsed.filter((r) => r.attending && r.problems.length).length}`);
-  console.log(`  already imported    ${existingKeys.size}`);
+  console.log(`  already ticketed    ${existingKeys.size}`);
+  // Rows dropped because an earlier row in this same file already claimed the address.
+  const dupesInRun = attending.length - existingKeys.size - pendingRows.length;
+  if (dupesInRun > 0) {
+    console.log(`  duplicate in file   ${dupesInRun}   (same person listed more than once)`);
+  }
   console.log(`  eligible to import  ${pendingRows.length}`);
   if (limit !== null && pendingRows.length > toCreate.length) {
     console.log(`  would create        ${toCreate.length}   (--limit ${limit}; ${pendingRows.length - toCreate.length} held back)`);
@@ -502,7 +558,17 @@ async function main() {
       data: {
         formSnapshot: {
           ...((current?.formSnapshot as object | null) ?? {}),
-          import: { source: "google-form", key: row.key, note: row.note, csv: csvPath },
+          import: {
+            source: "google-form",
+            key: row.key,
+            // **Every** address the row carried, not just the one the ticket went to. The
+            // ticket records where mail was sent; this records who the person is. Without it,
+            // a re-export that omits the contact column presents only the sign-in address,
+            // matches nothing, and mints a second ticket.
+            emails: row.emails,
+            note: row.note,
+            csv: csvPath,
+          },
         } as never,
       },
     });
