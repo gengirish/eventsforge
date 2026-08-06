@@ -6,6 +6,7 @@ import { CalendarDays, CircleCheck, Clock, MapPin, Video } from "lucide-react";
 import { formatDayBlock, formatEventWindow, zoneLabel } from "@/components/format";
 import { loadWalletTicket, type WalletTicket } from "@/components/public/ticket-data";
 import { PublicShell } from "@/components/public/site-chrome";
+import { VenueMap } from "@/components/public/venue-map";
 import { getCity } from "@/lib/constants";
 import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
 
@@ -278,6 +279,21 @@ function Where({ ticket }: { ticket: WalletTicket }) {
             <p className="text-sm text-[var(--ink-muted)] text-pretty">{event.venueAddress}</p>
           ) : null}
           {locality ? <p className="text-sm text-[var(--ink-muted)]">{locality}</p> : null}
+          <div className="mt-3">
+            <VenueMap
+              title={event.title}
+              place={{
+                isOnline: event.isOnline,
+                venueName: event.venueName,
+                venueAddress: event.venueAddress,
+                cityLabel: city?.label,
+                state: event.state ?? city?.state,
+                pincode: event.pincode,
+                latitude: event.latitude,
+                longitude: event.longitude,
+              }}
+            />
+          </div>
         </div>
       </div>
       <div className="flex gap-3">

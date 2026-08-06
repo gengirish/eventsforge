@@ -607,7 +607,14 @@ BLOB_READ_WRITE_TOKEN
 SENTRY_DSN / NEXT_PUBLIC_SENTRY_DSN
 CRON_SECRET / ADMIN_SECRET
 NEXT_PUBLIC_APP_URL
+NEXT_PUBLIC_GOOGLE_MAPS_API_KEY               Maps Embed API — optional, see below
 ```
+
+`NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` is the one env var that is *meant* to reach the browser:
+it travels in the map iframe's `src`, so there is no variant of this that hides it. Google's
+control is an HTTP-referrer restriction on the key itself — restrict it to the production
+host and `localhost` in the Cloud console, and a copied key is useless elsewhere. Unset,
+event pages render the address and a keyless "Get directions" link and nothing breaks.
 
 `TICKET_SIGNING_SECRET` is the one that needs a rotation plan before launch: rotating it
 invalidates every issued QR. Add a `keyVersion` byte to the payload prefix now so a future

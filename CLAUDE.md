@@ -457,6 +457,15 @@ longer has a matching order — a permanently oversold event.
   caller-controlled and rotating it would give an attacker a fresh bucket per request.
 - External clients expose `isXConfigured()` and return null config rather than throwing at
   import time, so the app boots with the integration unset. Check the guard before calling.
+- Maps (`src/lib/maps.ts`) are two tiers on purpose: the **directions link is keyless** and
+  always renders, because that is what an attendee actually needs on the day and it must not
+  depend on configuration; the **embedded preview** needs `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` and
+  returns `null` without it. `venueQuery()` prefers `latitude,longitude` over the address text,
+  and uses `!= null` rather than truthiness — latitude `0` is a real latitude. The map iframe
+  sets `referrerPolicy="strict-origin"`: it also renders at `/t/<token>`, whose *path is the
+  bearer credential*, so Google must be sent the origin (a referrer-restricted key requires it)
+  and never the path. `no-referrer` would break the key restriction; the default is right today
+  but is a default.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
   `src/lib/constants.ts`, not inlined in components.
 - Styling is **Tailwind v4 only** — no CSS Modules, no CSS-in-JS, no inline `style` for
