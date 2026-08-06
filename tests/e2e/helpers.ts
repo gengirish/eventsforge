@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
@@ -228,4 +229,110 @@ export function identity(clerkUserId: string, email = `${clerkUserId}@fixture.te
     "x-e2e-clerk-email": email,
     "x-e2e-clerk-name": "Fixture Admin",
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tickets, QR payloads and the door
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type SeededTicket = {
+  orderId: string;
+  orderRef: string;
+  ticketId: string;
+  token: string;
+  code: string;
+};
+
+/**
+ * A PAID order with one ticket, written directly.
+ *
+ * `ticket-wallet.spec.ts` grew this first and the scanner and refund specs both needed it.
+ * Seeding through `markOrderPaid()` would be more faithful, but it also drags the gateway,
+ * the hold and the delivery stack into a fixture whose only job is "a ticket exists" — and a
+ * scanner assertion should not fail because an unrelated email client changed.
+ *
+ * Counters are the caller's problem: pass `quantitySold` on the tier when a test asserts the
+ * ledger, because nothing here moves it.
+ */
+export async function seedTicket(opts: {
+  tag: string;
+  orgId: string;
+  eventId: string;
+  ticketTypeId: string;
+  attendeeName: string;
+  suffix: string;
+  status?: "ISSUED" | "REFUNDED" | "VOIDED";
+  checkedInAt?: Date;
+  checkedInById?: string | null;
+  checkInSource?: string | null;
+  totalPaise?: number;
+}): Promise<SeededTicket> {
+  const prisma = db();
+  const reference = `${opts.tag}-${opts.suffix}`.toUpperCase().slice(0, 40);
+  const total = opts.totalPaise ?? 0;
+
+  const order = await prisma.order.create({
+    data: {
+      orgId: opts.orgId,
+      eventId: opts.eventId,
+      reference,
+      status: "PAID",
+      buyerName: "Fixture Buyer",
+      buyerEmail: `buyer-${opts.suffix}@${opts.tag}.test`,
+      subtotalPaise: total,
+      totalPaise: total,
+      paidAt: new Date(),
+    },
+    select: { id: true },
+  });
+
+  const ticket = await prisma.ticket.create({
+    data: {
+      orgId: opts.orgId,
+      eventId: opts.eventId,
+      orderId: order.id,
+      ticketTypeId: opts.ticketTypeId,
+      token: randomBytes(32).toString("base64url"),
+      code: `${reference}-01`,
+      attendeeName: opts.attendeeName,
+      attendeeEmail: `attendee-${opts.suffix}@${opts.tag}.test`,
+      status: opts.status ?? "ISSUED",
+      checkedInAt: opts.checkedInAt ?? null,
+      checkedInById: opts.checkedInById ?? null,
+      checkInSource: opts.checkInSource ?? null,
+    },
+    select: { id: true, token: true, code: true },
+  });
+
+  return {
+    orderId: order.id,
+    orderRef: reference,
+    ticketId: ticket.id,
+    token: ticket.token,
+    code: ticket.code,
+  };
+}
+
+/**
+ * The QR payload for a ticket: `{keyVersion}.{ticketId}.{HMAC(keyVersion.ticketId)}`.
+ *
+ * Duplicated from `src/lib/tickets.ts` rather than imported — Playwright's transform does not
+ * resolve the `@/` alias, and no other spec imports from `src/`. The duplication is the point
+ * of the test: if the server's format drifts from this one, the scanner specs fail, which is
+ * exactly the signal wanted.
+ *
+ * The secret must match the dev server's. `playwright.config.ts` pins
+ * `TICKET_SIGNING_SECRET` to `.env.local`'s value or `e2e_ticket_signing_secret`.
+ */
+export function signQr(ticketId: string, secret = ticketSigningSecret()): string {
+  const raw = secret.includes(":") ? secret.split(",")[0] : `v1:${secret}`;
+  const sep = raw.indexOf(":");
+  const version = raw.slice(0, sep);
+  const key = raw.slice(sep + 1);
+  const digest = createHmac("sha256", key).update(`${version}.${ticketId}`, "utf8").digest("base64url");
+  return `${version}.${ticketId}.${digest}`;
+}
+
+export function ticketSigningSecret(): string {
+  return process.env.TICKET_SIGNING_SECRET || "e2e_ticket_signing_secret";
 }
