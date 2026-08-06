@@ -46,6 +46,11 @@ export type WalletTicket = {
     venueAddress: string | null;
     city: string | null;
     state: string | null;
+    pincode: string | null;
+    /** Powers the map pin. A lat/lng beats a geocoded address string, which can resolve to the
+     * wrong road of the same name — and on the day of the event that is a missed door. */
+    latitude: number | null;
+    longitude: number | null;
     cancelled: boolean;
   };
   org: { name: string; slug: string; supportEmail: string | null };
@@ -84,6 +89,9 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
           venueAddress: true,
           city: true,
           state: true,
+          pincode: true,
+          latitude: true,
+          longitude: true,
           status: true,
         },
       },
@@ -114,6 +122,9 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
       venueAddress: row.event.venueAddress,
       city: row.event.city,
       state: row.event.state,
+      pincode: row.event.pincode,
+      latitude: row.event.latitude,
+      longitude: row.event.longitude,
       // A cancelled event still shows the ticket — the holder needs to see what happened to
       // it, and hiding it would look like the ticket vanished.
       cancelled: row.event.status === "CANCELLED",

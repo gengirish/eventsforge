@@ -10,6 +10,7 @@ import { eventDescription, eventJsonLd, jsonLdScript } from "@/components/public
 import { absoluteUrl, type PublicEvent } from "@/components/public/model";
 import { PublicShell } from "@/components/public/site-chrome";
 import { TierPicker } from "@/components/public/tier-picker";
+import { VenueMap } from "@/components/public/venue-map";
 import { Badge } from "@/components/ui/badge";
 import { categoryClass } from "@/lib/categories";
 import { CATEGORY_LABELS, getCity } from "@/lib/constants";
@@ -129,12 +130,27 @@ function Where({ event }: { event: PublicEvent }) {
   return (
     <div className="flex gap-3">
       <MapPin aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
-      <div>
-        <p className="font-medium">{event.venueName ?? "Venue to be announced"}</p>
-        {event.venueAddress ? (
-          <p className="text-sm text-muted-foreground text-pretty">{event.venueAddress}</p>
-        ) : null}
-        {locality ? <p className="text-sm text-muted-foreground">{locality}</p> : null}
+      <div className="min-w-0 space-y-3">
+        <div>
+          <p className="font-medium">{event.venueName ?? "Venue to be announced"}</p>
+          {event.venueAddress ? (
+            <p className="text-sm text-muted-foreground text-pretty">{event.venueAddress}</p>
+          ) : null}
+          {locality ? <p className="text-sm text-muted-foreground">{locality}</p> : null}
+        </div>
+        <VenueMap
+          title={event.title}
+          place={{
+            isOnline: event.isOnline,
+            venueName: event.venueName,
+            venueAddress: event.venueAddress,
+            cityLabel: city?.label,
+            state: event.state ?? city?.state,
+            pincode: event.pincode,
+            latitude: event.latitude,
+            longitude: event.longitude,
+          }}
+        />
       </div>
     </div>
   );
