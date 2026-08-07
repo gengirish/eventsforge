@@ -135,6 +135,11 @@ export type OrderListItem = {
   totalPaise: number;
   refundedPaise: number;
   createdAt: string;
+  /** When the ticket email last went out; null means it never has. Drives the Delivery column,
+   * so the resend button on a row is an informed click rather than a blind one. */
+  deliveredAt: string | null;
+  /** Last delivery failure, verbatim from `Order.deliveryError`. Null once a send succeeds. */
+  deliveryError: string | null;
   eventId: string;
   eventTitle: string;
   ticketCount: number;
@@ -206,6 +211,8 @@ export async function loadOrders(
     totalPaise: o.totalPaise,
     refundedPaise: o.refundedPaise,
     createdAt: o.createdAt.toISOString(),
+    deliveredAt: o.deliveredAt ? o.deliveredAt.toISOString() : null,
+    deliveryError: o.deliveryError,
     eventId: o.event.id,
     eventTitle: o.event.title,
     ticketCount: o._count.tickets,

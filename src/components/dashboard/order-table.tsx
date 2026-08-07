@@ -1,6 +1,8 @@
 import Link from "next/link";
-import { formatDate, formatPaise } from "@/components/format";
+import { formatDate, formatDateTime, formatPaise } from "@/components/format";
 import { OrderStatusBadge } from "@/components/dashboard/states";
+import { ResendButton } from "@/components/dashboard/resend-button";
+import { Badge } from "@/components/ui/badge";
 import {
   Table,
   TableBody,
@@ -35,6 +37,7 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
             <TableHead className="text-right">Total</TableHead>
             <TableHead className="text-right">Refunded</TableHead>
             <TableHead>Placed</TableHead>
+            <TableHead>Ticket email</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -69,6 +72,37 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
               </TableCell>
               <TableCell className="text-sm whitespace-nowrap text-[var(--ink-muted)]">
                 {formatDate(order.createdAt, IST)}
+              </TableCell>
+              {/*
+                State first, action second — deliberately in that order and in one cell.
+                A resend button on its own invites a blind click; sitting next to "Never sent" or
+                a failure badge, it is a response to something the operator can see. Only a PAID
+                order has tickets to send, so anything else shows a dash rather than a disabled
+                control nobody can act on.
+              */}
+              <TableCell className="whitespace-nowrap">
+                {order.status !== "PAID" ? (
+                  <span className="text-sm text-[var(--ink-muted)]">—</span>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    {order.deliveryError ? (
+                      <Badge variant="destructive" title={order.deliveryError}>
+                        Failed
+                      </Badge>
+                    ) : order.deliveredAt ? (
+                      <span className="text-xs text-[var(--ink-muted)]">
+                        {formatDateTime(order.deliveredAt, IST)}
+                      </span>
+                    ) : (
+                      <Badge variant="destructive">Never sent</Badge>
+                    )}
+                    <ResendButton
+                      orderId={order.id}
+                      buyerEmail={order.buyerEmail}
+                      delivered={order.deliveredAt !== null}
+                    />
+                  </div>
+                )}
               </TableCell>
             </TableRow>
           ))}
