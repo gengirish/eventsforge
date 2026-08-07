@@ -1085,7 +1085,7 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
 
   const paymentId =
     input.payment?.razorpayPaymentId?.trim() ||
-    (input.reason === "MANUAL" ? `manual_${Date.now().toString(36)}` : null);
+    (input.reason === "MANUAL" ? `${MANUAL_PAYMENT_PREFIX}${Date.now().toString(36)}` : null);
 
   if (order.totalPaise > 0 && !paymentId) {
     return {
@@ -1269,6 +1269,41 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
 
   if (input.fulfill === false) return result;
   return { ...result, delivery: await fulfillOrder(order.id) };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Payment identity — what a refund can actually be issued against
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Prefix for the synthesized payment reference an offline/externally-settled order carries.
+ * Deliberately not a valid Razorpay id shape, so it can never be mistaken for one.
+ */
+export const MANUAL_PAYMENT_PREFIX = "manual_";
+
+/** Razorpay's own payment ids. Everything the gateway can act on starts with this. */
+const GATEWAY_PAYMENT_PREFIX = "pay_";
+
+/**
+ * Can the gateway actually refund against this payment reference?
+ *
+ * `markOrderPaidManually()` synthesizes `manual_…` for money that was collected **outside**
+ * EventsForge — a payment link, another integration, cash. Those orders are otherwise
+ * indistinguishable from webhook-confirmed ones by design (see `MarkPaidReason`: nothing
+ * downstream may branch on how an order was paid), and that is right for every query, export and
+ * check-in path.
+ *
+ * Refunds are the one exception, because they are the only operation that has to hand money back
+ * *through the same rail it arrived on*. Razorpay has no payment object for a `manual_…` id, so
+ * `payments/{id}/refund` answers "Payment not found".
+ *
+ * This is not hypothetical. A real attendee's ticket was voided and her seat returned by a refund
+ * whose gateway call could never have succeeded: the local half committed, the remote half 404'd,
+ * and she was left with no ticket *and* no money while the order read `REFUNDED`. The check that
+ * would have prevented it is this function, called before anything is voided.
+ */
+export function isGatewayRefundable(razorpayPaymentId: string | null | undefined): boolean {
+  return Boolean(razorpayPaymentId?.trim().startsWith(GATEWAY_PAYMENT_PREFIX));
 }
 
 /**

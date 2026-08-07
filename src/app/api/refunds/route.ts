@@ -83,6 +83,10 @@ const FAILURE_STATUS: Record<VoidAndQueueFailureReason, number> = {
   REQUEST_KEY_REQUIRED: 400,
   ORDER_CHANGED: 409,
   NOTHING_VOIDED: 409,
+  // 409, and the client is expected to re-submit with `acknowledgeOfflineRefund` once the
+  // organizer has read the warning. Not a 400 — the request was well formed; the *order* is in a
+  // state that makes a gateway refund impossible.
+  GATEWAY_UNREFUNDABLE: 409,
 };
 
 /** Type-only — compiles away, so exporting it from a route file is safe (Next only inspects
@@ -151,6 +155,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     requestKey: derived.key,
     reason: input.reason ?? null,
     initiatedByAdminId: session.adminId,
+    acknowledgeOfflineRefund: input.acknowledgeOfflineRefund ?? false,
   });
 
   if (!result.ok) {

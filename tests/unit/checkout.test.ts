@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   computeOrderMoney,
+  isGatewayRefundable,
+  MANUAL_PAYMENT_PREFIX,
   organizerNetPaise,
   ticketCodeFor,
   type CartLine,
@@ -85,6 +87,50 @@ function line(over: Partial<CartLine> = {}): CartLine {
     ...over,
   };
 }
+
+describe("isGatewayRefundable — what a refund can be issued against", () => {
+  /*
+   * The guard behind `GATEWAY_UNREFUNDABLE`, and the reason it exists.
+   *
+   * An externally-settled order carries a synthesized `manual_…` reference. It is deliberately
+   * indistinguishable from a webhook-confirmed order everywhere else — nothing downstream may
+   * branch on `MarkPaidReason` — but a refund is the one operation that must hand money back
+   * through the rail it arrived on, and Razorpay has no payment object for a `manual_…` id.
+   *
+   * Getting this wrong is not a caught error. It voids the ticket, frees the seat, marks the
+   * order REFUNDED, and only then 404s at the gateway — leaving a real person with no ticket and
+   * no money, and nothing to alert on. That happened before this function existed.
+   */
+
+  it("accepts a real Razorpay payment id", () => {
+    expect(isGatewayRefundable("pay_R1a2B3c4D5e6F7")).toBe(true);
+  });
+
+  it("rejects the synthesized id an externally-settled order carries", () => {
+    expect(isGatewayRefundable("manual_msfnqii5")).toBe(false);
+    // The prefix is exported precisely so this test cannot drift from the minting site.
+    expect(isGatewayRefundable(`${MANUAL_PAYMENT_PREFIX}anything`)).toBe(false);
+  });
+
+  it("rejects a missing reference rather than assuming the gateway can help", () => {
+    expect(isGatewayRefundable(null)).toBe(false);
+    expect(isGatewayRefundable(undefined)).toBe(false);
+    expect(isGatewayRefundable("")).toBe(false);
+    expect(isGatewayRefundable("   ")).toBe(false);
+  });
+
+  it("is not fooled by a lookalike", () => {
+    // Substring, wrong case and wrong position all have to fail — a false positive here is the
+    // expensive direction, because it re-enables the exact silent failure.
+    expect(isGatewayRefundable("notapay_123")).toBe(false);
+    expect(isGatewayRefundable("PAY_123")).toBe(false);
+    expect(isGatewayRefundable("refund_pay_123")).toBe(false);
+  });
+
+  it("tolerates surrounding whitespace on a genuine id", () => {
+    expect(isGatewayRefundable("  pay_R1a2B3c4  ")).toBe(true);
+  });
+});
 
 describe("fee arithmetic (BLUEPRINT §4.6)", () => {
   it("BUYER bearing adds the fee on top of the discounted subtotal", () => {

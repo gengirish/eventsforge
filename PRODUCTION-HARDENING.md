@@ -94,6 +94,45 @@ rather than investigated as a bug.
   refund can recover the seats. The dashboard panel guards this with explicit confirmation
   copy; **the API does not**.
 
+### 1.6 An externally-settled order cannot be refunded through the gateway
+
+**Guarded since 2026-08-07. Read this before refunding anything imported by script.**
+
+`markOrderPaidManually()` — which every `scripts/import-registrations.ts --settled-externally`
+row goes through — synthesizes a `manual_…` payment reference. Razorpay has no payment object
+for it, so `payments/{id}/refund` answers **"Payment not found"**.
+
+That is correct behaviour and not fixable: the money never arrived through Razorpay, so it
+cannot leave through Razorpay.
+
+What made it dangerous was the ordering. `voidAndQueueRefund()` voids the tickets, frees the
+seats and flips the order to `REFUNDED` in one local transaction; `processRefund()` only talks
+to the gateway afterwards. So the local half committed, the remote half 404'd, and a **real
+attendee was left with a dead ticket and no money while the order read `REFUNDED`** — with no
+alert, because the row is terminal (`retryable: false`) and the stuck-refund check watches only
+retryable rows.
+
+Now: `isGatewayRefundable()` (`src/lib/checkout.ts`) is checked **before** the void, and such a
+refund is refused with `GATEWAY_UNREFUNDABLE` unless the caller passes
+`acknowledgeOfflineRefund`. The dashboard asks once, in its own dialog, and states plainly that
+the tickets die and the money must be returned by hand.
+
+Two things to know when it happens:
+
+- **The refund still shows as `FAILED`.** `RefundStatus` has no "owed, pay by hand" member, so
+  the liability is carried in the row's `error` text rather than its status. A dedicated status
+  (or a settlement-channel column) is the real fix and is not done.
+- **`Order.refundedPaise` is still incremented**, so `organizerNetPaise()` subtracts money that
+  was never returned. Reconcile that by hand at settlement.
+
+Standing check for any event whose orders were imported:
+
+```sql
+SELECT o.reference, r.status, r."amountPaise", r.error
+FROM "Refund" r JOIN "Order" o ON o.id = r."orderId"
+WHERE o."razorpayPaymentId" LIKE 'manual\_%' AND r.status <> 'PROCESSED';
+```
+
 ---
 
 ## 2. Availability

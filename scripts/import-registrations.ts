@@ -376,8 +376,19 @@ async function main() {
       .filter((e): e is string => Boolean(e))
   );
 
+  // Scoped to orders that still hold a live ticket — **not** every order on the event.
+  //
+  // Without that scope this query silently defeats the `status: "ISSUED"` filter above. A
+  // refunded order keeps its import stamp, so folding its key and addresses in unconditionally
+  // puts the person straight back into the identity set and the re-invite the comment above
+  // promises is refused. That is exactly what happened: a real attendee's ticket was refunded by
+  // a gateway call that could never succeed, and she could not be re-issued because the row that
+  // voided her was still vouching for her.
+  //
+  // An order with one refunded and one live ticket still blocks, which is right — that person
+  // does still hold a live ticket.
   const importedOrders = await prisma.order.findMany({
-    where: { eventId: event.id },
+    where: { eventId: event.id, tickets: { some: { status: "ISSUED" } } },
     select: { formSnapshot: true },
   });
   type ImportStamp = { import?: { key?: string; emails?: string[] } };

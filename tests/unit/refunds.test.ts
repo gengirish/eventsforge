@@ -822,6 +822,58 @@ describe.skipIf(!RAW_DATABASE_URL)("refunds (real Postgres)", () => {
   );
 
   it(
+    "refuses to void tickets on an order the gateway cannot refund",
+    async () => {
+      // The regression. An externally-settled order carries a synthesized `manual_…` reference,
+      // and Razorpay answers "Payment not found" for it. The old code found that out only in
+      // `processRefund()` — *after* `voidAndQueueRefund()` had already voided the ticket, freed
+      // the seat and flipped the order to REFUNDED. A real attendee was left holding a dead
+      // ticket with no refund, the order read REFUNDED, and nothing alerted: the failure is
+      // terminal, so it is not even visible to the stuck-refund check, which only watches
+      // retryable rows.
+      //
+      // The guard now runs before the void, so the whole thing must be a no-op.
+      const fx = await makePaidOrder({ tickets: 2 });
+      await prisma.order.update({
+        where: { id: fx.orderId },
+        data: { razorpayPaymentId: "manual_msfnqii5" },
+      });
+
+      const refused = await refunds.voidAndQueueRefund({
+        orgId,
+        orderId: fx.orderId,
+        requestKey: `offline-refused:${fx.orderId}`,
+      });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.reason).toBe("GATEWAY_UNREFUNDABLE");
+
+      // Nothing moved: not the tickets, not the seats, not the money, not even a queued row.
+      expect(
+        await prisma.ticket.count({ where: { orderId: fx.orderId, status: "ISSUED" } })
+      ).toBe(2);
+      const untouched = await expectMoneyLedger(fx.orderId);
+      expect(untouched.refundedPaise).toBe(0);
+      expect(untouched.refundCount).toBe(0);
+      expect((await expectSoldLedger(fx.tierId)).quantitySold).toBe(2);
+
+      // With the organizer's explicit acknowledgement it proceeds exactly as normal — the point
+      // is informed consent, not prohibition. Refunding an offline order is a real need.
+      const accepted = await refunds.voidAndQueueRefund({
+        orgId,
+        orderId: fx.orderId,
+        requestKey: `offline-accepted:${fx.orderId}`,
+        acknowledgeOfflineRefund: true,
+      });
+      expect(accepted.ok).toBe(true);
+      expect(
+        await prisma.ticket.count({ where: { orderId: fx.orderId, status: "ISSUED" } })
+      ).toBe(0);
+      expect((await expectSoldLedger(fx.tierId)).quantitySold).toBe(0);
+    },
+    120_000
+  );
+
+  it(
     "a requestKey belonging to another tenant is never returned as this tenant's refund",
     async () => {
       const other = await prisma.organization.create({

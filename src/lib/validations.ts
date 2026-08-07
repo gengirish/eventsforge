@@ -518,6 +518,13 @@ export const refundCreateSchema = z.object({
   reason: z.string().trim().max(500).optional().nullable(),
   /** Required only for a money-only refund (`ticketIds: []`) — see `refundIdempotencyKeySchema`. */
   idempotencyKey: refundIdempotencyKeySchema.optional(),
+  /**
+   * Set by the dashboard only after the organizer has confirmed the `GATEWAY_UNREFUNDABLE`
+   * warning: this order was settled outside Razorpay, so the tickets can be voided but the money
+   * has to be returned by hand. Defaults to false, so a caller that does not know about the
+   * condition cannot accidentally accept the liability on someone's behalf.
+   */
+  acknowledgeOfflineRefund: z.boolean().optional(),
 });
 
 export type RefundCreateInput = z.infer<typeof refundCreateSchema>;

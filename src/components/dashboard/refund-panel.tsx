@@ -80,7 +80,14 @@ type RefundCreateSuccessBody = Extract<ApiResponse<RefundCreateDto>, { success: 
 
 type PostRefundResult =
   | { ok: true; data: RefundCreateDto }
-  | { ok: false; status: number; error: string; skipped: RefundTicketSkipDto[] };
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      skipped: RefundTicketSkipDto[];
+      /** Carried out so `GATEWAY_UNREFUNDABLE` can be answered rather than merely displayed. */
+      reason: RefundErrorDto["reason"] | null;
+    };
 
 async function postRefund(body: unknown): Promise<PostRefundResult> {
   let res: Response;
@@ -96,6 +103,7 @@ async function postRefund(body: unknown): Promise<PostRefundResult> {
       status: 0,
       error: "Could not reach the server. Check your connection.",
       skipped: [],
+      reason: null,
     };
   }
 
@@ -108,9 +116,21 @@ async function postRefund(body: unknown): Promise<PostRefundResult> {
 
   if (parsed && parsed.success) return { ok: true, data: parsed.data };
   if (parsed && !parsed.success) {
-    return { ok: false, status: res.status, error: parsed.error, skipped: parsed.skipped ?? [] };
+    return {
+      ok: false,
+      status: res.status,
+      error: parsed.error,
+      skipped: parsed.skipped ?? [],
+      reason: parsed.reason ?? null,
+    };
   }
-  return { ok: false, status: res.status, error: `Something went wrong (${res.status})`, skipped: [] };
+  return {
+    ok: false,
+    status: res.status,
+    error: `Something went wrong (${res.status})`,
+    skipped: [],
+    reason: null,
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -236,6 +256,8 @@ function RefundForm({
   // refunds, because the money-only path has no ticket-void latch to protect it.
   const [goodwillKey, setGoodwillKey] = useState<string>(() => newGoodwillKey());
   const [confirmOpen, setConfirmOpen] = useState(false);
+  /** Opened when the API answers `GATEWAY_UNREFUNDABLE`. Nothing has been voided at that point. */
+  const [offlineConfirmOpen, setOfflineConfirmOpen] = useState(false);
   const [understood, setUnderstood] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -284,32 +306,52 @@ function RefundForm({
     setConfirmOpen(true);
   }
 
-  async function submit() {
+  /**
+   * @param acknowledgeOffline set only by the second submit, after the organizer has read the
+   *   `GATEWAY_UNREFUNDABLE` warning and chosen to take on returning the money by hand.
+   */
+  async function submit(acknowledgeOffline = false) {
     if (submitting) return;
     setSubmitting(true);
     setSubmitError(null);
     setSubmitSkips([]);
 
+    const ack = acknowledgeOffline ? { acknowledgeOfflineRefund: true } : {};
     const body =
       mode === "full"
-        ? { orderId: order.id, reason: reason.trim() || undefined }
+        ? { orderId: order.id, reason: reason.trim() || undefined, ...ack }
         : mode === "partial"
-          ? { orderId: order.id, ticketIds: [...selected], reason: reason.trim() || undefined }
+          ? {
+              orderId: order.id,
+              ticketIds: [...selected],
+              reason: reason.trim() || undefined,
+              ...ack,
+            }
           : {
               orderId: order.id,
               ticketIds: [] as string[],
               amountPaise: amountPaise ?? 0,
               reason: reason.trim() || undefined,
               idempotencyKey: goodwillKey,
+              ...ack,
             };
 
     const res = await postRefund(body);
     setSubmitting(false);
     setConfirmOpen(false);
+    // Closed unconditionally; the GATEWAY_UNREFUNDABLE branch below re-opens it.
+    setOfflineConfirmOpen(false);
 
     if (!res.ok) {
       if (res.status === 401) {
         router.push("/sign-in?redirect_url=/dashboard");
+        return;
+      }
+      // The order was settled outside Razorpay. Nothing has been voided — the guard runs before
+      // the void — so this is a question, not a failure, and it is asked once rather than
+      // silently answered on the organizer's behalf.
+      if (res.reason === "GATEWAY_UNREFUNDABLE") {
+        setOfflineConfirmOpen(true);
         return;
       }
       setSubmitError(res.error);
@@ -599,6 +641,71 @@ function RefundForm({
                 </>
               ) : (
                 "Confirm refund"
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/*
+        Settled outside Razorpay.
+
+        Reached only when the API refused with `GATEWAY_UNREFUNDABLE`, which runs *before* the
+        void — so at this moment nothing has changed: every ticket is still valid and no seat has
+        moved. That is the whole point of asking here rather than discovering it afterwards. The
+        failure this replaces left a real attendee with a dead ticket and no refund, while the
+        order read REFUNDED and no alert fired.
+      */}
+      <Dialog
+        open={offlineConfirmOpen}
+        onOpenChange={(open) => {
+          if (!submitting) setOfflineConfirmOpen(open);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle aria-hidden="true" className="size-5 text-[var(--critical)]" />
+              This money cannot be returned automatically
+            </DialogTitle>
+            <DialogDescription asChild>
+              <div className="space-y-3 text-[var(--ink)]">
+                <p>
+                  Order {order.reference} was settled outside Razorpay, so the gateway has no
+                  payment to refund against. <strong>Nothing has been changed yet.</strong>
+                </p>
+                <p>
+                  If you continue, the tickets are voided and the seats are freed immediately, but
+                  the money is <strong>not</strong> sent. Someone has to pay the buyer back through
+                  whichever channel collected it, and the refund will stay on this order as an
+                  outstanding liability until they do.
+                </p>
+              </div>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOfflineConfirmOpen(false)}
+              disabled={submitting}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => void submit(true)}
+              disabled={submitting}
+              aria-busy={submitting}
+            >
+              {submitting ? (
+                <>
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  Refunding…
+                </>
+              ) : (
+                "Void tickets, pay by hand"
               )}
             </Button>
           </DialogFooter>

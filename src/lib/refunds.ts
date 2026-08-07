@@ -7,6 +7,7 @@ import {
   type ReleaseSoldSeatsResult,
   type VoidSkipReason,
 } from "@/lib/inventory";
+import { isGatewayRefundable } from "@/lib/checkout";
 import { createRazorpayRefund } from "@/lib/razorpay";
 
 /**
@@ -184,6 +185,20 @@ export type VoidAndQueueRefundInput = RefundRequest & {
   reason?: string | null;
   /** `Admin.id` of whoever initiated it. Null for a cron or script. */
   initiatedByAdminId?: string | null;
+  /**
+   * Explicit acknowledgement that this order's money was settled **outside** Razorpay and the
+   * refund will have to be paid back by hand.
+   *
+   * Without it, a refund on such an order is refused with `GATEWAY_UNREFUNDABLE` rather than
+   * voiding tickets against a gateway call that is guaranteed to 404. With it, the void and the
+   * ledger update proceed exactly as normal and the refund row is settled as an offline
+   * liability instead of being handed to Razorpay — see `processRefund()`.
+   *
+   * Deliberately a caller decision, not an automatic downgrade: "return this person's money by
+   * hand" is a commitment a human has to make, and silently making it for them is how the
+   * original failure went unnoticed.
+   */
+  acknowledgeOfflineRefund?: boolean;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -353,7 +368,14 @@ export type VoidAndQueueFailureReason =
    * Tickets were requested, the quote said they were voidable, and by the time the claim ran a
    * concurrent caller had taken all of them. Nothing was voided, so nothing is queued.
    */
-  | "NOTHING_VOIDED";
+  | "NOTHING_VOIDED"
+  /**
+   * The order was settled outside Razorpay (a `manual_…` payment reference), so the gateway
+   * cannot return the money — but voiding the tickets would succeed. Refused unless the caller
+   * passes `acknowledgeOfflineRefund`, because the failure it prevents is silent and one-sided:
+   * the attendee loses the ticket and keeps waiting for a refund that no job will ever issue.
+   */
+  | "GATEWAY_UNREFUNDABLE";
 
 export type VoidAndQueueRefundResult =
   | {
@@ -455,6 +477,10 @@ const FAILURE_MESSAGES: Record<VoidAndQueueFailureReason, string> = {
   REQUEST_KEY_REQUIRED: "A refund needs an idempotency key",
   ORDER_CHANGED: "This order changed while the refund was being written; nothing was refunded",
   NOTHING_VOIDED: "Those tickets were refunded by someone else a moment ago",
+  GATEWAY_UNREFUNDABLE:
+    "This order was settled outside Razorpay, so the gateway cannot return the money. " +
+    "Refunding here will void the tickets and free the seats, but someone must pay the buyer " +
+    "back by hand. Confirm to continue.",
 };
 
 /**
@@ -1019,6 +1045,21 @@ export async function voidAndQueueRefund(
       if (!quoted.ok) throw new RefundRollback(quoted.reason, quoted.skipped);
       const quote = quoted.quote;
 
+      // 3a. ⚠ Can the gateway actually pay this back? Asked **before** the void, because the
+      //     void is the irreversible half. `processRefund()` asks the same question later, but by
+      //     then the ticket is already dead and the seat already returned — which is precisely
+      //     the state a real attendee was left in: no ticket, no money, order reading REFUNDED.
+      //
+      //     A ₹0 refund is a bookkeeping row for a void on a free order and never touches the
+      //     gateway, so it is exempt.
+      if (
+        quote.amountPaise > 0 &&
+        !isGatewayRefundable(snapshot.order.razorpayPaymentId) &&
+        !input.acknowledgeOfflineRefund
+      ) {
+        throw new RefundRollback("GATEWAY_UNREFUNDABLE");
+      }
+
       // 4. ⚠ THE TIER LOCK. Nothing slow may follow this, and nothing at all may follow the
       //    two writes below. See `releaseSoldSeats`'s header.
       const voided =
@@ -1320,6 +1361,29 @@ export async function processRefund(
       status: settled?.status ?? "FAILED",
       retryable: false,
       message: "This order carries no payment reference, so nothing can be refunded against it",
+    };
+  }
+
+  // Settled outside Razorpay. Sending a `manual_…` id to `payments/{id}/refund` earns a
+  // "Payment not found" and a `FAILED` row, which reads as "nothing happened, nothing is owed" —
+  // the opposite of the truth, because the tickets are already void and the seats already back.
+  // Recorded as a **liability** instead: terminal, not retryable, and saying what a human must do.
+  //
+  // `voidAndQueueRefund()` now refuses to create such a row without an explicit acknowledgement,
+  // so reaching here means the organizer accepted that. The check is repeated because this
+  // function is also reachable from the drain cron and the retry route, and the pre-existing
+  // backlog contains rows written before that guard existed.
+  if (!isGatewayRefundable(paymentId)) {
+    const message =
+      "Settled outside Razorpay — the gateway cannot return this money. Pay the buyer back " +
+      "through the channel that collected it, then mark this refund settled.";
+    const settled = await settleById(refund.id, "FAILED", message, now);
+    return {
+      ...base,
+      outcome: "FAILED",
+      status: settled?.status ?? "FAILED",
+      retryable: false,
+      message,
     };
   }
 
