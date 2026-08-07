@@ -1504,6 +1504,24 @@ export type OrderDeliveryContext = {
   buyerPhone: string | null;
   totalPaise: number;
   ticketIds: string[];
+  /**
+   * Set only when this delivery is a **deliberate resend** — the organizer pressing the button
+   * on `/dashboard/orders/[id]`, not the automatic send after a payment commits. Null on the
+   * money path.
+   *
+   * It exists because of how the AgentMail `Idempotency-Key` is built. `deliverOrder()` keys on
+   * `order-{id}-{sha256(body)}` so that a *corrective* resend gets through while a
+   * retry-after-timeout stays deduped — but the corollary is that resending the **same** email
+   * inside the 24h key lifetime is silently swallowed by AgentMail, and `fulfillOrder()` still
+   * returns `delivered: true`. A "Resend" button on top of that reports success and sends
+   * nothing, which is strictly worse than having no button.
+   *
+   * So a resend must change the body. This timestamp is rendered into the email, which changes
+   * the hash, which changes the key. It is second-granular on purpose: two clicks within the
+   * same second are a double-click and *should* collapse into one email; two clicks a minute
+   * apart are two deliberate requests and must both send.
+   */
+  resendAt?: Date | null;
 };
 
 export type DeliveryOutcome = { ok: true } | { ok: false; error: string };
@@ -1601,7 +1619,10 @@ export type FulfillResult = {
  *   - **It is safe to re-run.** `POST /api/admin/retry-delivery` calls it again; the tickets
  *     already exist and are already valid at `/t/[token]` regardless of the outcome.
  */
-export async function fulfillOrder(orderId: string): Promise<FulfillResult> {
+export async function fulfillOrder(
+  orderId: string,
+  opts?: { resendAt?: Date | null }
+): Promise<FulfillResult> {
   try {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
@@ -1641,6 +1662,7 @@ export async function fulfillOrder(orderId: string): Promise<FulfillResult> {
       buyerPhone: order.buyerPhone,
       totalPaise: order.totalPaise,
       ticketIds: order.tickets.map((t) => t.id),
+      resendAt: opts?.resendAt ?? null,
     });
 
     if (outcome.ok) {
@@ -1661,6 +1683,89 @@ export async function fulfillOrder(orderId: string): Promise<FulfillResult> {
     }
     return { delivered: false, error: message, attempted: true };
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// resendOrderDelivery — the organizer-facing button behind POST /api/orders/[id]/resend
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ResendFailureReason =
+  | "ORDER_NOT_FOUND"
+  | "ORDER_NOT_PAID"
+  | "NO_TICKETS"
+  | "DELIVERY_FAILED";
+
+export type ResendDeliveryResult =
+  | { ok: true; toEmail: string; resentAt: Date }
+  | { ok: false; reason: ResendFailureReason; message: string };
+
+/**
+ * Re-send a paid order's ticket email, at an organizer's request.
+ *
+ * This is the operator-facing half of the gap PRODUCTION-HARDENING §1.2 records: `fulfillOrder()`
+ * has always been safe to re-run, but nothing exposed it, so a ticket that failed to send stayed
+ * unsent until somebody queried the database.
+ *
+ * Three properties worth stating, because each one is a decision:
+ *
+ *   - **Org-scoped by the same rule as every other read.** The order id is caller-supplied, so
+ *     it is paired with `orgId` in the lookup and a foreign id is `ORDER_NOT_FOUND`, never a 403
+ *     that would confirm the order exists.
+ *   - **It mints nothing and moves no money.** It is `fulfillOrder()` on an order whose tickets
+ *     already exist. The seat count, the fee ledger and every `Ticket` row are untouched, which
+ *     is why this is MANAGER-level rather than OWNER-level like a refund.
+ *   - **It stamps the send** (see `OrderDeliveryContext.resendAt`) so the email body genuinely
+ *     differs from the one already delivered. Without that the send is deduped at AgentMail and
+ *     the button lies.
+ */
+export async function resendOrderDelivery(input: {
+  orderId: string;
+  orgId: string;
+  /** Injectable for tests; defaults to now. */
+  at?: Date;
+}): Promise<ResendDeliveryResult> {
+  const order = await prisma.order.findFirst({
+    where: { id: input.orderId, orgId: input.orgId },
+    select: {
+      id: true,
+      status: true,
+      buyerEmail: true,
+      _count: { select: { tickets: true } },
+    },
+  });
+
+  if (!order) {
+    return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+  }
+  if (order.status !== "PAID") {
+    return {
+      ok: false,
+      reason: "ORDER_NOT_PAID",
+      message: "Only a paid order has tickets to send.",
+    };
+  }
+  // Belt and braces: a PAID order always has tickets, because minting shares a transaction with
+  // the status flip. If that invariant ever breaks, say so rather than mailing an empty list.
+  if (order._count.tickets === 0) {
+    return {
+      ok: false,
+      reason: "NO_TICKETS",
+      message: "This order has no tickets to send.",
+    };
+  }
+
+  const at = input.at ?? new Date();
+  const result = await fulfillOrder(order.id, { resendAt: at });
+
+  if (!result.delivered) {
+    return {
+      ok: false,
+      reason: "DELIVERY_FAILED",
+      message: result.error ?? "Delivery failed",
+    };
+  }
+
+  return { ok: true, toEmail: order.buyerEmail, resentAt: at };
 }
 
 async function recordDelivery(orderId: string, error: string | null): Promise<void> {

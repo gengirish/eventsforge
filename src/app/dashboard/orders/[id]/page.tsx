@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { loadDashboard, loadOrder } from "@/components/dashboard/data";
 import { formatDateTime, formatPaise } from "@/components/format";
+import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
 import {
   NoAccessPanel,
@@ -151,6 +152,8 @@ export default async function OrderDetailPage({ params }: Props) {
           </div>
         </CardContent>
       </Card>
+
+      <DeliveryPanel order={order} />
 
       <RefundPanel order={order} isOwner={isOwner} />
     </div>

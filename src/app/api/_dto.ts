@@ -495,3 +495,19 @@ export type EventManifestDeltaDto = {
   revoked: ManifestRevocationDto[];
   signature: string;
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Orders
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * POST /api/orders/[id]/resend — what actually went out.
+ *
+ * `toEmail` is echoed back deliberately: the organizer pressing "Resend" is usually acting on
+ * "they didn't get it", and the single most common cause is that the address on the order is not
+ * the address they are checking. Showing it turns a blind retry into a diagnosis.
+ */
+export type OrderResendDto = {
+  toEmail: string;
+  resentAt: string;
+};

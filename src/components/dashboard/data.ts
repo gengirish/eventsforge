@@ -165,6 +165,11 @@ export type OrderDetail = {
   refundedPaise: number;
   paidAt: string | null;
   createdAt: string;
+  /** When the ticket email last went out. Null means it never has — including for an order whose
+   * delivery failed, since `fulfillOrder()` only sets this on success. */
+  deliveredAt: string | null;
+  /** The last delivery failure, verbatim from `Order.deliveryError`. Null once a send succeeds. */
+  deliveryError: string | null;
   eventId: string;
   eventTitle: string;
   eventSlug: string;
@@ -246,6 +251,8 @@ export async function loadOrder(
     refundedPaise: order.refundedPaise,
     paidAt: order.paidAt ? order.paidAt.toISOString() : null,
     createdAt: order.createdAt.toISOString(),
+    deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null,
+    deliveryError: order.deliveryError,
     eventId: order.event.id,
     eventTitle: order.event.title,
     eventSlug: order.event.slug,

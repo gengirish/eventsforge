@@ -115,6 +115,25 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         ? `Your ticket for ${event.title}`
         : `Your ${tickets.length} tickets for ${event.title}`;
 
+    /*
+     * The resend notice. Two jobs, and the second is the load-bearing one.
+     *
+     * For the recipient: a second copy of a ticket email is confusing, and this says why it
+     * arrived and that the earlier one is equally valid — the links are identical.
+     *
+     * For the system: this line is what makes `idempotencyKey` below differ from the key of the
+     * email already delivered. AgentMail dedupes on that key for 24h, so without a body change a
+     * resend inside a day is accepted, silently dropped, and still reported as delivered. See
+     * `OrderDeliveryContext.resendAt` for why the stamp carries seconds.
+     */
+    const resendNotice = ctx.resendAt
+      ? `Resent on ${new Intl.DateTimeFormat("en-IN", {
+          timeZone: event.timezone,
+          dateStyle: "medium",
+          timeStyle: "medium",
+        }).format(ctx.resendAt)} at your organiser's request. If you already have this email, either copy works — it is the same ticket.`
+      : null;
+
     const text = [
       `Hi ${ctx.buyerName},`,
       ``,
@@ -132,6 +151,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
       `without a connection.`,
       ``,
       `Keep these links private; each one is a ticket.`,
+      ...(resendNotice ? [``, resendNotice] : []),
       org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
       ``,
       `— ${org?.name ?? "EventsForge"}`,
@@ -147,6 +167,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
       links,
       orgName: org?.name ?? "EventsForge",
       supportEmail: org?.supportEmail ?? null,
+      resendNotice,
     });
 
     const result = await notify(
@@ -211,6 +232,7 @@ function renderHtml(v: {
   links: { url: string; label: string }[];
   orgName: string;
   supportEmail: string | null;
+  resendNotice: string | null;
 }): string {
   const esc = (s: string) =>
     s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -260,6 +282,7 @@ function renderHtml(v: {
         Open the link on your phone and show the QR code at the door. Screenshot it — it works without a connection.
         Keep these links private; each one is a ticket.
       </p>
+      ${v.resendNotice ? `<p style="margin:16px 0 0;padding:12px 14px;background:#0a0b1e;border:1px solid #23263a;border-radius:10px;font:400 13px/1.6 ${FONT};color:#a8b0c0;">${esc(v.resendNotice)}</p>` : ""}
       ${v.supportEmail ? `<p style="margin:12px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">Questions? <a href="mailto:${esc(v.supportEmail)}" style="color:#a685ff;">${esc(v.supportEmail)}</a></p>` : ""}
       <p style="margin:20px 0 0;font:600 13px/1.6 ${FONT};color:#e5e7eb;">— ${esc(v.orgName)}</p>
     </td></tr>
