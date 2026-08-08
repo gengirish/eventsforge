@@ -2,12 +2,16 @@ import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireScannerAccess, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getSigningKeys } from "@/lib/tickets";
+import { getSigningKeys, manifestHmacFor } from "@/lib/tickets";
 import { firstIssueMessage, manifestDeltaQuerySchema } from "@/lib/validations";
-import type { EventManifestDeltaDto, ManifestRevocationDto } from "@/app/api/_dto";
+import type {
+  EventManifestDeltaDto,
+  ManifestRevocationDto,
+  ManifestTicketDto,
+} from "@/app/api/_dto";
 
 /**
- * GET /api/events/[id]/manifest/delta?since=<parent manifest's issuedAt> — revocations only.
+ * GET /api/events/[id]/manifest/delta?since=<parent manifest's issuedAt> — revocations and renames.
  * PLAN-REFUNDS-SCANNER.md §S3.
  *
  * The stale-manifest problem stated honestly: a ticket refunded *after* a scanner downloaded
@@ -67,8 +71,41 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     status: t.status as "REFUNDED" | "VOIDED",
   }));
 
+  /*
+   * Renames — a ticket that changed hands since `since`.
+   *
+   * Without this, door staff running a manifest downloaded before the hand-over see the previous
+   * holder's name while a different person stands in front of them. The ticket itself scans
+   * fine (the QR is keyed on the ticket id and survives a transfer), so the failure is purely
+   * human: staff are told to check the name, the name is wrong, and they turn away someone
+   * holding a valid ticket.
+   *
+   * Scoped by a CLAIMED transfer rather than by `Ticket.updatedAt`: a check-in bumps updatedAt
+   * too, so during an event that predicate would return most of the list on every reconnect.
+   */
+  const renamedRows = await prisma.ticket.findMany({
+    where: {
+      eventId,
+      status: "ISSUED",
+      transfers: { some: { status: "CLAIMED", claimedAt: { gt: since } } },
+    },
+    select: { id: true, code: true, attendeeName: true, ticketType: { select: { name: true } } },
+    orderBy: { id: "asc" },
+    take: DELTA_LIMIT,
+  });
+
+  const renamed: ManifestTicketDto[] = renamedRows.map((t) => ({
+    id: t.id,
+    // Unchanged by a transfer — same ticket id, same signature. Recomputed from the one shared
+    // helper so it cannot drift from what the parent manifest emitted for this ticket.
+    hmac: manifestHmacFor(t.id, signingKey.version),
+    code: t.code,
+    name: t.attendeeName,
+    tierName: t.ticketType.name,
+  }));
+
   const issuedAt = new Date().toISOString();
-  const unsigned = { eventId, keyVersion: signingKey.version, issuedAt, revoked };
+  const unsigned = { eventId, keyVersion: signingKey.version, issuedAt, revoked, renamed };
 
   return apiOk<EventManifestDeltaDto>({
     ...unsigned,

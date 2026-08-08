@@ -138,12 +138,27 @@ enum NotificationType {
   EVENT_CANCELLED
   REFUND_ISSUED
   ORGANIZER_DAILY_SALES
+  /// Sent to the incoming holder: carries the claim link. The ticket has NOT moved yet.
+  TICKET_TRANSFER_REQUESTED
+  /// Sent to both sides once the claim lands. The old link is dead by the time this goes out.
+  TICKET_TRANSFER_COMPLETED
+  /// Sent to the incoming holder when the sender or an organizer withdraws the offer.
+  TICKET_TRANSFER_CANCELLED
   CUSTOM
 }
 
 enum SettlementStatus {
   PENDING
   SETTLED
+}
+
+/// Lifecycle of a ticket hand-over. Every terminal state is reached by a conditional UPDATE
+/// gated on `PENDING`, so a replayed claim link is a no-op rather than a second move.
+enum TicketTransferStatus {
+  PENDING
+  CLAIMED
+  CANCELLED
+  EXPIRED
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -204,6 +219,7 @@ model Organization {
   promoCodes    PromoCode[]
   notifications NotificationLog[]
   settlements   Settlement[]
+  transfers     TicketTransfer[]
 
   @@index([slug])
 }
@@ -221,7 +237,8 @@ model Admin {
   lastActiveAt DateTime? @db.Timestamptz(3)
   createdAt    DateTime  @default(now()) @db.Timestamptz(3)
 
-  checkIns Ticket[] @relation("CheckedInBy")
+  checkIns           Ticket[]         @relation("CheckedInBy")
+  initiatedTransfers TicketTransfer[] @relation("TransferInitiatedBy")
 
   @@unique([orgId, email])
   @@index([orgId])
@@ -299,6 +316,7 @@ model Event {
   holds       Hold[]
   promoCodes  PromoCode[]
   settlements Settlement[]
+  transfers   TicketTransfer[]
 
   @@index([orgId])
   @@index([status, startsAt])
@@ -544,7 +562,8 @@ model Ticket {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  answers RegistrationAnswer[]
+  answers   RegistrationAnswer[]
+  transfers TicketTransfer[]
 
   @@index([eventId, status])
   @@index([orderId])
@@ -715,4 +734,69 @@ model NotificationPreference {
   emailOptOut   Boolean  @default(false)
   whatsappOptIn Boolean  @default(false)
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+}
+
+/// A ticket hand-over: the original holder cannot attend and passes their admission to
+/// somebody else. Two-step on purpose — raising one does **not** touch the ticket.
+///
+/// The ticket only moves when the incoming holder claims it, and until then the original
+/// remains valid and scannable. The opposite ordering (void now, hand over later) means an
+/// ignored transfer email strands a paid seat that nobody can use and nobody notices.
+///
+/// **The QR survives a transfer.** Its payload is `{keyVersion}.{ticketId}.{HMAC}` — keyed on
+/// the ticket id and carrying no PII — so mutating this ticket in place keeps the signature
+/// valid and an already-downloaded scanner manifest still recognises it. Voiding and re-issuing
+/// would mint an id the manifest has never seen, and the door would refuse a legitimate
+/// attendee while offline. That is why transfer is a mutation, not a re-issue.
+///
+/// The displayed name is snapshotted into the manifest when it is cut, so `manifest/delta` also
+/// carries renames and the scanner folds them in on reconnect. A scanner that has had no signal
+/// since before the claim still shows the previous holder's name; the ticket scans green anyway.
+model TicketTransfer {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  eventId String
+  event   Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  ticketId String
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  /// Bearer credential for /transfer/[claimToken]. 32 random bytes, base64url — the same shape
+  /// and the same reasoning as Ticket.token. Whoever holds it can claim the ticket, so it is
+  /// mailed to the incoming holder's address and nowhere else.
+  claimToken String @unique
+
+  status TicketTransferStatus @default(PENDING)
+
+  /// Where the claim link was sent. Lowercased at the call site so the same inbox is one value.
+  toEmail String
+  toName  String?
+
+  /// Who held it when the transfer was raised. Snapshotted because the claim **overwrites**
+  /// Ticket.attendeeName/Email — without this the audit trail is destroyed by the very
+  /// operation it exists to record, and a door dispute has nothing to appeal to.
+  fromName  String
+  fromEmail String?
+
+  /// Null when the holder raised it themselves from /t/[token]; set when an organizer did it
+  /// for them from the dashboard.
+  initiatedByAdminId String?
+  initiatedByAdmin   Admin?  @relation("TransferInitiatedBy", fields: [initiatedByAdminId], references: [id], onDelete: SetNull)
+
+  /// min(now + 7 days, event end). A claim link that outlives the event is a support ticket
+  /// waiting to happen.
+  expiresAt   DateTime  @db.Timestamptz(3)
+  claimedAt   DateTime? @db.Timestamptz(3)
+  cancelledAt DateTime? @db.Timestamptz(3)
+  /// Why it ended, for the dashboard and for anyone reading the row later.
+  note        String?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([ticketId])
+  @@index([orgId, status])
+  @@index([eventId, status])
+  @@index([claimToken])
 }

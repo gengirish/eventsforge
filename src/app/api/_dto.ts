@@ -494,12 +494,22 @@ export type ManifestRevocationDto = {
   status: "REFUNDED" | "VOIDED";
 };
 
-/** GET /api/events/[id]/manifest/delta?since=... — revocations only. */
+/** GET /api/events/[id]/manifest/delta?since=... — revocations and renames. */
 export type EventManifestDeltaDto = {
   eventId: string;
   keyVersion: string;
   issuedAt: string;
   revoked: ManifestRevocationDto[];
+  /**
+   * Entries whose displayed details changed since `since` — today, only a ticket that changed
+   * hands via `TicketTransfer`.
+   *
+   * Full `ManifestTicketDto` entries rather than a `{id, name}` patch, so the scanner can fold
+   * them in with the same upsert-by-id it already uses for additions (`applyDelta`). A bespoke
+   * patch shape would be a second merge path to keep correct, and the door is the worst place
+   * to discover that only one of them was.
+   */
+  renamed: ManifestTicketDto[];
   signature: string;
 };
 

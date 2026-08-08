@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { loadDashboard, loadOrder } from "@/components/dashboard/data";
 import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
+import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
 import {
   NoAccessPanel,
@@ -125,6 +126,7 @@ export default async function OrderDetailPage({ params }: Props) {
                   <TableHead>Status</TableHead>
                   <TableHead>Checked in</TableHead>
                   <TableHead className="text-right">Price</TableHead>
+                  <TableHead>Transfer</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -145,6 +147,9 @@ export default async function OrderDetailPage({ params }: Props) {
                       {t.checkedInAt ? formatDateTime(t.checkedInAt, order.eventTimezone) : "—"}
                     </TableCell>
                     <TableCell className="numeric text-right">{formatPaise(t.unitPricePaise)}</TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <TicketTransfer ticket={t} timezone={order.eventTimezone} />
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

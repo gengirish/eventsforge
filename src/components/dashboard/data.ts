@@ -155,6 +155,9 @@ export type OrderTicketRow = {
   checkedInAt: string | null;
   tierName: string;
   unitPricePaise: number;
+  /** The live hand-over offer on this ticket, if any. Null covers "never had one" and "the last
+   * one is over" — a terminal transfer is history, not something to act on. */
+  pendingTransfer: { toEmail: string; expiresAt: string } | null;
 };
 
 export type OrderDetail = {
@@ -300,7 +303,16 @@ export async function loadOrder(
       event: { select: { id: true, title: true, slug: true, timezone: true } },
       tickets: {
         orderBy: { id: "asc" },
-        include: { ticketType: { select: { name: true } } },
+        include: {
+          ticketType: { select: { name: true } },
+          // Only the live offer. Terminal rows are history and must not render as an action.
+          transfers: {
+            where: { status: "PENDING" },
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            select: { toEmail: true, expiresAt: true },
+          },
+        },
       },
       items: { select: { ticketTypeId: true, unitPricePaise: true, tierNameSnapshot: true } },
     },
@@ -338,6 +350,12 @@ export async function loadOrder(
       checkedInAt: t.checkedInAt ? t.checkedInAt.toISOString() : null,
       tierName: t.ticketType.name,
       unitPricePaise: priceByTier.get(t.ticketTypeId) ?? 0,
+      pendingTransfer: t.transfers[0]
+        ? {
+            toEmail: t.transfers[0].toEmail,
+            expiresAt: t.transfers[0].expiresAt.toISOString(),
+          }
+        : null,
     })),
   };
 }

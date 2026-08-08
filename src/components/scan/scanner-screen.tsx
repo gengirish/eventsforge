@@ -255,9 +255,16 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
    *
    * A ticket refunded *after* the list downloaded still verifies offline and still reads green.
    * That is unavoidable in an offline-first scanner, so it is narrowed rather than hidden:
-   * every time signal returns, ask what has been revoked since this list was cut. It costs one
-   * small request and shrinks the window from "the whole shift" to "since the last time this
-   * phone had a bar of signal".
+   * every time signal returns, ask what has changed since this list was cut. It costs one small
+   * request and shrinks the window from "the whole shift" to "since the last time this phone had
+   * a bar of signal".
+   *
+   * Two kinds of change come back. **Revocations** are the safety-critical ones. **Renames** are
+   * tickets that changed hands since the download: the QR still matches (it is keyed on the
+   * ticket id and survives a transfer), but the cached entry still shows the previous holder's
+   * name — so staff told to check the name against the person would turn away someone holding a
+   * perfectly valid ticket. They are folded in with the same upsert `applyDelta` already does
+   * for additions.
    */
   const deltaSync = useCallback(async (current: ScannerSession, since: string) => {
     const res = await fetch(
@@ -267,8 +274,9 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.success) return;
     const revoked: { id: string }[] = body.data?.revoked ?? [];
-    if (revoked.length) {
-      await applyDelta(current.eventId, [], revoked.map((r) => r.id));
+    const renamed: ManifestTicketDto[] = body.data?.renamed ?? [];
+    if (revoked.length || renamed.length) {
+      await applyDelta(current.eventId, renamed, revoked.map((r) => r.id));
     }
   }, []);
 

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireScannerAccess, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getSigningKeys, signTicketQr } from "@/lib/tickets";
+import { getSigningKeys, manifestHmacFor } from "@/lib/tickets";
 import { firstIssueMessage, manifestQuerySchema } from "@/lib/validations";
 import type { EventManifestDto, ManifestTicketDto } from "@/app/api/_dto";
 
@@ -37,10 +37,6 @@ type Ctx = { params: Promise<{ id: string }> };
 /** Matches the PIN token TTL (`src/lib/auth.ts`) — both are reasonable "before you need
  * connectivity again" windows for the same offline-first door device. */
 const MANIFEST_TTL_SECONDS = 12 * 60 * 60;
-
-/** ~144 bits of the full base64url SHA-256 digest — enough to make a forged entry infeasible
- * while keeping the per-ticket payload small (PLAN-REFUNDS-SCANNER.md §S3's size note). */
-const HMAC_TRUNC_CHARS = 24;
 
 const MANIFEST_TICKET_SELECT = {
   id: true,
@@ -86,7 +82,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
 
   const tickets: ManifestTicketDto[] = page.map((ticket) => ({
     id: ticket.id,
-    hmac: qrHmacFor(ticket.id, signingKey.version),
+    hmac: manifestHmacFor(ticket.id, signingKey.version),
     code: ticket.code,
     name: ticket.attendeeName,
     tierName: ticket.ticketType.name,
@@ -107,25 +103,6 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     signature: signManifest(signingKey.secret, unsigned),
   });
 });
-
-/**
- * `signTicketQr()` returns the full `{version}.{ticketId}.{hmac}` payload, keyed by whichever
- * key currently signs (the first configured one) — the same key this route names as
- * `keyVersion`, so the two never disagree. Truncated for size; the manifest signature below is
- * what actually protects the list from tampering, this is only the per-ticket match key.
- */
-function qrHmacFor(ticketId: string, expectedVersion: string): string {
-  const signed = signTicketQr(ticketId);
-  // Unreachable in practice — a key was just confirmed present above — but fail loudly rather
-  // than ship a ticket entry with a blank hmac if that invariant is ever broken.
-  if (!signed) throw new Error("Ticket signing key vanished mid-request");
-  const parts = signed.split(".");
-  const hmac = parts[2];
-  if (parts[0] !== expectedVersion || !hmac) {
-    throw new Error("Ticket signing produced an unexpected payload shape");
-  }
-  return hmac.slice(0, HMAC_TRUNC_CHARS);
-}
 
 /** Deterministic JSON (the object literal's key order is fixed at every call site in this
  * file), so the same manifest content always signs to the same value. */

@@ -2,6 +2,7 @@ import type { NotificationChannel, NotificationType } from "@prisma/client";
 import { isAgentMailConfigured, sendEmail } from "@/lib/agentmail";
 import { formatPaise } from "@/components/format";
 import { prisma } from "@/lib/prisma";
+import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 
 /**
  * The single orchestrator for outbound attendee communication. CLAUDE.md, "Notifications":
@@ -329,5 +330,255 @@ async function finishLog(
     });
   } catch (err) {
     console.error("[notify] could not finalise NotificationLog", err);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Ticket transfers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The claim link, to the incoming holder. **The ticket has not moved yet.**
+ *
+ * This email is entirely a link, so it goes through `unusableBaseUrl()` for the same reason
+ * ticket delivery does — a claim link pointing at localhost is dead and indistinguishable from a
+ * live one until it is tapped.
+ *
+ * Returns whether it sent, unlike the other notifiers here. The caller needs to know: a transfer
+ * whose claim email never arrived is an offer nobody can accept, and the sender should be told
+ * rather than left believing it is on its way.
+ */
+export async function notifyTransferRequested(input: {
+  orgId: string;
+  transferId: string;
+  ticketId: string;
+  claimToken: string;
+  toEmail: string;
+  toName?: string | null;
+  fromName: string;
+  eventTitle: string;
+  eventWhen: string;
+  eventWhere: string;
+  expiresAt: Date;
+  timezone: string;
+}): Promise<{ sent: boolean; error: string | null }> {
+  try {
+    const base = siteUrl();
+    const unusable = unusableBaseUrl(base);
+    if (unusable) return { sent: false, error: unusable };
+
+    const link = `${base}/transfer/${input.claimToken}`;
+    const org = await prisma.organization.findUnique({
+      where: { id: input.orgId },
+      select: { name: true, supportEmail: true },
+    });
+    const until = new Intl.DateTimeFormat("en-IN", {
+      timeZone: input.timezone,
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(input.expiresAt);
+
+    const subject = `${input.fromName} has passed you a ticket for ${input.eventTitle}`;
+    const text = [
+      `Hi${input.toName ? ` ${input.toName}` : ""},`,
+      ``,
+      `${input.fromName} cannot attend ${input.eventTitle} and has offered you their ticket.`,
+      ``,
+      `When: ${input.eventWhen}`,
+      `Where: ${input.eventWhere}`,
+      ``,
+      `Claim it here — you will be asked for your name and a few details:`,
+      `  ${link}`,
+      ``,
+      `This link expires ${until}. Until you claim it, the ticket stays with ${input.fromName}.`,
+      ``,
+      `Keep this link private; whoever opens it gets the ticket.`,
+      org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
+      ``,
+      `— ${org?.name ?? "EventsForge"}`,
+    ].join("\n");
+
+    const result = await notify(
+      {
+        orgId: input.orgId,
+        name: input.toName ?? null,
+        email: input.toEmail,
+        phone: null,
+        whatsappOptIn: false,
+      },
+      "TICKET_TRANSFER_REQUESTED",
+      {
+        subject,
+        text,
+        // Keyed on the transfer row. A re-offer to the same person after a withdrawal is a new
+        // row and therefore a new key, so it genuinely sends.
+        idempotencyKey: `transfer-req-${input.transferId}`,
+      },
+      { ticketId: input.ticketId }
+    );
+
+    if (!result.delivered) {
+      const reason = result.outcomes.map((o) => `${o.channel}: ${o.error ?? "failed"}`).join("; ");
+      return { sent: false, error: reason || "No channel delivered" };
+    }
+    return { sent: true, error: null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[notify] notifyTransferRequested failed for ${input.transferId}`, err);
+    return { sent: false, error: message };
+  }
+}
+
+/**
+ * Both sides, after the claim lands.
+ *
+ * The outgoing holder is told **because their link is already dead** — silently revoking
+ * somebody's ticket and letting them discover it at the door is the failure this prevents. The
+ * incoming holder gets their wallet link, which is the actual ticket.
+ *
+ * Never throws: the ticket has already changed hands by the time this runs, and an email problem
+ * must not unwind that.
+ */
+export async function notifyTransferCompleted(input: {
+  orgId: string;
+  transferId: string;
+  ticketId: string;
+  ticketToken: string;
+  ticketCode: string;
+  eventTitle: string;
+  eventWhen: string;
+  eventWhere: string;
+  toEmail: string;
+  toName: string;
+  fromEmail: string | null;
+  fromName: string;
+}): Promise<void> {
+  const base = siteUrl();
+  if (unusableBaseUrl(base)) {
+    console.error(
+      `[notify] TICKET_TRANSFER_COMPLETED for ${input.transferId}: unusable origin, not sent`
+    );
+    return;
+  }
+  const org = await prisma.organization
+    .findUnique({ where: { id: input.orgId }, select: { name: true, supportEmail: true } })
+    .catch(() => null);
+  const orgName = org?.name ?? "EventsForge";
+  const link = `${base}/t/${input.ticketToken}`;
+
+  try {
+    await notify(
+      {
+        orgId: input.orgId,
+        name: input.toName,
+        email: input.toEmail,
+        phone: null,
+        whatsappOptIn: false,
+      },
+      "TICKET_TRANSFER_COMPLETED",
+      {
+        subject: `Your ticket for ${input.eventTitle}`,
+        text: [
+          `Hi ${input.toName},`,
+          ``,
+          `The ticket ${input.fromName} offered you for ${input.eventTitle} is now yours.`,
+          ``,
+          `When: ${input.eventWhen}`,
+          `Where: ${input.eventWhere}`,
+          `Ticket: ${input.ticketCode}`,
+          ``,
+          `Open this on your phone and show the QR code at the door:`,
+          `  ${link}`,
+          ``,
+          `Screenshot it — it works without a connection. Keep it private; it is your ticket.`,
+          org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
+          ``,
+          `— ${orgName}`,
+        ].join("\n"),
+        idempotencyKey: `transfer-done-to-${input.transferId}`,
+      },
+      { ticketId: input.ticketId }
+    );
+  } catch (err) {
+    console.error(`[notify] transfer-completed (incoming) failed for ${input.transferId}`, err);
+  }
+
+  if (!input.fromEmail) return;
+  try {
+    await notify(
+      {
+        orgId: input.orgId,
+        name: input.fromName,
+        email: input.fromEmail,
+        phone: null,
+        whatsappOptIn: false,
+      },
+      "TICKET_TRANSFER_COMPLETED",
+      {
+        subject: `You transferred your ticket for ${input.eventTitle}`,
+        text: [
+          `Hi ${input.fromName},`,
+          ``,
+          `${input.toName} has claimed your ticket for ${input.eventTitle}.`,
+          ``,
+          `Your old ticket link no longer works, and ${input.toName} will be admitted in your`,
+          `place. If this was not you, reply to this email straight away.`,
+          org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
+          ``,
+          `— ${orgName}`,
+        ].join("\n"),
+        idempotencyKey: `transfer-done-from-${input.transferId}`,
+      },
+      { ticketId: input.ticketId }
+    );
+  } catch (err) {
+    console.error(`[notify] transfer-completed (outgoing) failed for ${input.transferId}`, err);
+  }
+}
+
+/**
+ * The offer was withdrawn before it was claimed. Tells the invitee, so a dead link is explained
+ * rather than merely broken.
+ */
+export async function notifyTransferCancelled(input: {
+  orgId: string;
+  transferId: string;
+  ticketId: string;
+  toEmail: string;
+  toName: string | null;
+  fromName: string;
+  eventTitle: string;
+}): Promise<void> {
+  try {
+    const org = await prisma.organization.findUnique({
+      where: { id: input.orgId },
+      select: { name: true, supportEmail: true },
+    });
+    await notify(
+      {
+        orgId: input.orgId,
+        name: input.toName,
+        email: input.toEmail,
+        phone: null,
+        whatsappOptIn: false,
+      },
+      "TICKET_TRANSFER_CANCELLED",
+      {
+        subject: `The ticket offer for ${input.eventTitle} was withdrawn`,
+        text: [
+          `Hi${input.toName ? ` ${input.toName}` : ""},`,
+          ``,
+          `${input.fromName} has withdrawn the ticket they offered you for ${input.eventTitle}.`,
+          `The claim link no longer works.`,
+          org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
+          ``,
+          `— ${org?.name ?? "EventsForge"}`,
+        ].join("\n"),
+        idempotencyKey: `transfer-cancelled-${input.transferId}`,
+      },
+      { ticketId: input.ticketId }
+    );
+  } catch (err) {
+    console.error(`[notify] notifyTransferCancelled failed for ${input.transferId}`, err);
   }
 }

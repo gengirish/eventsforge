@@ -5,6 +5,8 @@ import QRCode from "qrcode";
 import { CalendarDays, CircleCheck, Clock, MapPin, Video } from "lucide-react";
 import { formatDayBlock, formatEventWindow, zoneLabel } from "@/components/format";
 import { loadWalletTicket, type WalletTicket } from "@/components/public/ticket-data";
+import { TransferPanel } from "@/components/public/transfer-panel";
+import { pendingTransferForTicket } from "@/lib/transfers";
 import { PublicShell } from "@/components/public/site-chrome";
 import { VenueMap } from "@/components/public/venue-map";
 import { getCity } from "@/lib/constants";
@@ -56,6 +58,8 @@ export default async function TicketPage({ params }: Props) {
   const { token } = await params;
   const ticket = await loadWalletTicket(token);
   if (!ticket) notFound();
+
+  const pending = await pendingTransferForTicket(ticket.id);
 
   const when = formatDayBlock(ticket.event.startsAt, ticket.event.timezone);
   const valid = ticket.status === "ISSUED" && !ticket.event.cancelled;
@@ -140,6 +144,20 @@ export default async function TicketPage({ params }: Props) {
         </div>
 
         <Where ticket={ticket} />
+
+        <TransferPanel
+          ticketToken={token}
+          pending={
+            pending
+              ? {
+                  toEmail: pending.toEmail,
+                  expiresAt: pending.expiresAt.toISOString(),
+                  byOrganizer: pending.byOrganizer,
+                }
+              : null
+          }
+          disabledReason={transferDisabledReason(ticket)}
+        />
 
         <p className="text-center text-xs text-[var(--ink-muted)]">
           Keep this link private — it is the ticket.
@@ -349,4 +367,19 @@ async function renderQr(ticketId: string): Promise<string | null> {
     console.error("[t/[token]] QR generation failed", err);
     return null;
   }
+}
+
+/**
+ * Why this ticket cannot be handed on, or null when it can.
+ *
+ * Mirrors the guards in `initiateTransfer()`. Rendering a control the API would refuse is worse
+ * than rendering an explanation — especially "already scanned", which the holder needs to
+ * understand rather than retry.
+ */
+function transferDisabledReason(ticket: WalletTicket): string | null {
+  if (ticket.checkedInAt) return "This ticket has been scanned, so it can no longer be transferred.";
+  if (ticket.status !== "ISSUED") return "This ticket is no longer live, so it cannot be transferred.";
+  if (ticket.event.cancelled) return "This event was cancelled.";
+  if (new Date(ticket.event.endsAt) <= new Date()) return "This event has finished.";
+  return null;
 }

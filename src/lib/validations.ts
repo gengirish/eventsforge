@@ -647,3 +647,65 @@ export const orderListQuerySchema = z.object({
 });
 
 export type OrderListQuery = z.infer<typeof orderListQuerySchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Ticket transfers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A recipient address. Lowercased at the lib boundary, not here, so both surfaces agree. */
+const transferEmailSchema = z
+  .string()
+  .trim()
+  .min(3, "Enter an email address")
+  .max(254, "That email address is too long")
+  .email("Enter a valid email address");
+
+/**
+ * The holder's own bearer token, from `/t/[token]`.
+ *
+ * This *is* the authorization for the attendee-driven paths — attendees have no accounts
+ * (BLUEPRINT §2) and the token in their URL is the credential the wallet page already runs on.
+ * Length-bounded so a junk value is rejected before it reaches a database lookup.
+ */
+const ticketTokenSchema = z
+  .string()
+  .trim()
+  .min(20, "Invalid ticket link")
+  .max(200, "Invalid ticket link");
+
+/** POST /api/transfers — the holder offers their ticket to someone else. */
+export const transferCreateSchema = z.object({
+  ticketToken: ticketTokenSchema,
+  toEmail: transferEmailSchema,
+  toName: z.string().trim().max(120).optional().nullable(),
+});
+export type TransferCreateInput = z.infer<typeof transferCreateSchema>;
+
+/** POST /api/tickets/[id]/transfer — an organizer does it on the holder's behalf. */
+export const transferCreateByOrganizerSchema = z.object({
+  toEmail: transferEmailSchema,
+  toName: z.string().trim().max(120).optional().nullable(),
+});
+export type TransferCreateByOrganizerInput = z.infer<typeof transferCreateByOrganizerSchema>;
+
+/** POST /api/transfers/withdraw — the holder changes their mind before it is claimed. */
+export const transferWithdrawSchema = z.object({
+  ticketToken: ticketTokenSchema,
+});
+export type TransferWithdrawInput = z.infer<typeof transferWithdrawSchema>;
+
+/**
+ * POST /api/transfers/claim — the incoming holder accepts.
+ *
+ * `answers` is deliberately `unknown`: it is keyed by `RegistrationField.id` and its per-field
+ * shapes are generated at request time by `src/lib/registration-forms.ts` from the event's own
+ * field list. Re-describing them here would be a second source of truth that drifts, and
+ * `claimTransfer()` validates against the live definitions before anything is written.
+ */
+export const transferClaimSchema = z.object({
+  claimToken: z.string().trim().min(20, "Invalid transfer link").max(200, "Invalid transfer link"),
+  attendeeName: z.string().trim().min(1, "Enter your name").max(120, "That name is too long"),
+  attendeePhone: z.string().trim().max(20).optional().nullable(),
+  answers: z.unknown().optional(),
+});
+export type TransferClaimInput = z.infer<typeof transferClaimSchema>;

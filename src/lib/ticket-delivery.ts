@@ -3,6 +3,7 @@ import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
 import { notify } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
+import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 
 /**
  * The delivery implementation `fulfillOrder()` calls after a payment commits — the seam
@@ -19,40 +20,6 @@ import { prisma } from "@/lib/prisma";
  * the email stack — a checkout unit test that transitively imported an SDK would be paying for
  * a network client it does not use.
  */
-
-/** The base the ticket links are built on. Same variable the canonical URLs use. */
-function siteUrl(): string {
-  return (process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000").replace(/\/+$/, "");
-}
-
-/**
- * A ticket email is the one artefact a buyer keeps, and its only content of value is a link.
- * A link to `localhost` is not a degraded email — it is a dead one, and the buyer has no way
- * to tell it apart from a real one until they tap it.
- *
- * `NEXT_PUBLIC_APP_URL` falls back to `http://localhost:3000` for local development, which is
- * right for rendering pages and catastrophic for sending mail. This turns that into a visible
- * delivery failure instead of a silent bad send.
- *
- * Not hypothetical: a manual `fulfillOrder()` retry run from a laptop mailed a real buyer a
- * `http://localhost:3000/t/…` link. Nothing in the system objected, because from its point of
- * view the send succeeded. The order was marked delivered and the log row said SENT.
- *
- * Deliberately not gated on NODE_ENV. The machine that made that mistake was in development;
- * the recipient was not.
- */
-function unusableBaseUrl(base: string): string | null {
-  let host: string;
-  try {
-    host = new URL(base).hostname.toLowerCase();
-  } catch {
-    return `NEXT_PUBLIC_APP_URL is not a valid URL (${base})`;
-  }
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local")) {
-    return `refusing to email ticket links pointing at ${base} — set NEXT_PUBLIC_APP_URL to the public origin`;
-  }
-  return null;
-}
 
 /**
  * Send the buyer their tickets.

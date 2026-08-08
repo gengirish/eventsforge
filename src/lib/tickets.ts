@@ -157,3 +157,34 @@ export function verifyTicketQr(payload: string): QrVerifyResult {
 
   return { ok: true, ticketId, keyVersion: version };
 }
+
+/**
+ * ~144 bits of the full base64url SHA-256 digest — enough to make a forged entry infeasible
+ * while keeping the per-ticket manifest payload small (PLAN-REFUNDS-SCANNER.md S3's size note).
+ */
+export const MANIFEST_HMAC_CHARS = 24;
+
+/**
+ * The per-ticket match key carried in a scanner manifest.
+ *
+ * **One definition, deliberately.** The manifest ships this truncated digest and a QR carries
+ * the full 43-char one; the scanner compares a prefix. That asymmetry already shipped broken
+ * once — the client compared the two with `!==` and refused every genuine ticket at a real door,
+ * while its unit test stayed green on a fixture that used the same string on both sides.
+ *
+ * Now that the delta endpoint also emits manifest entries (for renames after a ticket transfer),
+ * there are two producers of this value. If they ever disagreed by a character, a transferred
+ * ticket would stop matching offline — the same failure, found at the same place, on the one
+ * attendee least able to explain it. So neither route computes it itself.
+ */
+export function manifestHmacFor(ticketId: string, expectedVersion: string): string {
+  const signed = signTicketQr(ticketId);
+  // Unreachable when a key is configured, but fail loudly rather than emit a blank hmac.
+  if (!signed) throw new Error("Ticket signing key vanished mid-request");
+  const parts = signed.split(".");
+  const hmac = parts[2];
+  if (parts[0] !== expectedVersion || !hmac) {
+    throw new Error("Ticket signing produced an unexpected payload shape");
+  }
+  return hmac.slice(0, MANIFEST_HMAC_CHARS);
+}
