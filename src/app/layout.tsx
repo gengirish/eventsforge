@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans, Source_Sans_3 } from "next/font/google";
 import "./globals.css";
 import { PwaRegister } from "@/components/pwa-register";
+import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE } from "@/lib/constants";
 
 // ClerkProvider is still deliberately NOT mounted here. Phase 1 mounts it around the
 // /dashboard, /sign-in and /sign-up segments instead, so `npm run build` keeps working on a
@@ -72,8 +73,28 @@ export const metadata: Metadata = {
     statusBarStyle: "black-translucent",
   },
   icons: {
-    icon: [{ url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" }],
+    icon: [
+      // 48 first, so a browser tab renders the small artwork rather than downscaling the 192
+      // and turning the monogram to mush.
+      { url: "/icons/favicon-48.png", sizes: "48x48", type: "image/png" },
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
     apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+  /**
+   * The site-level card. Routes that build their own `openGraph` must set an image themselves —
+   * Next replaces this object wholesale rather than merging into it, so this default covers
+   * `/`, `/dashboard/*` and anything else that does not override it, and nothing more.
+   */
+  openGraph: {
+    type: "website",
+    siteName: "EventsForge",
+    locale: "en_IN",
+    images: [{ url: OG_DEFAULT_IMAGE, alt: OG_DEFAULT_ALT }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    images: [OG_DEFAULT_IMAGE],
   },
 };
 

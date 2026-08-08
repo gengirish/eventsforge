@@ -108,3 +108,17 @@ export const DEFAULT_TIMEZONE = "Asia/Kolkata";
 
 /** Checkout hold TTL — BLUEPRINT.md §4.1. cron/release-holds is the safety net. */
 export const HOLD_TTL_MINUTES = 10;
+
+/**
+ * Fallback social card, for every page with no image of its own.
+ *
+ * Root-relative on purpose — `metadataBase` in `src/app/layout.tsx` resolves it, so the same
+ * constant is correct on localhost, on a preview deployment and in production.
+ *
+ * Each page has to reach for this itself. Next replaces the whole `openGraph` object when a
+ * child route defines one rather than merging field by field, so a default set only in the
+ * root layout never reaches `/e/[slug]` or `/o/[orgSlug]` — both of which build their own.
+ * That is exactly how the Outskill event went out with a blank preview card.
+ */
+export const OG_DEFAULT_IMAGE = "/og-default.png";
+export const OG_DEFAULT_ALT = "EventsForge — ticketing and registrations for events in India";

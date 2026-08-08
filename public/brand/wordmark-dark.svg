@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 128" width="560" height="128" role="img" aria-label="EventsForge">
+  <!--
+    Horizontal lockup for dark backgrounds (#0a0b1e and #111827).
+
+    "Forge" carries the amber and "Events" carries ink, matching src/components/public/
+    site-chrome.tsx, so the header and the logo file cannot drift apart.
+
+    The word is live text in Plus Jakarta Sans 800. Anywhere the font is not guaranteed —
+    email, a partner deck, print — use the PNG next to this file instead of this SVG.
+    Clearance: keep the height of the monogram (96px here) clear on all four sides.
+  -->
+  <defs>
+    <radialGradient id="glow" cx="38%" cy="30%" r="62%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile">
+      <rect x="16" y="16" width="96" height="96" rx="21" ry="21"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="16" y="16" width="96" height="96" fill="#0a0b1e"/>
+    <rect x="16" y="16" width="96" height="96" fill="url(#glow)"/>
+  </g>
+
+  <g transform="translate(16,16) scale(0.1875)" fill="#e5e7eb">
+    <rect x="128" y="160" width="36" height="192"/>
+    <rect x="128" y="160" width="112" height="36"/>
+    <rect x="128" y="238" width="92"  height="36"/>
+    <rect x="128" y="316" width="112" height="36"/>
+  </g>
+  <g transform="translate(16,16) scale(0.1875)" fill="#f59e0b">
+    <rect x="272" y="160" width="36" height="192"/>
+    <rect x="272" y="160" width="112" height="36"/>
+    <rect x="272" y="238" width="92"  height="36"/>
+  </g>
+
+  <text x="136" y="86"
+        font-family="'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif"
+        font-weight="800" font-size="60" letter-spacing="-1.8"
+        fill="#e5e7eb">Events<tspan fill="#f59e0b">Forge</tspan></text>
+</svg>

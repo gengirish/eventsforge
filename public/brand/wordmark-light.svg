@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 128" width="560" height="128" role="img" aria-label="EventsForge">
+  <!--
+    Horizontal lockup for light backgrounds (white, #f8fafc, a partner's deck).
+
+    "Events" flips to canvas #0a0b1e. "Forge" keeps #f59e0b, which measures 2.2:1 on white and
+    is therefore for display only — never set body text in it. The monogram tile stays dark
+    rather than inverting, because an inverted tile puts ink-on-white letterforms next to an
+    amber F and the mark stops reading as one object.
+  -->
+  <defs>
+    <radialGradient id="glow" cx="38%" cy="30%" r="62%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile">
+      <rect x="16" y="16" width="96" height="96" rx="21" ry="21"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="16" y="16" width="96" height="96" fill="#0a0b1e"/>
+    <rect x="16" y="16" width="96" height="96" fill="url(#glow)"/>
+  </g>
+
+  <g transform="translate(16,16) scale(0.1875)" fill="#e5e7eb">
+    <rect x="128" y="160" width="36" height="192"/>
+    <rect x="128" y="160" width="112" height="36"/>
+    <rect x="128" y="238" width="92"  height="36"/>
+    <rect x="128" y="316" width="112" height="36"/>
+  </g>
+  <g transform="translate(16,16) scale(0.1875)" fill="#f59e0b">
+    <rect x="272" y="160" width="36" height="192"/>
+    <rect x="272" y="160" width="112" height="36"/>
+    <rect x="272" y="238" width="92"  height="36"/>
+  </g>
+
+  <text x="136" y="86"
+        font-family="'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif"
+        font-weight="800" font-size="60" letter-spacing="-1.8"
+        fill="#0a0b1e">Events<tspan fill="#f59e0b">Forge</tspan></text>
+</svg>

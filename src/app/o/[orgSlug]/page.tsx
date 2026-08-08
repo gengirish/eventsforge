@@ -5,6 +5,7 @@ import { loadOrgProfile } from "@/components/public/data";
 import { EventGrid } from "@/components/public/event-card";
 import { absoluteUrl } from "@/components/public/model";
 import { PublicShell } from "@/components/public/site-chrome";
+import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE } from "@/lib/constants";
 
 /**
  * `/o/[orgSlug]` — an organizer's public profile.
@@ -52,7 +53,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       title: org.name,
       description,
       locale: "en_IN",
-      ...(org.logoUrl ? { images: [{ url: org.logoUrl, alt: org.name }] } : {}),
+      images: org.logoUrl
+        ? [{ url: org.logoUrl, alt: org.name }]
+        : [{ url: OG_DEFAULT_IMAGE, alt: OG_DEFAULT_ALT }],
     },
     twitter: { card: "summary", title: org.name, description },
   };

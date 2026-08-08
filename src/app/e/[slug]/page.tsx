@@ -13,7 +13,12 @@ import { TierPicker } from "@/components/public/tier-picker";
 import { VenueMap } from "@/components/public/venue-map";
 import { Badge } from "@/components/ui/badge";
 import { categoryClass } from "@/lib/categories";
-import { CATEGORY_LABELS, getCity } from "@/lib/constants";
+import {
+  CATEGORY_LABELS,
+  getCity,
+  OG_DEFAULT_ALT,
+  OG_DEFAULT_IMAGE,
+} from "@/lib/constants";
 
 /**
  * `/e/[slug]` — the public event page. Top of the purchase funnel and the SEO surface.
@@ -73,7 +78,11 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
   const url = absoluteUrl(`/e/${event.slug}`);
   const description = eventDescription(event);
-  const images = event.bannerUrl ? [{ url: event.bannerUrl, alt: event.title }] : undefined;
+  // An event with no banner still gets a card. A link with no image renders on LinkedIn and
+  // WhatsApp as a bare grey strip, which reads as broken rather than as plain.
+  const images = event.bannerUrl
+    ? [{ url: event.bannerUrl, alt: event.title }]
+    : [{ url: OG_DEFAULT_IMAGE, alt: OG_DEFAULT_ALT }];
 
   return {
     title: event.title,
@@ -86,13 +95,13 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       title: event.title,
       description,
       locale: "en_IN",
-      ...(images ? { images } : {}),
+      images,
     },
     twitter: {
-      card: images ? "summary_large_image" : "summary",
+      card: "summary_large_image",
       title: event.title,
       description,
-      ...(images ? { images: images.map((i) => i.url) } : {}),
+      images: images.map((i) => i.url),
     },
   };
 }

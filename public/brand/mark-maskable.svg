@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="EventsForge">
+  <!--
+    Maskable variant. Android crops this to a circle, a squircle, a teardrop or a rounded
+    square depending on the launcher, so the tile is full-bleed with square corners and the
+    monogram stays inside the 80% safe zone (51.2 → 460.8). The mark spans 128 → 384, which
+    survives the tightest circular crop.
+
+    Shipping the rounded-corner version as maskable is the common mistake: the launcher rounds
+    it a second time and shaves the corners off the artwork.
+  -->
+  <defs>
+    <radialGradient id="glow" cx="38%" cy="30%" r="62%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="512" height="512" fill="#0a0b1e"/>
+  <rect width="512" height="512" fill="url(#glow)"/>
+
+  <g fill="#e5e7eb">
+    <rect x="128" y="160" width="36" height="192"/>
+    <rect x="128" y="160" width="112" height="36"/>
+    <rect x="128" y="238" width="92"  height="36"/>
+    <rect x="128" y="316" width="112" height="36"/>
+  </g>
+
+  <g fill="#f59e0b">
+    <rect x="272" y="160" width="36" height="192"/>
+    <rect x="272" y="160" width="112" height="36"/>
+    <rect x="272" y="238" width="92"  height="36"/>
+  </g>
+</svg>

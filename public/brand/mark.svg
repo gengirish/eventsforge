@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="EventsForge">
+  <!--
+    EventsForge monogram.
+
+    The letterforms are rectangles, not type. A logo that depends on a webfont renders as
+    Times New Roman the one time it matters: an email client, a partner's deck, a print shop.
+    E and F are the two letters in the alphabet that lose nothing by being drawn this way.
+
+    Colours are DESIGN.md verbatim: canvas #0a0b1e, ink #e5e7eb, forge #f59e0b. The E carries
+    ink and the F carries forge, so the split reads at 16px where the wordmark cannot.
+  -->
+  <defs>
+    <radialGradient id="glow" cx="38%" cy="30%" r="62%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile">
+      <rect width="512" height="512" rx="112" ry="112"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="512" height="512" fill="#0a0b1e"/>
+    <rect width="512" height="512" fill="url(#glow)"/>
+  </g>
+
+  <!-- E — ink #e5e7eb -->
+  <g fill="#e5e7eb">
+    <rect x="128" y="160" width="36" height="192"/>
+    <rect x="128" y="160" width="112" height="36"/>
+    <rect x="128" y="238" width="92"  height="36"/>
+    <rect x="128" y="316" width="112" height="36"/>
+  </g>
+
+  <!-- F — forge #f59e0b -->
+  <g fill="#f59e0b">
+    <rect x="272" y="160" width="36" height="192"/>
+    <rect x="272" y="160" width="112" height="36"/>
+    <rect x="272" y="238" width="92"  height="36"/>
+  </g>
+</svg>
