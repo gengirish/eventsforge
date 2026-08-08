@@ -1,7 +1,8 @@
 import { cache } from "react";
-import type { OrderStatus, TicketStatus } from "@prisma/client";
+import { Prisma, type OrderStatus, type TicketStatus } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import type { OrderDeliveryFilter } from "@/lib/validations";
 import {
   toEventDto,
   toEventListItemDto,
@@ -184,25 +185,87 @@ export type OrderDetail = {
 
 const ORDER_LIST_TAKE = 100;
 
-/** The dashboard order list, newest first. Scoped to the org, optionally to one event. */
+export type OrderListResult = {
+  items: OrderListItem[];
+  /** Rows matching the filters, ignoring the page cap. */
+  total: number;
+  /** The cap that was applied, so the caller can say what it is rather than imply completeness. */
+  limit: number;
+};
+
+/**
+ * Delivery-state predicate, kept identical to what `OrderTable` renders.
+ *
+ * `recordDelivery()` sets `deliveryError` on a failure but does not clear a previous
+ * `deliveredAt`, so an order can legitimately carry both. **A failure wins** — that is what the
+ * table shows and what an operator needs to act on, and if the two disagreed you would filter
+ * for "Failed", see the row, and then not find it in the list you filtered.
+ */
+function deliveryWhere(filter: OrderDeliveryFilter): Prisma.OrderWhereInput {
+  switch (filter) {
+    case "FAILED":
+      return { deliveryError: { not: null } };
+    case "DELIVERED":
+      return { deliveryError: null, deliveredAt: { not: null } };
+    case "NEVER":
+      return { deliveryError: null, deliveredAt: null };
+  }
+}
+
+/**
+ * The dashboard order list, newest first, scoped to the org and narrowed by the filters.
+ *
+ * **Filtering happens in Postgres, not in the browser.** The list is capped at
+ * `ORDER_LIST_TAKE`, so a client-side filter over the fetched page would quietly search only the
+ * newest 100 orders and report "no results" for a buyer whose order is 101st — a search that
+ * lies is worse than no search. `total` is counted against the same predicate so the caller can
+ * say how many matched and whether the page is truncated.
+ */
 export async function loadOrders(
   session: Session,
-  opts?: { eventId?: string }
-): Promise<OrderListItem[]> {
-  const orders = await prisma.order.findMany({
-    where: {
-      orgId: session.orgId,
-      ...(opts?.eventId ? { eventId: opts.eventId } : {}),
-    },
-    orderBy: [{ createdAt: "desc" }],
-    take: ORDER_LIST_TAKE,
-    include: {
-      event: { select: { id: true, title: true } },
-      _count: { select: { tickets: true } },
-    },
-  });
+  opts?: {
+    eventId?: string;
+    /** Free text over reference, buyer name and buyer email. */
+    q?: string;
+    status?: OrderStatus;
+    delivery?: OrderDeliveryFilter;
+  }
+): Promise<OrderListResult> {
+  const q = opts?.q?.trim();
 
-  return orders.map((o) => ({
+  const where: Prisma.OrderWhereInput = {
+    // Tenant isolation, explicit as always — never from the request.
+    orgId: session.orgId,
+    ...(opts?.eventId ? { eventId: opts.eventId } : {}),
+    ...(opts?.status ? { status: opts.status } : {}),
+    // A delivery filter implies PAID: an unpaid order has no tickets and therefore no ticket
+    // email, and letting PENDING rows match "Never sent" would bury the real failures.
+    ...(opts?.delivery ? { status: "PAID" as const, ...deliveryWhere(opts.delivery) } : {}),
+    ...(q
+      ? {
+          OR: [
+            { reference: { contains: q, mode: "insensitive" as const } },
+            { buyerName: { contains: q, mode: "insensitive" as const } },
+            { buyerEmail: { contains: q, mode: "insensitive" as const } },
+          ],
+        }
+      : {}),
+  };
+
+  const [orders, total] = await Promise.all([
+    prisma.order.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }],
+      take: ORDER_LIST_TAKE,
+      include: {
+        event: { select: { id: true, title: true } },
+        _count: { select: { tickets: true } },
+      },
+    }),
+    prisma.order.count({ where }),
+  ]);
+
+  const items = orders.map((o) => ({
     id: o.id,
     reference: o.reference,
     status: o.status,
@@ -217,6 +280,8 @@ export async function loadOrders(
     eventTitle: o.event.title,
     ticketCount: o._count.tickets,
   }));
+
+  return { items, total, limit: ORDER_LIST_TAKE };
 }
 
 /**

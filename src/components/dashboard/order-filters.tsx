@@ -1,0 +1,176 @@
+"use client";
+
+import { useRef, useState, useTransition } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Loader2, Search, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+
+/**
+ * Search and filters for `/dashboard/orders`.
+ *
+ * **The URL is the state.** Every control writes a query param and the server component re-reads
+ * it, so filtering runs in Postgres over every order rather than over the newest hundred the page
+ * happened to fetch. It also means a filtered view is a link — "the four undelivered ones" can be
+ * pasted to someone else, and the back button behaves.
+ *
+ * `useTransition` keeps the previous rows on screen while the server round-trips, so the table
+ * does not blank out on every keystroke.
+ */
+
+const ALL = "__all__";
+
+const STATUSES = [
+  { value: "PAID", label: "Paid" },
+  { value: "PENDING", label: "Pending" },
+  { value: "REFUNDED", label: "Refunded" },
+  { value: "PARTIALLY_REFUNDED", label: "Partially refunded" },
+  { value: "CANCELLED", label: "Cancelled" },
+  { value: "FAILED", label: "Failed" },
+] as const;
+
+const DELIVERY = [
+  { value: "DELIVERED", label: "Sent" },
+  { value: "NEVER", label: "Never sent" },
+  { value: "FAILED", label: "Failed" },
+] as const;
+
+export function OrderFilters({
+  events,
+}: {
+  events: { id: string; title: string }[];
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const [pending, startTransition] = useTransition();
+
+  const q = params.get("q") ?? "";
+  const [text, setText] = useState(q);
+  const [syncedQ, setSyncedQ] = useState(q);
+
+  // Keep the box in step when the URL changes from somewhere *else* — a Clear press, the back
+  // button, a pasted link. Adjusted during render rather than in an effect: React re-runs this
+  // component immediately with the new state and never commits the stale frame, so there is no
+  // cascading render and no flash of the old text. (react.dev, "You Might Not Need an Effect".)
+  //
+  // Comparing against the last URL value we synced, not against `text`, is what stops it
+  // fighting the user mid-type: while they are typing, `q` still equals `syncedQ` (the debounce
+  // has not fired), so this branch does not run and their keystrokes survive.
+  if (q !== syncedQ) {
+    setSyncedQ(q);
+    setText(q);
+  }
+
+  function push(next: URLSearchParams) {
+    const query = next.toString();
+    startTransition(() => {
+      // `replace`, not `push`: typing four characters should not put four entries in the history
+      // and make the back button a chore to escape.
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    });
+  }
+
+  function setParam(key: string, value: string | null) {
+    const next = new URLSearchParams(params.toString());
+    if (value === null || value === "" || value === ALL) next.delete(key);
+    else next.set(key, value);
+    push(next);
+  }
+
+  // Debounced search. Without this every keystroke is a database round trip.
+  const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function onText(value: string) {
+    setText(value);
+    if (debounce.current) clearTimeout(debounce.current);
+    debounce.current = setTimeout(() => setParam("q", value.trim() || null), 300);
+  }
+
+  const status = params.get("status") ?? ALL;
+  const eventId = params.get("eventId") ?? ALL;
+  const delivery = params.get("delivery") ?? ALL;
+  const active = Boolean(q || params.get("status") || params.get("eventId") || params.get("delivery"));
+
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <div className="relative min-w-[16rem] flex-1">
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-faint)]"
+        />
+        <Input
+          type="search"
+          value={text}
+          onChange={(e) => onText(e.target.value)}
+          placeholder="Search reference, name or email"
+          aria-label="Search orders by reference, buyer name or buyer email"
+          className="pl-9"
+        />
+        {pending ? (
+          <Loader2
+            aria-hidden="true"
+            className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[var(--ink-faint)]"
+          />
+        ) : null}
+      </div>
+
+      <Select value={status} onValueChange={(v) => setParam("status", v)}>
+        <SelectTrigger className="w-[11rem]" aria-label="Filter by order status">
+          <SelectValue placeholder="Any status" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>Any status</SelectItem>
+          {STATUSES.map((s) => (
+            <SelectItem key={s.value} value={s.value}>
+              {s.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      <Select value={delivery} onValueChange={(v) => setParam("delivery", v)}>
+        <SelectTrigger className="w-[11rem]" aria-label="Filter by ticket email state">
+          <SelectValue placeholder="Any ticket email" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>Any ticket email</SelectItem>
+          {DELIVERY.map((d) => (
+            <SelectItem key={d.value} value={d.value}>
+              {d.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      {events.length > 1 ? (
+        <Select value={eventId} onValueChange={(v) => setParam("eventId", v)}>
+          <SelectTrigger className="w-[14rem]" aria-label="Filter by event">
+            <SelectValue placeholder="All events" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All events</SelectItem>
+            {events.map((e) => (
+              <SelectItem key={e.id} value={e.id}>
+                {e.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+
+      {active ? (
+        <Button type="button" variant="ghost" size="sm" onClick={() => push(new URLSearchParams())}>
+          <X aria-hidden="true" className="size-4" />
+          Clear
+        </Button>
+      ) : null}
+    </div>
+  );
+}

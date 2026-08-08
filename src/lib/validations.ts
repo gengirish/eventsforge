@@ -612,3 +612,38 @@ export function nullable<T>(value: T | null | undefined): T | null | undefined {
   if (value === null || value === "") return null;
   return value;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Dashboard order list — search and filters
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Every filter is optional and every one of them tolerates junk by falling back to "no filter".
+ *
+ * These arrive from `searchParams`, which is to say from whatever the user last pasted into the
+ * address bar. A bad value must narrow nothing rather than 400 the page — an ops screen that
+ * shows an error instead of the order list is worse than one that ignores a typo in the query
+ * string. That is why this is used with `.catch()` at the call site rather than `safeParse` and
+ * an error branch.
+ */
+export const ORDER_DELIVERY_FILTERS = ["DELIVERED", "NEVER", "FAILED"] as const;
+export type OrderDeliveryFilter = (typeof ORDER_DELIVERY_FILTERS)[number];
+
+export const orderListQuerySchema = z.object({
+  /** Free text, matched against order reference, buyer name and buyer email. */
+  q: z.string().trim().max(120).optional().catch(undefined),
+  status: z
+    .enum(["PENDING", "PAID", "FAILED", "CANCELLED", "REFUNDED", "PARTIALLY_REFUNDED"])
+    .optional()
+    .catch(undefined),
+  eventId: z.string().trim().min(1).max(64).optional().catch(undefined),
+  /**
+   * Delivery state of the ticket email. Implies `status: PAID` at the query site — an unpaid
+   * order has no tickets, so it has no ticket email, and letting PENDING rows surface under
+   * "Never sent" would fill the one view built for finding real delivery failures with rows
+   * that were never supposed to have been sent anything.
+   */
+  delivery: z.enum(ORDER_DELIVERY_FILTERS).optional().catch(undefined),
+});
+
+export type OrderListQuery = z.infer<typeof orderListQuerySchema>;
