@@ -53,6 +53,7 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       payoutAccountName: nullable(input.payoutAccountName),
       payoutAccountLast4: nullable(input.payoutAccountLast4),
       payoutIfsc: nullable(input.payoutIfsc),
+      payoutVpa: nullable(input.payoutVpa),
     },
   });
 

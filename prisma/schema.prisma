@@ -178,9 +178,19 @@ model Organization {
   feeBearer            FeeBearer @default(BUYER)
 
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.
+  //
+  // Two destinations, either of which is sufficient on its own: a bank triple
+  // (name + last4 + IFSC) or a UPI VPA. Settlement is a human paying an invoice today, and
+  // in practice that is done over UPI far more often than NEFT, so storing only bank details
+  // meant the number actually used was kept in somebody's chat history.
+  //
+  // Only the last 4 of the account number is stored — enough to confirm a destination,
+  // useless to anyone who reads the row. A VPA has no such truncation available: it is the
+  // whole address or nothing, which is why it is *not* rendered in full anywhere below OWNER.
   payoutAccountName  String?
   payoutAccountLast4 String?
   payoutIfsc         String?
+  payoutVpa          String?
 
   verified  Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamptz(3)

@@ -1,0 +1,12 @@
+-- Organizer payout destination over UPI.
+--
+-- Nullable and with no default: an organization that settles by bank transfer leaves it unset,
+-- and "unset" must stay distinguishable from "set to something empty" — the billing page prints
+-- "Not set" off exactly that distinction, and a defaulted '' would print as a configured
+-- destination that cannot receive money.
+--
+-- No CHECK constraint on the format. The VPA shape is enforced in `orgUpdateSchema`
+-- (src/lib/validations.ts) where a bad value can be reported to the human typing it; a DB-level
+-- regex would surface as a P2010 with no field attached, and NPCI handles change more often
+-- than migrations do.
+ALTER TABLE "Organization" ADD COLUMN "payoutVpa" TEXT;

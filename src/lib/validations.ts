@@ -145,6 +145,33 @@ export const orgUpdateSchema = z
       ])
       .optional()
       .nullable(),
+    /**
+     * Payout UPI id (VPA), e.g. `girish@okhdfcbank`.
+     *
+     * Lowercased on the way in. VPAs are case-insensitive at NPCI, so storing `Girish@OKHDFCBank`
+     * and `girish@okhdfcbank` as two different strings would make the same destination look like
+     * a changed one in an audit of who was paid what.
+     *
+     * The pattern is Razorpay's own (`handle@bank`, 2–256 / 2–64) rather than a tighter guess.
+     * It is a *shape* check and nothing more: a VPA that is well-formed and belongs to a
+     * stranger passes, and UPI has no recall once a transfer completes. Whoever settles must
+     * still confirm the payee name the UPI app shows before sending — see the note rendered
+     * next to this field in `org-form.tsx`.
+     */
+    payoutVpa: z
+      .union([
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(
+            /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/,
+            "Use a UPI id like name@bank"
+          ),
+        z.literal(""),
+      ])
+      .optional()
+      .nullable(),
   })
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
 

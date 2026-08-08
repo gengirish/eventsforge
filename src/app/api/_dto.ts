@@ -68,6 +68,12 @@ export type OrgFinanceDto = {
   payoutAccountName: string | null;
   payoutAccountLast4: string | null;
   payoutIfsc: string | null;
+  /**
+   * The full VPA, not a masked one. It rides inside `finance`, which is `null` for anyone below
+   * OWNER, so this is the same allowlist the bank details already sit behind — do not lift it
+   * out to the top level of `OrgDto` to render on a shared screen.
+   */
+  payoutVpa: string | null;
 };
 
 export function toOrgDto(org: Organization, includeFinance: boolean): OrgDto {
@@ -90,6 +96,7 @@ export function toOrgDto(org: Organization, includeFinance: boolean): OrgDto {
           payoutAccountName: org.payoutAccountName,
           payoutAccountLast4: org.payoutAccountLast4,
           payoutIfsc: org.payoutIfsc,
+          payoutVpa: org.payoutVpa,
         }
       : null,
   };

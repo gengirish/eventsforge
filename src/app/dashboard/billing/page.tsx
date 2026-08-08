@@ -87,6 +87,10 @@ export default async function BillingPage() {
               <dt className="text-muted-foreground">IFSC</dt>
               <dd className="font-mono">{finance.payoutIfsc ?? "Not set"}</dd>
             </div>
+            <div className="sm:col-span-3">
+              <dt className="text-muted-foreground">UPI id</dt>
+              <dd className="font-mono break-all">{finance.payoutVpa ?? "Not set"}</dd>
+            </div>
           </dl>
         </CardContent>
       </Card>

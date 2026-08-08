@@ -48,6 +48,7 @@ type Draft = {
   payoutAccountName: string;
   payoutAccountLast4: string;
   payoutIfsc: string;
+  payoutVpa: string;
 };
 
 type FieldErrors = Partial<Record<keyof Draft, string>>;
@@ -69,6 +70,7 @@ export function OrgForm({ org }: { org: OrgDto }) {
     payoutAccountName: org.finance?.payoutAccountName ?? "",
     payoutAccountLast4: org.finance?.payoutAccountLast4 ?? "",
     payoutIfsc: org.finance?.payoutIfsc ?? "",
+    payoutVpa: org.finance?.payoutVpa ?? "",
   }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +99,7 @@ export function OrgForm({ org }: { org: OrgDto }) {
       payoutAccountName: draft.payoutAccountName.trim(),
       payoutAccountLast4: draft.payoutAccountLast4.trim(),
       payoutIfsc: draft.payoutIfsc.trim(),
+      payoutVpa: draft.payoutVpa.trim(),
     });
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -329,6 +332,36 @@ export function OrgForm({ org }: { org: OrgDto }) {
               />
             </Field>
           </div>
+
+          <Field
+            id="org-form-payout-vpa"
+            label="UPI id (VPA)"
+            hint="Either this or the bank details above is enough to be paid."
+            error={fieldErrors.payoutVpa}
+          >
+            <Input
+              {...fieldA11y("org-form-payout-vpa", true, fieldErrors.payoutVpa)}
+              value={draft.payoutVpa}
+              // Lowercased as you type, matching what the server stores. Doing it only on
+              // submit would show one string in the field and save a different one.
+              onChange={(e) => set("payoutVpa", e.target.value.toLowerCase())}
+              placeholder="name@okhdfcbank"
+              inputMode="email"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+            />
+          </Field>
+
+          {/*
+            Said where the value is entered, because this is the one field on the page whose
+            typo costs money rather than a re-save: the format check cannot tell your VPA from
+            a stranger's, and a completed UPI transfer cannot be recalled.
+          */}
+          <p className="text-xs text-[var(--ink-muted)]">
+            We only check the shape of a UPI id, not who owns it. Confirm the payee name your
+            UPI app shows before sending — a completed transfer cannot be reversed.
+          </p>
         </CardContent>
       </Card>
 
