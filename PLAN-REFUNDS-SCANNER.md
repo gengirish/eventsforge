@@ -392,9 +392,11 @@ tampered browser cache is detectable:
   - the server rejects them at flush with 403 `REFUNDED`;
   - the scanner surfaces a post-flush **rejection list** so door staff learn a specific person
     was let in on a void ticket, rather than the app silently swallowing it;
-  - `GET /api/events/[id]/manifest/delta?since=<issuedAt>` returns revocations only, and the
+  - `GET /api/events/[id]/manifest/delta?since=<issuedAt>` returns revocations, and the
     scanner pulls it on every reconnect — cheap, and it closes the window to seconds when
-    there is any connectivity at all.
+    there is any connectivity at all. *(Extended 2026-08-08: it now also returns **renames**,
+    for tickets that changed hands via `TicketTransfer`. They ride as full manifest entries so
+    the scanner's existing upsert-by-id handles them.)*
 - **Size.** 5,000 tickets × ~120 bytes ≈ 600 KB before gzip. Keep the payload to
   id + truncated HMAC + code + name + tier — no email, no phone, no answers. Paginate above
   10,000. The manifest is cached in **IndexedDB, not the service-worker cache**; it is data,

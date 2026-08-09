@@ -72,13 +72,22 @@ attendees.
 ### 1.3 Explicitly out of scope for MVP
 
 Reserved seating / seat maps (general admission only), multi-currency and non-India events,
-multi-day passes, waitlists, resale/transfer marketplace, **automated** organizer payouts
+multi-day passes, waitlists, resale marketplace, **automated** organizer payouts
 (money settles to the platform Razorpay account; the ledger is recorded, settlement is
 manual), virtual/streaming events, mobile native apps, recurring events, organizer
 following.
 
 **Reserved seating** and **automated payouts** are the most likely first post-MVP asks.
 Section 4 notes where the schema leaves room for each so neither becomes a rewrite.
+
+> **Amended 2026-08-08 — ticket transfer is in scope and shipped.** This section originally
+> excluded "resale/transfer marketplace" as one item. Those are two different things, and
+> lumping them together hid a cheap feature behind an expensive one. *Resale* needs pricing,
+> escrow and a fraud posture, and remains out of scope. *Transfer* — a holder who cannot attend
+> hands their admission to a named person, no money involved — turned out to be a mutation of
+> one row plus a claim flow, because the QR is keyed on the ticket id and survives the change of
+> holder. See CLAUDE.md "Ticket transfer" for the design and PRODUCTION-HARDENING §1.7 for what
+> it does not cover.
 
 ---
 

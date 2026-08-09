@@ -51,17 +51,23 @@ boundary.
 | Ticket | The emailed link, the QR, refresh behaviour, screenshot-and-reopen |
 | Organizer console | Create org, create event, tiers, publish/unpublish, registration fields |
 | Settings | Org profile, fee configuration, payout fields |
+| Door scanner | `/scan/<eventId>` with the event PIN — camera scan, rescan, **airplane mode**, camera denial → manual code entry |
+| Refunds | Full, partial and money-only from `/dashboard/orders/<id>`; a refunded ticket must read red at the door |
+| Ticket transfer | Hand a ticket on from `/t/<token>` or the order page; claim it, then check the **old link is dead** and the new QR scans |
+| Delivery resend | The Ticket delivery card on an order, and the per-row button on `/dashboard/orders` |
+| Order search | Search by reference / name / email; filter by status, event and ticket-email state |
 
 ### Not built — do not file bugs
 
-- **Door scanning.** No `/scan` app. The check-in API exists but nothing drives it.
-- **Asking for a refund.** Refunds are processed once issued, but there is no button and no
-  endpoint to request one — it is done by hand from the payment dashboard.
 - **City / category browse pages.** The city chips on the landing page are intentionally not
   links.
 - **PDF tickets.** Only the web ticket page exists.
 - **WhatsApp messages.** Email only for now.
 - **Attendee accounts.** By design — attendees never sign up. The link *is* the account.
+- **Attendee-requested refunds.** An organizer can issue one; there is no "request a refund"
+  button for the buyer.
+- **Ticket resale.** Transfer hands a ticket to a named person for free. There is no pricing,
+  no escrow, and none is planned.
 
 ### Known and already logged
 
@@ -70,6 +76,12 @@ Report these only if the behaviour differs from what is written here.
 - Three scheduled jobs (`reconcile-orders`, `event-reminder`, `post-event`) are scheduled but
   have no handler yet; they fail silently and affect nothing you can see.
 - Platform fee is **₹0 for the launch month**, so a ₹400 ticket charges exactly ₹400.
+- **A refund on an externally-imported order cannot return money.** Those orders were settled
+  outside Razorpay, so the app now refuses with an explicit warning rather than voiding the
+  ticket and paying nobody. Expect the warning; it is the feature.
+- **A transfer claimed after door staff downloaded the manifest shows the previous holder's
+  name** until the scanner next has signal. The ticket still scans green. Not a bug — see
+  PRODUCTION-HARDENING §1.7.
 
 ---
 

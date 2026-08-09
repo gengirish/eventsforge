@@ -37,22 +37,33 @@ WHERE status = 'PENDING' AND "createdAt" < now() - interval '30 minutes'
 ORDER BY "createdAt";
 ```
 
-### 1.2 Nothing retries a failed delivery
+### 1.2 A failed delivery is now recoverable — but only by hand, and nothing detects it
 
-`fulfillOrder()` writes `Order.deliveryError` and moves on — correct, an email must never
-unwind a paid order. But `POST /api/admin/retry-delivery`, which `src/lib/checkout.ts` names in
-its own comments, **does not exist**. A ticket that fails to send stays unsent until a human
-notices.
+**Partly fixed 2026-08-07.** `POST /api/orders/[id]/resend` exists (MANAGER+, org-scoped, rate
+limited per order), surfaced as a Ticket delivery card on `/dashboard/orders/[id]` and a
+per-row button on `/dashboard/orders`. `POST /api/admin/retry-delivery` — the `ADMIN_SECRET`
+route `src/lib/checkout.ts` still names in its comments — does **not** exist.
 
-This has already happened twice: once emailing a `localhost` link, once refusing to
-(§4.2). Both were found by querying the database, not by an alert.
+What is still missing is **detection**. `fulfillOrder()` writes `Order.deliveryError` and moves
+on (correct — an email must never unwind a paid order), and nothing alerts on it. A ticket that
+fails to send stays unsent until a human looks. That has happened twice already: once emailing
+a `localhost` link, once refusing to (§4.2). Both were found by querying the database.
 
-Interim: `fulfillOrder(orderId)` is safe to re-run. Standing check —
+The filters on `/dashboard/orders` are the interim detector — `?delivery=NEVER` and
+`?delivery=FAILED` are bookmarkable — but they are a screen somebody has to remember to open,
+not an alert. Until §3.1 is done, that is the whole of it.
+
+Standing check —
 
 ```sql
 SELECT reference, "buyerEmail", "deliveryError" FROM "Order"
 WHERE status = 'PAID' AND "deliveredAt" IS NULL;
 ```
+
+**A resend inside 24h only works because the body changes.** AgentMail keys on
+`order-{id}-{sha256(body)}`, so a byte-identical resend is accepted, dropped, and still
+reported delivered. `OrderDeliveryContext.resendAt` stamps the body to break that. If anyone
+ever "tidies" that stamp away, the button goes back to lying — silently.
 
 ### 1.3 Rate limiting is in-memory — Upstash is not configured
 
@@ -132,6 +143,36 @@ SELECT o.reference, r.status, r."amountPaise", r.error
 FROM "Refund" r JOIN "Order" o ON o.id = r."orderId"
 WHERE o."razorpayPaymentId" LIKE 'manual\_%' AND r.status <> 'PROCESSED';
 ```
+
+### 1.7 Ticket transfer: what it does not cover
+
+**Shipped 2026-08-08.** A holder hands their admission on, from `/t/[token]` or from
+`/dashboard/orders/[id]`. The safety properties are in CLAUDE.md; these are the edges.
+
+- **A scanner with no signal since before a claim shows the previous holder's name.**
+  `manifest/delta` carries renames and the scanner folds them in on every reconnect, so the
+  window is "no connectivity at all since the hand-over". The ticket scans green regardless —
+  the QR is keyed on the ticket id and survives a transfer — so this is a *human* failure mode:
+  staff told to check the name see the wrong one. Brief door staff, or have them check the
+  ticket code instead.
+- **A QR already emailed to the previous holder keeps scanning after they hand the ticket on.**
+  The QR is keyed on the ticket id and survives a transfer — that is deliberate, and it is what
+  lets an already-downloaded offline manifest still recognise the ticket at the door. The
+  consequence is that the purchase email in the *outgoing* holder's inbox remains scannable.
+
+  Mitigated, not closed. A ticket that has changed hands is emailed **link-only** from then on,
+  so no second QR copy is created for the new holder and none is added by a later resend. The
+  copy already sent cannot be recalled. The real defences remain: check-in is single-use, so
+  only one of them gets in, and the scanner shows the **current** holder's name (kept fresh by
+  the manifest delta). Brief door staff to check the name, not just the green tick.
+- **Whoever holds a ticket link can give the ticket away.** That is inherent to a bearer
+  credential with no attendee accounts (BLUEPRINT §2). Forwarding a link already shares the
+  ticket today; transfer adds the ability to take it permanently. The mitigation is that the
+  outgoing holder is emailed the moment a claim lands, so they find out by email rather than at
+  the door — see `notifyTransferCompleted()`, and do not make that send conditional.
+- **`toEmail` is not verified.** A typo sends the claim link to a stranger's inbox, and it is a
+  bearer credential. The offer can be withdrawn until it is claimed, which is the only recovery.
+- **No E2E coverage.** See below.
 
 ---
 
@@ -258,7 +299,13 @@ forged local manifest changes what is *displayed*, never what is *recorded*.
    if lost, only replaced.
 7. **Capacity**: `quantityTotal - quantityHeld - quantitySold` covers everyone expected.
 8. **No `PENDING` orders older than 30 minutes** (§1.1 query) and **no `PAID` orders with a
-   null `deliveredAt`** (§1.2 query).
+   null `deliveredAt`** — `/dashboard/orders?delivery=NEVER` and `?delivery=FAILED` answer the
+   second one without SQL.
+9. **Download the manifest at the venue, not the night before.** Transfers claimed after the
+   download show the previous holder's name until the scanner next has signal (§1.7). A fresh
+   pull at the door costs seconds and closes the window.
+10. **No unclaimed transfers you were expecting to land.** A pending offer means the *original*
+    holder still has the working ticket — which is correct, but tells you who to expect.
 
 ---
 
@@ -267,8 +314,26 @@ forged local manifest changes what is *displayed*, never what is *recorded*.
 If you do nothing else, do these three — they are the ones that cost money or hide failures:
 
 1. **Set `SENTRY_DSN`** (§3.1). One variable; turns every other item from "found by SQL" into
-   "found by alert".
+   "found by alert". This is now the single highest-value item on the list — the resend button
+   and the order filters made delivery failures *recoverable*, which means the only thing still
+   missing is noticing them.
 2. **Provision Upstash** (§1.3). One variable pair; makes the limiter on the inventory-mutating
-   endpoint real.
+   endpoint real. It also now backs the transfer and resend limits, which are in-process and
+   therefore close to decorative on Vercel.
 3. **Build `cron/reconcile-orders`** (§1.1), or remove it and the other two phantom crons from
    `vercel.json` so the schedule stops lying about a safety net that does not exist.
+
+## 8. E2E coverage debt
+
+Four surfaces shipped with unit tests only and no Playwright spec: **ticket transfer**,
+**delivery resend**, **order search/filters**, and the **`GATEWAY_UNREFUNDABLE`** refund guard.
+
+Transfer is the one worth writing first. It is a four-hop flow — offer → claim page → submit →
+the old `/t/[token]` dies while a new one renders — and no unit test crosses a page boundary.
+Its two cross-page refusals (a replayed claim link; a claim on a ticket scanned in between) are
+likewise unreachable from a unit test.
+
+**Do not run `npm run test:e2e` on a laptop without repointing `DATABASE_URL` first.**
+`playwright.config.ts` strips live Razorpay and AgentMail credentials; it does not strip the
+database, so the suite runs against production. Use the integration CI job, which spins its own
+throwaway Postgres 17.

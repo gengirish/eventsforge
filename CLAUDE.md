@@ -25,7 +25,10 @@ signed QR → wallet page → email. Landed under `src/`:
 | Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/scanner-store.ts` |
 | Refund engine | `src/lib/refunds.ts`, `api/refunds/*`, `api/cron/drain-refunds`, `refund.*` webhook events |
 | Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
-| Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only |
+| Ticket transfer | `src/lib/transfers.ts`, `api/transfers/*`, `api/tickets/[id]/transfer`, `/transfer/[claimToken]`, `transfer-panel.tsx`, `ticket-transfer.tsx` |
+| Delivery resend | `api/orders/[id]/resend`, `delivery-panel.tsx`, `resend-button.tsx` |
+| Order search | `/dashboard/orders?q=&status=&delivery=&eventId=`, `order-filters.tsx` |
+| Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
 
@@ -44,6 +47,10 @@ Both halves are proven in production, not merely built:
 every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints
 `src/lib/checkout.ts` refers to by name; `src/lib/whatsapp-hub.ts`; PDF rendering;
 `/[city]` and `/[city]/[category]` discovery pages.
+
+`retry-delivery` deserves a footnote: the *organizer-facing* half of it now exists as
+`POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
+from the dashboard. The `ADMIN_SECRET`-gated route the comments name still does not.
 
 `vercel.json` declares **five** crons and only two have handlers — `release-holds` and
 `drain-refunds`. `reconcile-orders`, `event-reminder` and `post-event` are scheduled against
@@ -419,6 +426,92 @@ resend for the full 24h key lifetime — which is how a buyer with broken links 
 sent working ones. Keying on `order-{id}-{sha256(text).slice(0,16)}` keeps identical content
 deduped while letting genuinely different content through.
 
+### Ticket transfer — a mutation, never a re-issue
+
+A holder who cannot attend hands their admission on. Driven either by them from `/t/[token]`
+or by an organizer from `/dashboard/orders/[id]`; both funnel through `initiateTransfer()` /
+`claimTransfer()` in `src/lib/transfers.ts`, so the guards cannot drift between the two
+surfaces. The only difference recorded is `TicketTransfer.initiatedByAdminId`.
+
+**The QR survives, and that is why transfer edits the ticket in place.** The payload is
+`{keyVersion}.{ticketId}.{HMAC}` — keyed on the ticket id, carrying no PII — so mutating
+`attendeeName`/`attendeeEmail` and rotating `token` leaves the signature valid and an
+already-downloaded manifest still recognises it. Void-and-reissue would mint an id the manifest
+has never seen and the scanner would refuse a legitimate attendee **while offline, at the
+door**. Nothing is minted, no counter moves, `quantitySold` is untouched.
+
+**Raising an offer does not touch the ticket.** It moves at *claim* time. The tempting
+ordering — void now, hand over later — means an ignored transfer email strands a paid seat
+nobody can use and nobody notices, which is exactly the failure PRODUCTION-HARDENING §1.6
+records. Until someone claims, the original holder's link keeps working and they can still walk
+in.
+
+Three guards, all decided by Postgres rather than a read-then-write:
+
+```
+TicketTransfer_one_pending_per_ticket   PARTIAL unique index on (ticketId) WHERE status='PENDING'
+claim   UPDATE "TicketTransfer" SET status='CLAIMED' WHERE id=$1 AND status='PENDING'
+                                                       AND "expiresAt" > now()
+move    UPDATE "Ticket" SET ... WHERE id=$1 AND status='ISSUED' AND "checkedInAt" IS NULL
+```
+
+The partial index means terminal rows accumulate as history while only one live offer exists.
+The move is re-checked *inside* the transaction because the holder can walk through the door
+between the claim page loading and its submit — a scanned ticket must not then be handed on.
+
+**The incoming holder re-answers the per-ticket questions, and their answers replace the
+outgoing holder's.** A t-shirt size belonging to somebody who is not coming is merely wrong; an
+emergency contact belonging to them is dangerous.
+
+Offers expire at `min(now + 7 days, event end)`. `expireLapsedTransfers()` is cosmetic —
+`claimTransfer()` refuses on `expiresAt` regardless; the sweep only stops the dashboard showing
+a dead offer as "waiting".
+
+**A transferred ticket is emailed link-only from then on.** The QR survives the hand-over by
+design, so the copy in the outgoing holder's inbox keeps scanning; sending another to the new
+holder would create a second permanently-valid image and every resend a third.
+`deliverOrder()` therefore skips the inline QR for any ticket with a `CLAIMED` transfer — per
+ticket, so a four-seat order only loses it on the one that moved. This caps the blast radius; it
+does not retract the copy already sent. Single-use check-in and the current-holder name at the
+door are the actual defences (PRODUCTION-HARDENING §1.7).
+
+**The one gap left is the name at the door.** `ManifestTicketDto.name` is snapshotted when the
+manifest is cut, so `manifest/delta` now carries **renames** as well as revocations and the
+scanner folds them in on every reconnect. A scanner with *no* signal since before the claim
+still shows the previous holder's name. The ticket scans green either way.
+
+### Delivery resend
+
+`POST /api/orders/[id]/resend` (MANAGER+, org-scoped, rate limited **per order**), surfaced as
+a Ticket delivery card on `/dashboard/orders/[id]` and a per-row button on `/dashboard/orders`.
+This is the organizer half of the gap PRODUCTION-HARDENING §1.2 records.
+
+**A resend must change the email body or it silently does nothing.** The AgentMail
+`Idempotency-Key` is `order-{id}-{sha256(text)}` with a 24-hour lifetime, so re-sending a
+byte-identical message inside a day is accepted by the API, dropped, and *still reported as
+delivered*. `OrderDeliveryContext.resendAt` stamps a "Resent on …" line into the body, which
+changes the hash and therefore the key. The stamp is **second-granular on purpose**: two clicks
+in the same second are a double-click and should collapse; two a minute apart are two
+deliberate requests and must both send.
+
+The rate limit is keyed on the **order**, not the caller. The harm to prevent is one attendee's
+inbox filling up, which is a property of the order — per-IP would throttle an organizer working
+through a backlog while doing nothing about several admins hammering one order.
+
+### Order search
+
+`/dashboard/orders` filters by free text (reference / buyer name / buyer email), order status,
+ticket-email state and event, all as query params.
+
+**Filtering runs in Postgres, not the browser.** The list is capped at 100 rows, so filtering
+the fetched page client-side would search only the newest hundred orders and confidently report
+"no results" for a buyer whose order is 101st. The page states its own truncation — "showing the
+newest 100 of N matching" — rather than letting a capped list imply completeness.
+
+A delivery filter implies `status: PAID` (an unpaid order has no ticket email), and "failed"
+wins over "sent" when an order carries both, matching what the table renders. A malformed query
+param narrows nothing rather than erroring.
+
 ## Testing
 
 `E2E_BYPASS_CLERK=1` swaps the middleware for a pass-through, because Playwright cannot drive
@@ -442,6 +535,32 @@ After running Playwright against a shared DB, purge test rows:
 *organization*, never just the orders: `Hold.orderId` is `ON DELETE SET NULL`, so an
 order-only cleanup leaves a CONSUMED orphan hold propping up `quantitySold` on a tier that no
 longer has a matching order — a permanently oversold event.
+
+**`npm run test:e2e` runs against whatever `DATABASE_URL` is in `.env.local`, and that is
+production.** `playwright.config.ts` strips live Razorpay and AgentMail credentials before the
+dev server sees them; it does **not** strip the database. Point `DATABASE_URL` at a throwaway
+before running the suite locally, or leave it to the integration CI job, which spins its own
+Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were once
+`checkout-test-…` throwaways, a dozen of them PUBLISHED and publicly listed.
+
+### E2E coverage gaps — recorded, not fixed
+
+Four surfaces shipped with unit tests only and **no Playwright spec at all**:
+
+| Surface | Unit coverage | E2E |
+|---|---|---|
+| Ticket transfer | `transfers.test.ts` (17; 13 DB-gated) | none |
+| Delivery resend | `ticket-delivery.test.ts` (8) | none |
+| Order search / filters | none | none |
+| `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |
+
+Transfer is the one that matters most, because no unit test crosses a page boundary and the
+whole feature is a four-hop flow: offer → claim page → submit → the old `/t/[token]` dies while
+a new one renders. The two cross-page refusals — a replayed claim link, and a claim on a ticket
+scanned in between — are likewise unreachable from a unit test.
+
+`scanner.spec.ts` is the precedent for why this matters: it exists because the truncated-HMAC
+bug passed every unit test it had.
 
 ## Conventions
 
@@ -468,6 +587,22 @@ longer has a matching order — a permanently oversold event.
   but is a default.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
   `src/lib/constants.ts`, not inlined in components.
+- **Three things have exactly one definition, and each was extracted because a second copy
+  would drift silently.** Do not reimplement any of them locally:
+  - `siteUrl()` / `unusableBaseUrl()` (`src/lib/site-url.ts`) — the guard that refuses to mail
+    a `localhost` link. Every module that sends a link uses it: ticket delivery *and* transfer
+    claim emails. It was private to `ticket-delivery.ts` until the second sender appeared, and
+    the original incident happened precisely because a link-sender did not have the check.
+  - `manifestHmacFor()` (`src/lib/tickets.ts`) — the truncated per-ticket match key. There are
+    now **two** producers of a manifest entry (`manifest` and `manifest/delta`, the latter for
+    renames after a transfer). The manifest ships 24 chars and a QR carries 43; a client that
+    compared them with `!==` once refused every genuine ticket at a real door while its unit
+    test stayed green on a same-string fixture. Its tests assert the *relationship* between the
+    lengths, not fixture equality.
+  - `FieldInput` / `Labelled` (`src/components/public/registration-fields.tsx`) — how a
+    `RegistrationField` renders. Checkout and the transfer claim page ask the same questions;
+    the field types are the contract, and `registration-forms.ts` generates the matching Zod
+    schema from the same definitions.
 - Styling is **Tailwind v4 only** — no CSS Modules, no CSS-in-JS, no inline `style` for
   anything themeable. Category colours are static class strings in a lookup map; a class built
   as `` `bg-cat-${slug}` `` is purged silently. See DESIGN.md.
