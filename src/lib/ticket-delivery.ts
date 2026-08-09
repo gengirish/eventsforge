@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import QRCode from "qrcode";
 import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
 import { notify } from "@/lib/notifications";
+import type { EmailAttachment } from "@/lib/agentmail";
 import { prisma } from "@/lib/prisma";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
+import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
 
 /**
  * The delivery implementation `fulfillOrder()` calls after a payment commits — the seam
@@ -35,10 +38,13 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
     const tickets = await prisma.ticket.findMany({
       where: { id: { in: ctx.ticketIds } },
       select: {
+        id: true,
         token: true,
         code: true,
         attendeeName: true,
         ticketType: { select: { name: true } },
+        // Has this ticket ever changed hands? One row is enough to know.
+        transfers: { where: { status: "CLAIMED" }, take: 1, select: { id: true } },
       },
       orderBy: { code: "asc" },
     });
@@ -72,9 +78,40 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
     const unusable = unusableBaseUrl(base);
     if (unusable) return { ok: false, error: unusable };
 
+    /*
+     * The QR travels IN the email, as an inline `cid:` image.
+     *
+     * The link below still ships and is still the durable ticket — it shows check-in state,
+     * it survives a transfer, and it is what a blocked or stripped image degrades to. But at a
+     * door with no signal the attendee should not have to load a web page at all, and every tap
+     * between them and the code is one more thing to fail in a queue.
+     *
+     * `renderQrAttachments` returns an empty list when signing is unconfigured; the email then
+     * degrades to exactly what it sent before rather than failing.
+     */
+    /*
+     * A ticket that has changed hands gets NO inline QR — link only.
+     *
+     * The QR is keyed on the ticket id and survives a transfer, which is what keeps offline
+     * manifests working. The cost is that a QR sitting in an inbox keeps scanning after its
+     * owner has passed the ticket on. Emailing another copy to the new holder would add a second
+     * permanently-valid image, and every later resend would add another.
+     *
+     * This does NOT retract the copy the original holder already has — that email was sent
+     * before the transfer and cannot be recalled. It caps the blast radius rather than closing
+     * it; check-in is single-use and the door shows the *current* holder's name (kept fresh by
+     * the manifest delta), which remain the actual defences. PRODUCTION-HARDENING §1.7.
+     */
+    const transferred = new Set(tickets.filter((t) => t.transfers.length > 0).map((t) => t.id));
+    const qrs = await renderQrAttachments(
+      tickets.filter((t) => !transferred.has(t.id)).map((t) => t.id)
+    );
+
     const links = tickets.map((t) => ({
       url: `${base}/t/${t.token}`,
       label: `${t.attendeeName} · ${t.ticketType.name} · ${t.code}`,
+      cid: qrs.get(t.id)?.contentId ?? null,
+      transferred: transferred.has(t.id),
     }));
 
     const subject =
@@ -114,8 +151,8 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
       tickets.length === 1 ? `Your ticket:` : `Your tickets:`,
       ...links.map((l) => `  ${l.label}\n  ${l.url}`),
       ``,
-      `Open the link on your phone and show the QR code at the door. Screenshot it — it works`,
-      `without a connection.`,
+      `Your QR code is in this email — show it at the door. If your email app is not showing`,
+      `images, open the link above instead.`,
       ``,
       `Keep these links private; each one is a ticket.`,
       ...(resendNotice ? [``, resendNotice] : []),
@@ -165,6 +202,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
          * sends. Nothing here can produce a duplicate of an email the buyer already has.
          */
         idempotencyKey: `order-${ctx.orderId}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`,
+        attachments: [...qrs.values()].map((q) => q.attachment),
       },
       { orderId: ctx.orderId }
     );
@@ -182,6 +220,72 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
   }
 }
 
+
+/**
+ * One inline QR image per ticket, keyed by ticket id.
+ *
+ * **Never throws and never fails the send.** A missing QR degrades the email to the link-only
+ * version it was before — which still works — whereas an exception here would fail delivery of a
+ * ticket that is otherwise perfectly valid. Same posture as `renderQr()` on `/t/[token]`, which
+ * returns null rather than 500-ing a page someone is holding up at a door.
+ *
+ * Returns an empty map when `TICKET_SIGNING_SECRET` is unset: `signTicketQr()` answers null, and
+ * an email carrying an unverifiable code would be worse than one carrying none.
+ */
+async function renderQrAttachments(
+  ticketIds: readonly string[]
+): Promise<Map<string, { contentId: string; attachment: EmailAttachment }>> {
+  const out = new Map<string, { contentId: string; attachment: EmailAttachment }>();
+  if (!isTicketSigningConfigured()) return out;
+
+  for (const ticketId of ticketIds) {
+    try {
+      const payload = signTicketQr(ticketId);
+      if (!payload) continue;
+
+      const png = await QRCode.toBuffer(payload, {
+        type: "png",
+        errorCorrectionLevel: "M",
+        margin: 1,
+        // Smaller than the 528px the wallet page renders: this one is decoded off a phone
+        // screen at arm's length in an email client that will scale it down anyway, and every
+        // kilobyte here is multiplied by the ticket count on a family order.
+        width: 320,
+        // Pure black on pure white — maximum luminance separation is the only thing a cheap
+        // camera in bad light cares about. Deliberately not the brand ink.
+        color: { dark: "#000000FF", light: "#FFFFFFFF" },
+      });
+
+      /*
+       * A content id unique per message. Two tickets in one order must not share one, or every
+       * `<img>` resolves to whichever part the client saw last and a family of four gets four
+       * copies of one person's code.
+       *
+       * Derived from the ticket id rather than randomised so a resend of identical content
+       * produces an identical body — the AgentMail idempotency key hashes the text, and a
+       * randomised cid would still be stable there, but keeping the HTML deterministic too means
+       * "the same email" really is the same email.
+       */
+      const contentId = `qr-${ticketId}@eventsforge`;
+
+      out.set(ticketId, {
+        contentId,
+        attachment: {
+          filename: `ticket-${ticketId}.png`,
+          contentType: "image/png",
+          content: png.toString("base64"),
+          contentId,
+          disposition: "inline",
+        },
+      });
+    } catch (err) {
+      // One unrenderable QR must not cost the other three their email.
+      console.error(`[ticket-delivery] QR render failed for ${ticketId}`, err);
+    }
+  }
+  return out;
+}
+
 /**
  * Deliberately plain HTML: tables, inline styles, no external CSS and no images.
  *
@@ -196,7 +300,7 @@ function renderHtml(v: {
   where: string;
   reference: string;
   totalPaise: number;
-  links: { url: string; label: string }[];
+  links: { url: string; label: string; cid: string | null; transferred: boolean }[];
   orgName: string;
   supportEmail: string | null;
   resendNotice: string | null;
@@ -209,12 +313,37 @@ function renderHtml(v: {
   // muted #a8b0c0, forge #f59e0b.
   const FONT = "-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif";
 
+  /*
+   * The QR sits on a WHITE tile, not the dark card.
+   *
+   * The email is dark-themed and a scanner needs light modules on a dark ground or the reverse —
+   * a transparent PNG dropped onto #111827 would be black-on-near-black and unscannable. The tile
+   * is an explicit white background behind an opaque white-backed PNG, so it survives a client
+   * that ignores one or the other.
+   *
+   * `alt` text carries the ticket code, which is what the operator types when the image is
+   * blocked and the manual-entry fallback is the way in.
+   */
   const ticketBlocks = v.links
     .map(
       (l) => `
-      <tr><td style="padding:14px 0;border-bottom:1px solid #23263a;">
+      <tr><td style="padding:18px 0;border-bottom:1px solid #23263a;">
         <div style="font:600 14px/1.4 ${FONT};color:#a8b0c0;">${esc(l.label)}</div>
-        <a href="${esc(l.url)}" style="display:inline-block;margin-top:10px;padding:13px 24px;background:#6d28d9;color:#ffffff;font:700 15px/1 ${FONT};text-decoration:none;border-radius:999px;">View ticket &amp; QR</a>
+        ${
+          l.cid
+            ? `<div style="margin-top:12px;background:#ffffff;border-radius:12px;padding:12px;display:inline-block;">
+          <img src="cid:${esc(l.cid)}" width="200" height="200" alt="QR code for ${esc(l.label)}" style="display:block;width:200px;height:200px;border:0;outline:none;text-decoration:none;" />
+        </div>`
+            : ""
+        }
+        <div style="margin-top:12px;">
+          <a href="${esc(l.url)}" style="display:inline-block;padding:13px 24px;background:#6d28d9;color:#ffffff;font:700 15px/1 ${FONT};text-decoration:none;border-radius:999px;">${l.cid ? "Open ticket" : "View ticket &amp; QR"}</a>
+        </div>
+        ${
+          l.transferred
+            ? `<p style="margin:8px 0 0;font:400 12px/1.5 ${FONT};color:#a8b0c0;">This ticket was transferred, so its code lives on the ticket page rather than in this email.</p>`
+            : ""
+        }
       </td></tr>`
     )
     .join("");
@@ -246,8 +375,8 @@ function renderHtml(v: {
       </table>
       <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:20px;">${ticketBlocks}</table>
       <p style="margin:20px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">
-        Open the link on your phone and show the QR code at the door. Screenshot it — it works without a connection.
-        Keep these links private; each one is a ticket.
+        Show the QR code above at the door — no need to open anything. If your email app hides
+        images, use the button instead. Keep this email private; the code is the ticket.
       </p>
       ${v.resendNotice ? `<p style="margin:16px 0 0;padding:12px 14px;background:#0a0b1e;border:1px solid #23263a;border-radius:10px;font:400 13px/1.6 ${FONT};color:#a8b0c0;">${esc(v.resendNotice)}</p>` : ""}
       ${v.supportEmail ? `<p style="margin:12px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">Questions? <a href="mailto:${esc(v.supportEmail)}" style="color:#a685ff;">${esc(v.supportEmail)}</a></p>` : ""}

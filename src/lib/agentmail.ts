@@ -49,11 +49,39 @@ export function resetAgentMailClientCache(): void {
   cached = null;
 }
 
+/**
+ * An inline image, referenced from the HTML as `<img src="cid:{contentId}">`.
+ *
+ * **CID, not a data URI.** `<img src="data:image/png;base64,…">` is the obvious approach and it
+ * does not work: Gmail strips data URIs out of `<img>` entirely, on web and on mobile, and
+ * Outlook does the same. The image simply vanishes — no broken-image icon, no warning, just a
+ * gap where the ticket was. A `cid:` reference against a `multipart/related` part is the one
+ * mechanism every major client honours.
+ *
+ * Remote `https://` images are the other tempting option and are worse for this: blocked by
+ * default in most clients until the reader clicks "display images", which is exactly the extra
+ * tap this is meant to remove — and a remote image on a transactional email reads like a
+ * tracking pixel to a spam filter.
+ */
+export type EmailAttachment = {
+  filename: string;
+  contentType: string;
+  /** Base64, no `data:` prefix. */
+  content: string;
+  /**
+   * Set for an inline image and referenced as `cid:{contentId}` in the HTML. Omit to send a
+   * plain downloadable attachment.
+   */
+  contentId?: string;
+  disposition: "inline" | "attachment";
+};
+
 export type SendEmailInput = {
   to: string;
   subject: string;
   text: string;
   html?: string;
+  attachments?: EmailAttachment[];
   /**
    * Passed to AgentMail as an `Idempotency-Key` header.
    *
@@ -94,6 +122,17 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
         subject: input.subject,
         text: input.text,
         ...(input.html ? { html: input.html } : {}),
+        ...(input.attachments && input.attachments.length > 0
+          ? {
+              attachments: input.attachments.map((a) => ({
+                filename: a.filename,
+                contentType: a.contentType,
+                contentDisposition: a.disposition,
+                ...(a.contentId ? { contentId: a.contentId } : {}),
+                content: a.content,
+              })),
+            }
+          : {}),
       },
       input.idempotencyKey
         ? { headers: { "Idempotency-Key": input.idempotencyKey } }

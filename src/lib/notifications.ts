@@ -1,5 +1,5 @@
 import type { NotificationChannel, NotificationType } from "@prisma/client";
-import { isAgentMailConfigured, sendEmail } from "@/lib/agentmail";
+import { isAgentMailConfigured, sendEmail, type EmailAttachment } from "@/lib/agentmail";
 import { formatPaise } from "@/components/format";
 import { prisma } from "@/lib/prisma";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
@@ -59,6 +59,11 @@ export type RenderedMessage = {
   html?: string;
   /** Short form for WhatsApp, which has no subject and a much tighter length budget. */
   short?: string;
+  /**
+   * Email-only. Inline images referenced from `html` as `cid:{contentId}`; WhatsApp ignores
+   * these entirely, which is correct — it cannot carry them and the text half stands alone.
+   */
+  attachments?: EmailAttachment[];
   /**
    * Stable key for the `Idempotency-Key` header. Two calls that mean the same send — a retry
    * after a timeout — must produce the same value, and two genuinely different sends must not.
@@ -141,6 +146,7 @@ async function deliverEmail(
     subject: message.subject,
     text: message.text,
     html: message.html,
+    attachments: message.attachments,
     idempotencyKey: message.idempotencyKey,
   });
 
