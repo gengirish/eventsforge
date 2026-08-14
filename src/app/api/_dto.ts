@@ -501,6 +501,16 @@ export type EventManifestDeltaDto = {
   issuedAt: string;
   revoked: ManifestRevocationDto[];
   /**
+   * Tickets ISSUED since `since` — sold, imported or re-issued after the cached list was cut.
+   *
+   * **This is not an optimisation, it is the difference between a working door and a broken
+   * one.** Without it a scanner that cached a manifest before the last ticket sold refuses
+   * every later attendee as unknown, forever, because nothing else ever re-downloads the list.
+   * That is not hypothetical: on 2026-08-08 a manifest cached four days early held 2 of 51
+   * tickets and the door turned away 96% of the event. See PRODUCTION-HARDENING §1.9.
+   */
+  added: ManifestTicketDto[];
+  /**
    * Entries whose displayed details changed since `since` — today, only a ticket that changed
    * hands via `TicketTransfer`.
    *

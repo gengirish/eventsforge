@@ -7,6 +7,12 @@ actually broken (PRODUCTION-HARDENING.md), not against BLUEPRINT.md's design int
 this document and BLUEPRINT.md §1.1 disagree about strategy, this one is later and deliberate
 — §1.1 was a feature read of one competitor, not a market plan.
 
+**Revised 2026-08-09.** The first real event has now run, and §1a records what it showed. The
+finding that matters is stated first rather than buried: the door was attempted on the scanner
+and **it did not work** — two manual check-in attempts, both refused, no attendee admitted
+through the product. We also cannot tell from the server whether scans are stranded unsynced on
+the volunteer's phone, which is the more expensive half of the problem.
+
 ---
 
 ## 1. The honest starting position
@@ -33,6 +39,94 @@ around wishing it away.
 **Any organizer can currently zero their own platform fee** through `PUT /api/org`, because
 `OWNER` is the organizer's role, not a platform superadmin. Revenue is not enforceable until
 that moves behind `ADMIN_SECRET`.
+
+---
+
+## 1a. What the first real event actually showed
+
+**Added 2026-08-09, and corrected the same day.** The Outskill Hyderabad alumni meetup ran on
+2026-08-08, 2–5pm IST at the University of Hyderabad — the first event this platform has
+carried end to end.
+
+An earlier draft of this section claimed the door scanner "was not used". **That was wrong.**
+It was inferred from `Ticket.checkedInAt` being empty, which does not mean what it looks like:
+the scanner is offline-first and records every scan to IndexedDB *before* any request, so an
+empty column is equally consistent with fifty scans that never synced. The Vercel runtime logs
+say what actually happened, and it is a different — and more serious — story.
+
+| | |
+|---|---|
+| Tickets issued | **50** live (1 refunded) |
+| Gross | **₹20,000** — platform fee ₹0, by the launch promotion |
+| Orders imported from a Google Form | **50** |
+| Orders through our own checkout | **1** |
+| Undelivered emails / stuck orders / oversells | **0 / 0 / 0** |
+| Scanner opened during the event | **yes** — `/scan` ×8, `zxing_reader.wasm` ×7 |
+| Offline fallback served | **7×** — the device lost connectivity |
+| Check-in requests that reached the server | **2, both 403** |
+| Successful check-ins | **0** |
+
+### The door was attempted and it failed
+
+At **13:45:51 and 13:46:07 IST**, fifteen seconds apart, two `POST /api/tickets/…/checkin`
+requests arrived and both returned **403**. The path carried a ticket *code*, not an id — which
+means **manual code entry**, the camera-denial fallback, not a camera scan. Somebody was
+standing at a door typing a code in, was refused, tried once more, and stopped.
+
+The code was `EF-ZKN8CV-01`. It matches the shape of a real ticket code exactly
+(`{orderReference}-01`) and **exists nowhere in the database**.
+
+Two things follow, and neither is about organizer behaviour:
+
+1. **An unknown or mistyped code is refused as `BAD_SIGNATURE` — "This code is not valid".**
+   At a door, that reads as *forgery*. A volunteer who fat-fingers one character gets the same
+   red screen as somebody presenting a forged pass, with nothing telling them to check the
+   digits. CLAUDE.md is explicit that the five refusals must stay distinct because "`WRONG_KEY`
+   … reads very differently at a door from `BAD_SIGNATURE`". The same argument applies here and
+   the code does not honour it. See PRODUCTION-HARDENING.
+2. **We cannot tell whether scans are stranded on that phone.** The queue flushes only when the
+   scanner app is reopened. If the tab was closed after the event, any queued check-ins are
+   still sitting in a volunteer's browser storage, and there is no server-side record of a
+   scanner session, a manifest download, or a queue depth to check against. Zero rows and fifty
+   unsynced rows look identical from here.
+
+### What can and cannot be concluded
+
+**Established:** the scanner was opened; the device was intermittently offline; exactly two
+check-in attempts reached the server; both were refused; no attendee was recorded as admitted.
+
+**Not established:** why it stopped after two attempts, whether the camera ever decoded
+anything, and whether the manifest was present in IndexedDB at all. None of that is knowable
+from the server as currently built.
+
+So this is **not** evidence that organizers will not adopt the scanner. It is evidence that at
+the one door we have run, the scanner did not get the job done — and that we are structurally
+unable to say why. The second half is the more expensive problem, because it will recur at
+every event until it is fixed.
+
+### Almost nothing went through checkout
+
+Fifty of fifty-one tickets were created by importing a Google Form export. Exactly one person
+bought through `/e/[slug]`.
+
+The thing that carried this event was **not** the marketplace, **not** discovery, and **not**
+checkout. It was: import a list → mint real tickets → email a working QR → keep the ledger
+straight. That part worked perfectly — zero undelivered, zero stuck, zero oversells across
+fifty tickets and a live refund. Our first paying event treated us as **a fulfilment layer
+behind somebody else's registration form**, which is a real, sellable product with a much
+shorter adoption path than "switch your ticketing".
+
+### What this changes below
+
+- §4's asset table gets an evidence column. "Proven on hardware" and "worked at a real door"
+  are different claims, and only the first is true.
+- §7's Wave 1 keeps its exit criteria and the **gate run becomes the binding one** — but the
+  blocker is now a product fix, not a sales motion.
+- §9 gains **admissions actually scanned as a share of tickets issued**. Every metric we were
+  watching stayed green through an event where the door did not work.
+- **New Wave 0 item:** the scanner cannot be sold, or honestly recommended, until a door
+  failure is diagnosable after the fact. That means distinguishing an unknown code from a
+  forgery, and some server-side trace of a scanner session.
 
 ---
 
@@ -118,11 +212,12 @@ Stripped of aspiration, four assets are real. Two of them are differentiating.
 
 | Asset | Status | Is it a wedge? |
 |---|---|---|
-| **Offline door scanner with a signed manifest** | Built, proven on real hardware at a real gate | **Yes — the strongest one.** The scanner never holds `TICKET_SIGNING_SECRET`; a stolen phone recognises tickets but cannot mint them. It scans in airplane mode and queues to IndexedDB. Venue wifi in India is reliably bad, and everyone in this market has been burned by a check-in app that died at the gate. |
+| **Offline door scanner with a signed manifest** | Built and proven on hardware — **attempted and failed at the one real door we have run** (§1a) | **Cannot be sold until it is fixed.** The engineering claim still holds on paper: the scanner never holds `TICKET_SIGNING_SECRET`, scans in airplane mode, queues to IndexedDB. But at our own event two manual check-in attempts were refused and nobody was admitted through it, and we cannot reconstruct why. Selling "the door that always works" on this evidence would be selling something we have never seen work for an attendee. Fix, then re-test, then sell. |
 | **Custom registration forms with per-order snapshotting** | Built | **Partly.** Townscript and KonfHub both have forms. Snapshotting so a three-month-old export renders the form the attendee actually saw is better engineering, but it is invisible at the point of sale. It is a retention feature, not an acquisition one. |
 | **WhatsApp ticket delivery** | **Not built.** `deliverWhatsApp()` returns `NOT_CONFIGURED`; `whatsapp-hub.ts` does not exist | **Yes, and it is the highest-leverage thing not yet built.** See below. |
 | **Self-service ticket transfer** | Built 2026-08-08 | **Modestly, and it punches above its cost.** Not a reason anyone switches, but it removes a support burden the organizer feels every single event — "my colleague is going instead" is the most common message an organizer gets, and on Google Forms it is a manual edit nobody trusts. Townscript charges for transfers on some plans; ours is free and the attendee does it themselves. Good demo material, weak moat. |
-| **0% platform fee** | Live, promotional, expires 2026-09-03 | **No.** Rented, not owned. |
+| **Import a registration list into real, delivered tickets** | Built, and it is what actually carried the first event — 50 of 51 tickets, zero delivery failures | **Yes, and it was not on this list two days ago.** Our first paying event used us as a fulfilment layer behind a Google Form: import a list, mint tickets, email a working QR, keep the ledger straight. That is a much shorter adoption path than "switch your ticketing", because the organizer changes nothing about how they collect registrations. It is also unglamorous, easy to copy, and sells to exactly one pain — so treat it as a *door-opener*, not a moat. |
+| **0% platform fee** | Live, promotional, expires 2026-09-03 | **No.** Rented, not owned. Note the first event earned **₹0** on ₹20,000 gross. |
 
 ### WhatsApp is the single best build before selling anything
 
@@ -235,6 +330,7 @@ else's money through the system on a promise.
 | Build `whatsapp-hub.ts` + fill the `deliverWhatsApp()` seam | The headline feature of the pitch. Skill doc already exists. | §4 above |
 | Move `platformFeeBps` / `platformFeeFlatPaise` behind `ADMIN_SECRET` | Revenue is not enforceable while any organizer can zero their own fee. | PH §1.4 |
 | Build `admin/retry-delivery` | Otherwise a failed ticket email stays failed until a human queries the database. | PH §1.2 |
+| **Make a door failure diagnosable** — distinguish an unknown code from a forged one, and leave some server-side trace of a scanner session | **Blocks selling the scanner at all.** §1a: the one door we ran refused two attempts and we cannot say why. Zero check-ins and fifty unsynced check-ins are indistinguishable from the server, so every future event fails the same way, silently. | §1a |
 
 **Exit criterion:** a deliberately dropped webhook on a test order is recovered automatically
 within 15 minutes, and a deliberately failed delivery raises a Sentry alert.
@@ -255,14 +351,17 @@ the one whose unit test passed the whole time.
 Run the §6 door checklist in PRODUCTION-HARDENING before every one of these, without
 exception.
 
-**Exit criteria — all four, not three:**
+**Exit criteria — all four, and the third is now the binding one:**
 - 10 events completed, ≥3,000 tickets issued
 - Zero oversells, zero `PAID` orders with a null `deliveredAt`, zero `PENDING` orders aged
   past 30 minutes
-- At least one gate run entirely offline, with the queue flushing clean afterwards and no
-  duplicate check-in landing
-- **≥5 of the 10 organizers book a second event** — this is the real one; the other three are
-  hygiene
+- **≥8 of the 10 events have their door actually run on the scanner**, at least one of them
+  entirely offline, with the queue flushing clean and no duplicate check-in landing.
+  *Raised from "at least one" on 2026-08-09.* §1a is why: at our own first event the door was
+  attempted on the scanner and refused every attempt, and a single successful demo gate would
+  have let us keep believing the wedge was proven. Note this is gated on a **product fix**
+  landing first — see Wave 0 — not on a sales motion.
+- **≥5 of the 10 organizers book a second event** — still the truest signal of the four
 
 ### Wave 2 — remove the founder from the loop (weeks 10–24)
 
@@ -325,6 +424,7 @@ Not GMV. GMV at this stage is a vanity number that a single large event distorts
 | `PAID` orders with null `deliveredAt` | 0 | PH §1.2 query |
 | `PENDING` orders older than 30 min | 0 | PH §1.1 query |
 | Failed door scans of genuine tickets | 0 | Scanner refusal counts by reason code |
+| **Admissions actually scanned, as a share of tickets issued** | **>80% per event** | `Ticket.checkedInAt IS NOT NULL` over issued. **The leading indicator this plan was missing.** Our first event read 50 tickets issued and looked like a success; it was 2% scanned, and every other number we were watching stayed green. Tickets issued measures whether we delivered. This measures whether the product was *used*. |
 
 **Wave 1 — the only real PMF signal:**
 
@@ -366,6 +466,16 @@ Bengaluru run clubs and trek operators where custom forms are mandatory and the 
 5am in a park. Ten hand-held design partners at 0%, with us physically running their doors,
 until half of them book a second event. Then Razorpay Route, then self-serve, then — and only
 then — discovery.
+
+**The correction the first event forces (§1a).** That paragraph asserts the scanner as the
+wedge. At the only door we have run, it was attempted and refused every attempt — two manual
+check-ins, both 403, nobody admitted — and we cannot reconstruct why from the server. So the
+honest version is: the scanner is an *unvalidated* wedge with a known defect, and nothing above
+should be sold on it until a door failure is diagnosable and a real gate has run clean. What
+demonstrably did work, unglamorously, was being the fulfilment layer behind somebody else's
+registration form: 50 of 51 tickets imported, delivered and reconciled without a single
+failure. That is the product we can honestly sell this week. The door is the product we have to
+earn.
 
 ---
 

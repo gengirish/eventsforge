@@ -11,7 +11,7 @@ import type {
 } from "@/app/api/_dto";
 
 /**
- * GET /api/events/[id]/manifest/delta?since=<parent manifest's issuedAt> — revocations and renames.
+ * GET /api/events/[id]/manifest/delta?since=<parent manifest's issuedAt> — additions, revocations and renames.
  * PLAN-REFUNDS-SCANNER.md §S3.
  *
  * The stale-manifest problem stated honestly: a ticket refunded *after* a scanner downloaded
@@ -104,8 +104,31 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     tierName: t.ticketType.name,
   }));
 
+  /*
+   * Additions — tickets that became ISSUED after the cached list was cut.
+   *
+   * The scanner only ever full-syncs on first load or when a human presses refresh; every
+   * automatic sync is a delta. So without this branch a manifest goes permanently stale the
+   * moment one more ticket sells, and the door refuses every later attendee as unknown. That
+   * failure is not theoretical — see PRODUCTION-HARDENING 1.9.
+   */
+  const addedRows = await prisma.ticket.findMany({
+    where: { eventId, status: "ISSUED", createdAt: { gt: since } },
+    select: { id: true, code: true, attendeeName: true, ticketType: { select: { name: true } } },
+    orderBy: { id: "asc" },
+    take: DELTA_LIMIT,
+  });
+
+  const added: ManifestTicketDto[] = addedRows.map((t) => ({
+    id: t.id,
+    hmac: manifestHmacFor(t.id, signingKey.version),
+    code: t.code,
+    name: t.attendeeName,
+    tierName: t.ticketType.name,
+  }));
+
   const issuedAt = new Date().toISOString();
-  const unsigned = { eventId, keyVersion: signingKey.version, issuedAt, revoked, renamed };
+  const unsigned = { eventId, keyVersion: signingKey.version, issuedAt, added, revoked, renamed };
 
   return apiOk<EventManifestDeltaDto>({
     ...unsigned,

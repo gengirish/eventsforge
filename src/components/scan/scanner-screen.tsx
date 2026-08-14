@@ -174,14 +174,33 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
 
       const result = verifyAgainstManifest(payload, manifest);
       if (!result.ok) {
+        /*
+         * UNKNOWN is not the attendee's fault and must not be phrased as if it were.
+         *
+         * It means "this ticket is not in the copy of the list on THIS PHONE" — which is at
+         * least as likely to be a stale cache as a bad ticket. On 2026-08-08 it was entirely
+         * the cache: a manifest taken during a test four days early held 2 of 51 tickets, and
+         * the door read "Do not admit — Not on the list for this event" to 96% of the event.
+         * A volunteer following that copy turns away people holding valid tickets, confidently.
+         *
+         * So UNKNOWN gets its own title and tells the operator to refresh, with the age of the
+         * list they are trusting. Every other reason is still a straight refusal.
+         */
+        if (result.reason === "UNKNOWN") {
+          show({
+            kind: "reject",
+            title: "Not on this device's list",
+            detail: `${manifestAgeLabel(manifest)} Tap Refresh list, then scan again. Do not turn anyone away on this screen alone.`,
+          });
+          if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+          return;
+        }
         const detail =
           result.reason === "WRONG_KEY"
             ? "This ticket was issued under a different signing key. Re-download the list."
             : result.reason === "REVOKED"
               ? "This ticket was refunded or cancelled."
-              : result.reason === "UNKNOWN"
-                ? "Not on the list for this event."
-                : "This code is not one of ours.";
+              : "This code is not one of ours.";
         show({ kind: "reject", title: "Do not admit", detail });
         if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
         return;
@@ -275,8 +294,10 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     if (!res.ok || !body?.success) return;
     const revoked: { id: string }[] = body.data?.revoked ?? [];
     const renamed: ManifestTicketDto[] = body.data?.renamed ?? [];
-    if (revoked.length || renamed.length) {
-      await applyDelta(current.eventId, renamed, revoked.map((r) => r.id));
+    const added: ManifestTicketDto[] = body.data?.added ?? [];
+    if (revoked.length || renamed.length || added.length) {
+      // Additions and renames are both upserts by id, so they merge in the same call.
+      await applyDelta(current.eventId, [...added, ...renamed], revoked.map((r) => r.id));
     }
   }, []);
 
@@ -286,10 +307,22 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       setSyncError(null);
       try {
         const cached = await loadManifest(current.eventId);
-        if (mode === "full" || !cached) {
+        /*
+         * `ttlSeconds` was stored and never read until 2026-08-09, which meant a cached list
+         * was authoritative forever. Combined with a delta that carried no additions, a
+         * manifest cached during a pre-event test held 2 of 51 tickets on the day and the door
+         * refused 96% of attendees. The delta now carries additions, and this is the backstop:
+         * past the TTL, take the whole list again rather than trusting an accumulation of
+         * patches.
+         */
+        const staleAt = cached
+          ? new Date(cached.cachedAt).getTime() + cached.ttlSeconds * 1000
+          : 0;
+        const stale = cached ? Date.now() > staleAt : true;
+
+        if (mode === "full" || !cached || stale) {
           await fullSync(current);
         } else {
-          // A list we already hold only needs the revocations since it was cut.
           await deltaSync(current, cached.issuedAt);
         }
         setManifest(await loadManifest(current.eventId));
@@ -629,6 +662,24 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       </section>
     </main>
   );
+}
+
+/**
+ * How old the cached list is, in words an operator can act on.
+ *
+ * Shown on an UNKNOWN refusal because the age is usually the explanation: a list taken before
+ * the last tickets sold cannot contain them, and nothing on the screen otherwise hints that the
+ * phone — not the ticket — is the problem.
+ */
+function manifestAgeLabel(manifest: { cachedAt: string; tickets: unknown[] } | null): string {
+  if (!manifest) return "This device has no list downloaded.";
+  const mins = Math.floor((Date.now() - new Date(manifest.cachedAt).getTime()) / 60000);
+  const n = manifest.tickets.length;
+  if (mins < 60) return `This device's list has ${n} tickets, downloaded ${mins} min ago.`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `This device's list has ${n} tickets, downloaded ${hours}h ago.`;
+  const days = Math.floor(hours / 24);
+  return `This device's list has ${n} tickets and is ${days} day${days === 1 ? "" : "s"} old.`;
 }
 
 /** Named reasons, never "Error". Each one tells a volunteer something different to do. */

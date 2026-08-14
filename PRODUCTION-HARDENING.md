@@ -174,6 +174,91 @@ WHERE o."razorpayPaymentId" LIKE 'manual\_%' AND r.status <> 'PROCESSED';
   bearer credential. The offer can be withdrawn until it is claimed, which is the only recovery.
 - **No E2E coverage.** See below.
 
+### 1.8 A mistyped code is refused as a forgery, and a door failure leaves no trace
+
+**Found 2026-08-09, in the runtime logs of the 2026-08-08 event. Not fixed.**
+
+Two `POST /api/tickets/{code}/checkin` requests arrived at 13:45:51 and 13:46:07 IST, fifteen
+seconds apart, both **403**, for ticket code `EF-ZKN8CV-01` — a code shaped exactly like a real
+one that exists nowhere in the database. The path carried a *code*, not an id, so this was
+**manual entry**, the camera-denial fallback. Somebody typed a code at a door, was refused
+twice, and stopped. **No attendee was ever recorded as admitted at that event.**
+
+Two defects, both in `src/app/api/tickets/[id]/checkin/route.ts`:
+
+**1. `!ticket` returns `BAD_SIGNATURE`.**
+
+```ts
+if (!ticket) {
+  return forbidden("This code is not valid", "BAD_SIGNATURE");
+}
+```
+
+The scanner renders that red, as a forgery. A volunteer who mistypes one character sees exactly
+what they would see for a forged pass, with nothing suggesting they check the digits. CLAUDE.md
+is explicit that the refusals must stay distinct because `WRONG_KEY` "reads very differently at
+a door from `BAD_SIGNATURE`", and collapsing them "turns an operator mistake into a turned-away
+attendee". That is precisely what happened here. Manual entry needs its own `NO_SUCH_CODE`
+refusal — *"No ticket with that code. Check the digits."*
+
+**2. Nothing records that a scanner was ever running.**
+
+There is no model for a scanner session, no log of a manifest download, and the check-in route
+persists only on success. So **zero check-ins and fifty check-ins stranded unsynced in a
+volunteer's IndexedDB are indistinguishable from the server.** The queue flushes only when the
+scanner app is reopened; if the tab was closed after the event, they are still on that phone.
+
+That is why the 2026-08-08 door cannot be diagnosed now, and why every future one will fail the
+same way until it changes. The cheapest fix is a `checkInSource`-tagged attempt log — even
+refused attempts — so a post-event query can answer "was the door running, and what did it
+refuse?". Sentry (§3.1) would have caught the two 403s live.
+
+**Interim, before any event:** run the §6 checklist item 1 for real — scan a genuine printed
+ticket *and* enter one code by hand — on the day, at the venue, before doors.
+
+### 1.9 The scanner's list went permanently stale — and refused 96% of a real event
+
+**Root cause of the 2026-08-08 door failure. Fixed 2026-08-09.**
+
+The operator scanned tickets and the scanner said *"Do not admit — Not on the list for this
+event"*. Three defects compounded, and none of them involved connectivity:
+
+**1. The delta carried no additions.** `GET /api/events/[id]/manifest/delta` returned
+revocations (and later renames) only. It had no concept of a ticket sold *after* the cached list
+was cut.
+
+**2. Nothing ever re-downloaded the full list.** `sync()` full-syncs only on first load or when
+a human presses "Refresh list". Mount and reconnect both pass `"auto"`, which is delta-only once
+a manifest exists.
+
+**3. `ttlSeconds` was stored and never read.** The cached manifest had no expiry at all.
+
+Together: **a manifest, once cached, was authoritative forever, and could never learn about a
+new ticket.** The door PIN was set on 2026-08-04, when the event had **2 tickets**. The other
+49 were minted on the 5th, 6th and 7th by the registration importer. On the day the scanner was
+still running the 2-ticket list, so 96% of attendees were refused — on full signal it would have
+behaved identically.
+
+**4. The copy blamed the attendee.** `UNKNOWN` rendered as "Do not admit — Not on the list for
+this event", which reads as a bad ticket. It means "not in the copy of the list on this phone",
+which is at least as often our fault. A volunteer following that turns away valid holders.
+
+Fixed:
+
+- the delta returns `added: ManifestTicketDto[]` for tickets ISSUED since `since`, riding the
+  same upsert-by-id path as renames;
+- `sync()` honours `ttlSeconds` and takes the whole list again past it;
+- `UNKNOWN` now reads *"Not on this device's list"*, states the list's age and ticket count, and
+  says to refresh rather than to refuse.
+
+Replayed against the real event data: the stale manifest held **2** tickets, the old delta would
+have added **0**, the new delta adds **48** — coverage 50/51 after one sync (the 51st is
+correctly excluded as refunded).
+
+**Still not fixed:** there is no server-side record that a scanner session ever ran, so a door
+that fails silently is still only diagnosable from Vercel runtime logs, and only inside their
+retention window. This one was caught because the logs were still there. §1.8.
+
 ---
 
 ## 2. Availability
