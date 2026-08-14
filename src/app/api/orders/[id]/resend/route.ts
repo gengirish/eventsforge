@@ -64,7 +64,7 @@ export const POST = withApiErrors(
     }
 
     return apiOk<OrderResendDto>({
-      toEmail: result.toEmail,
+      toEmails: result.toEmails,
       resentAt: result.resentAt.toISOString(),
     });
   }

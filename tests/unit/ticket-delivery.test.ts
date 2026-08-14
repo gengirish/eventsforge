@@ -19,6 +19,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   captured: [] as {
+    /** Who `notify()` was asked to send to — the assertion the transfer tests turn on. */
+    to: string;
     subject: string;
     text: string;
     html?: string;
@@ -31,6 +33,7 @@ const state = vi.hoisted(() => ({
       token: "tok_abcdefghijklmnop",
       code: "EF-TEST01-01",
       attendeeName: "Asha Menon",
+      attendeeEmail: "asha@example.com",
       ticketType: { name: "Registration Event" },
       transfers: [],
     },
@@ -39,6 +42,7 @@ const state = vi.hoisted(() => ({
     token: string;
     code: string;
     attendeeName: string;
+    attendeeEmail: string | null;
     ticketType: { name: string };
     transfers: { id: string }[];
   }[],
@@ -47,7 +51,7 @@ const state = vi.hoisted(() => ({
 vi.mock("@/lib/notifications", () => ({
   notify: vi.fn(
     async (
-      _recipient: unknown,
+      recipient: { email: string },
       _type: unknown,
       message: {
         subject: string;
@@ -62,7 +66,7 @@ vi.mock("@/lib/notifications", () => ({
         }[];
       }
     ) => {
-      state.captured.push(message);
+      state.captured.push({ ...message, to: recipient.email });
       return { delivered: true, outcomes: [{ channel: "EMAIL", error: null }] };
     }
   ),
@@ -113,6 +117,14 @@ async function deliver(resendAt: Date | null) {
   return state.captured[state.captured.length - 1];
 }
 
+/** Every email one call produced, for the cases where the answer is "how many, and to whom". */
+async function deliverAll(resendAt: Date | null) {
+  const { deliverOrder } = await import("@/lib/ticket-delivery");
+  const before = state.captured.length;
+  const outcome = await deliverOrder(ctx(resendAt));
+  return { outcome, sent: state.captured.slice(before) };
+}
+
 describe("deliverOrder — resend and the idempotency key", () => {
   beforeEach(() => {
     state.captured = [];
@@ -122,6 +134,7 @@ describe("deliverOrder — resend and the idempotency key", () => {
         token: "tok_abcdefghijklmnop",
         code: "EF-TEST01-01",
         attendeeName: "Asha Menon",
+        attendeeEmail: "asha@example.com",
         ticketType: { name: "Registration Event" },
         transfers: [],
       },
@@ -130,10 +143,18 @@ describe("deliverOrder — resend and the idempotency key", () => {
     process.env.NEXT_PUBLIC_APP_URL = "https://eventsforge.example.com";
   });
 
-  it("keys every send on the order id", async () => {
-    const first = await deliver(null);
-    expect(first.idempotencyKey).toMatch(new RegExp(`^order-${ORDER_ID}-[0-9a-f]{16}$`));
-  });
+  it(
+    "keys every send on the order id",
+    async () => {
+      const first = await deliver(null);
+      expect(first.idempotencyKey).toMatch(new RegExp(`^order-${ORDER_ID}-[0-9a-f]{16}$`));
+    },
+    // Generous, because this is the first test in the file and pays for the module graph plus
+    // the first QR render. Measured between 0.5s and 2.2s on an idle machine; it has already
+    // tripped the 5s default once under concurrent build load. The test is not slow, its
+    // start-up cost is variable, and a flaky red here would train people to re-run CI.
+    30_000
+  );
 
   it("a resend does not collide with the email already delivered", async () => {
     const original = await deliver(null);
@@ -208,6 +229,7 @@ describe("deliverOrder — the QR travels in the email", () => {
         token: "tok_abcdefghijklmnop",
         code: "EF-TEST01-01",
         attendeeName: "Asha Menon",
+        attendeeEmail: "asha@example.com",
         ticketType: { name: "Registration Event" },
         transfers: [],
       },
@@ -250,9 +272,9 @@ describe("deliverOrder — the QR travels in the email", () => {
     // The family-of-four bug: share a cid between parts and every <img> resolves to whichever
     // the client saw last, so four people get four copies of one person's code.
     state.tickets = [
-      { id: "tkt_1", token: "tok_a", code: "EF-1-01", attendeeName: "A", ticketType: { name: "GA" }, transfers: [] },
-      { id: "tkt_2", token: "tok_b", code: "EF-1-02", attendeeName: "B", ticketType: { name: "GA" }, transfers: [] },
-      { id: "tkt_3", token: "tok_c", code: "EF-1-03", attendeeName: "C", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_1", token: "tok_a", code: "EF-1-01", attendeeName: "A", attendeeEmail: "a@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_b", code: "EF-1-02", attendeeName: "B", attendeeEmail: "b@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_3", token: "tok_c", code: "EF-1-03", attendeeName: "C", attendeeEmail: "c@example.com", ticketType: { name: "GA" }, transfers: [] },
     ];
     const sent = await deliver(null);
     const ids = (sent.attachments ?? []).map((a) => a.contentId);
@@ -298,6 +320,7 @@ describe("deliverOrder — the QR travels in the email", () => {
         token: "tok_new",
         code: "EF-TEST01-01",
         attendeeName: "Rahul Iyer",
+        attendeeEmail: "rahul@example.com",
         ticketType: { name: "Registration Event" },
         transfers: [{ id: "xfer_1" }],
       },
@@ -314,16 +337,173 @@ describe("deliverOrder — the QR travels in the email", () => {
 
   it("drops the QR only from the transferred ticket in a mixed order", async () => {
     state.tickets = [
-      { id: "tkt_1", token: "tok_a", code: "EF-1-01", attendeeName: "A", ticketType: { name: "GA" }, transfers: [] },
-      { id: "tkt_2", token: "tok_b", code: "EF-1-02", attendeeName: "B", ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
-      { id: "tkt_3", token: "tok_c", code: "EF-1-03", attendeeName: "C", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_1", token: "tok_a", code: "EF-1-01", attendeeName: "A", attendeeEmail: "a@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_b", code: "EF-1-02", attendeeName: "B", attendeeEmail: "newholder@example.com", ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
+      { id: "tkt_3", token: "tok_c", code: "EF-1-03", attendeeName: "C", attendeeEmail: "c@example.com", ticketType: { name: "GA" }, transfers: [] },
     ];
-    const sent = await deliver(null);
+    const { sent } = await deliverAll(null);
 
-    // Two QRs for three tickets, and the missing one is the transferred one.
-    expect(sent.attachments ?? []).toHaveLength(2);
-    const ids = (sent.attachments ?? []).map((a) => a.filename);
+    // The buyer keeps the two they still hold, with a QR each.
+    const toBuyer = sent.find((m) => m.to === "asha@example.com")!;
+    const ids = (toBuyer.attachments ?? []).map((a) => a.filename);
+    expect(ids).toHaveLength(2);
     expect(ids.some((f) => f.includes("tkt_2"))).toBe(false);
-    expect(sent.text).toContain("https://eventsforge.example.com/t/tok_b");
+
+    // The transferred one goes to its new holder, link only.
+    const toHolder = sent.find((m) => m.to === "newholder@example.com")!;
+    expect(toHolder.attachments ?? []).toHaveLength(0);
+    expect(toHolder.text).toContain("https://eventsforge.example.com/t/tok_b");
+  });
+});
+
+/**
+ * Where a ticket email goes after the ticket changes hands.
+ *
+ * `claimTransfer()` rotates `Ticket.token` for one reason: to kill the previous holder's link. The
+ * ticket email is built out of `/t/{token}` — so a send that still treats the order as one message
+ * to `Order.buyerEmail` mails the new holder's fresh bearer credential back to the person the
+ * transfer just took it from, and does it again on every press of "Resend".
+ *
+ * These tests are the whole reason `groupByCurrentHolder` exists. The failure they prevent is
+ * silent from the dashboard: the send succeeds, `deliveredAt` updates, and the only sign is that
+ * the wrong person can still walk in.
+ */
+describe("deliverOrder — a transferred ticket follows its holder", () => {
+  beforeEach(() => {
+    state.captured = [];
+    process.env.NEXT_PUBLIC_APP_URL = "https://eventsforge.example.com";
+  });
+
+  it("sends a fully transferred order to the new holder and not to the buyer", async () => {
+    state.tickets = [
+      {
+        id: "tkt_1",
+        token: "tok_rotated",
+        code: "EF-TEST01-01",
+        attendeeName: "Rahul Iyer",
+        attendeeEmail: "rahul@example.com",
+        ticketType: { name: "Registration Event" },
+        transfers: [{ id: "xfer_1" }],
+      },
+    ];
+
+    const { outcome, sent } = await deliverAll(null);
+
+    expect(outcome.ok).toBe(true);
+    expect(sent.map((m) => m.to)).toEqual(["rahul@example.com"]);
+    // The buyer is the previous holder here. Nothing at all should reach them.
+    expect(sent.some((m) => m.to === "asha@example.com")).toBe(false);
+    if (outcome.ok) expect(outcome.recipients).toEqual(["rahul@example.com"]);
+  });
+
+  it("never puts the rotated token in the previous holder's copy", async () => {
+    // The specific leak. The buyer's email must not contain the link the transfer revoked from
+    // them — asserting on the *absence* of the token, because that is what an attacker would use.
+    state.tickets = [
+      { id: "tkt_1", token: "tok_mine", code: "EF-1-01", attendeeName: "Asha Menon", attendeeEmail: "asha@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_rotated", code: "EF-1-02", attendeeName: "Rahul Iyer", attendeeEmail: "rahul@example.com", ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
+    ];
+
+    const { sent } = await deliverAll(null);
+    const toBuyer = sent.find((m) => m.to === "asha@example.com")!;
+
+    expect(toBuyer.text).not.toContain("tok_rotated");
+    expect(toBuyer.html).not.toContain("tok_rotated");
+    // And they keep what is still theirs.
+    expect(toBuyer.text).toContain("https://eventsforge.example.com/t/tok_mine");
+  });
+
+  it("greets each holder by their own name", async () => {
+    state.tickets = [
+      { id: "tkt_1", token: "tok_mine", code: "EF-1-01", attendeeName: "Asha Menon", attendeeEmail: "asha@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_rotated", code: "EF-1-02", attendeeName: "Rahul Iyer", attendeeEmail: "rahul@example.com", ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
+    ];
+
+    const { sent } = await deliverAll(null);
+
+    expect(sent.find((m) => m.to === "asha@example.com")!.text).toContain("Hi Asha Menon,");
+    expect(sent.find((m) => m.to === "rahul@example.com")!.text).toContain("Hi Rahul Iyer,");
+  });
+
+  it("keeps a family order as one email when nobody has transferred anything", async () => {
+    /*
+     * The property this must not break. A buyer can enter a different address per attendee at
+     * checkout, and those land on the ticket rows — but they are not separate recipients, or a
+     * family of four gets four emails and the sender earns a spam complaint. Only a hand-over
+     * splits the send.
+     */
+    state.tickets = [
+      { id: "tkt_1", token: "tok_a", code: "EF-1-01", attendeeName: "A", attendeeEmail: "a@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_b", code: "EF-1-02", attendeeName: "B", attendeeEmail: "b@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_3", token: "tok_c", code: "EF-1-03", attendeeName: "C", attendeeEmail: null, ticketType: { name: "GA" }, transfers: [] },
+    ];
+
+    const { sent } = await deliverAll(null);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].to).toBe("asha@example.com");
+    for (const token of ["tok_a", "tok_b", "tok_c"]) {
+      expect(sent[0].text).toContain(`https://eventsforge.example.com/t/${token}`);
+    }
+  });
+
+  it("does not quote the order total to somebody who was handed a ticket", async () => {
+    state.tickets = [
+      { id: "tkt_1", token: "tok_mine", code: "EF-1-01", attendeeName: "Asha Menon", attendeeEmail: "asha@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_rotated", code: "EF-1-02", attendeeName: "Rahul Iyer", attendeeEmail: "rahul@example.com", ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
+    ];
+
+    const { sent } = await deliverAll(null);
+
+    expect(sent.find((m) => m.to === "asha@example.com")!.text).toContain("Paid:");
+    expect(sent.find((m) => m.to === "rahul@example.com")!.text).not.toContain("Paid:");
+  });
+
+  it("gives the two emails different idempotency keys", async () => {
+    // Same order id on both. If the key did not vary by recipient and body, AgentMail would treat
+    // the second as a duplicate of the first and one holder would silently get nothing.
+    state.tickets = [
+      { id: "tkt_1", token: "tok_mine", code: "EF-1-01", attendeeName: "Asha Menon", attendeeEmail: "asha@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_rotated", code: "EF-1-02", attendeeName: "Rahul Iyer", attendeeEmail: "rahul@example.com", ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
+    ];
+
+    const { sent } = await deliverAll(null);
+    const keys = sent.map((m) => m.idempotencyKey);
+
+    expect(new Set(keys).size).toBe(2);
+    for (const key of keys) expect(key).toMatch(new RegExp(`^order-${ORDER_ID}-[0-9a-f]{16}$`));
+  });
+
+  it("merges a ticket handed back to the buyer's own address into one email", async () => {
+    state.tickets = [
+      { id: "tkt_1", token: "tok_mine", code: "EF-1-01", attendeeName: "Asha Menon", attendeeEmail: "asha@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_back", code: "EF-1-02", attendeeName: "Asha Menon", attendeeEmail: "ASHA@example.com", ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
+    ];
+
+    const { sent } = await deliverAll(null);
+
+    // One inbox, one email — the case differs, the person does not.
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toContain("https://eventsforge.example.com/t/tok_back");
+  });
+
+  it("fails the delivery rather than mailing a holderless ticket to the buyer", async () => {
+    /*
+     * Unreachable through `claimTransfer()`, which writes `attendeeEmail` from a required address
+     * in the same statement that moves the ticket. Pinned anyway, because the tempting fallback —
+     * "no holder, send it to the buyer" — is precisely the leak this whole change removes.
+     */
+    state.tickets = [
+      { id: "tkt_1", token: "tok_mine", code: "EF-1-01", attendeeName: "Asha Menon", attendeeEmail: "asha@example.com", ticketType: { name: "GA" }, transfers: [] },
+      { id: "tkt_2", token: "tok_orphan", code: "EF-1-02", attendeeName: "Nobody", attendeeEmail: null, ticketType: { name: "GA" }, transfers: [{ id: "x" }] },
+    ];
+
+    const { outcome, sent } = await deliverAll(null);
+
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.error).toContain("tkt_2");
+    // The buyer still got their own ticket, and did not get the orphan.
+    expect(sent.map((m) => m.to)).toEqual(["asha@example.com"]);
+    expect(sent[0].text).not.toContain("tok_orphan");
   });
 });

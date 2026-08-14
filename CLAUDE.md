@@ -475,6 +475,23 @@ ticket, so a four-seat order only loses it on the one that moved. This caps the 
 does not retract the copy already sent. Single-use check-in and the current-holder name at the
 door are the actual defences (PRODUCTION-HARDENING §1.7).
 
+**And it is emailed to its new holder, never again to the buyer.** Delivery is one email per
+*current holder*, grouped by `groupByCurrentHolder()` (`src/lib/delivery-recipients.ts`): an
+untransferred ticket belongs to the buyer whatever address is on it, a `CLAIMED` one belongs to
+whoever `attendeeEmail` now names. An order with one of four seats handed on therefore sends two
+emails — three links to the buyer, one to the new holder.
+
+The reason is the rotated token, not politeness. `claimTransfer()` rotates `Ticket.token`
+precisely to kill the previous holder's link, and the email is built out of `/t/{token}` — so the
+old one-email-to-`buyerEmail` shape mailed the new holder's live bearer credential straight back
+to the person the transfer had just taken it from, and did it again on every press of "Resend".
+Nothing about the send may fall back to the buyer: a transferred ticket with no holder address is
+a **delivery failure** naming the ticket, not a copy to `buyerEmail`.
+
+The holder rule is read from `Ticket.attendeeEmail` rather than from the `TicketTransfer` row,
+because a ticket handed on twice (A → B → C) has two `CLAIMED` rows and the first one found names
+somebody who no longer holds anything.
+
 **The one gap left is the name at the door.** `ManifestTicketDto.name` is snapshotted when the
 manifest is cut, so `manifest/delta` now carries **renames** as well as revocations and the
 scanner folds them in on every reconnect. A scanner with *no* signal since before the claim
@@ -497,6 +514,12 @@ deliberate requests and must both send.
 The rate limit is keyed on the **order**, not the caller. The harm to prevent is one attendee's
 inbox filling up, which is a property of the order — per-IP would throttle an organizer working
 through a backlog while doing nothing about several admins hammering one order.
+
+**A resend follows the tickets, not the order.** It reaches every current holder and nobody else,
+so an order with a transferred seat produces two emails and `OrderResendDto.toEmails` is a list.
+The addresses are reported by the sender (`FulfillResult.recipients`) rather than re-derived at
+the API or in the UI — deriving "who holds this now" a second time is how the toast ends up
+naming someone the mail never reached.
 
 ### Order search
 
@@ -587,7 +610,7 @@ bug passed every unit test it had.
   but is a default.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
   `src/lib/constants.ts`, not inlined in components.
-- **Three things have exactly one definition, and each was extracted because a second copy
+- **Four things have exactly one definition, and each was extracted because a second copy
   would drift silently.** Do not reimplement any of them locally:
   - `siteUrl()` / `unusableBaseUrl()` (`src/lib/site-url.ts`) — the guard that refuses to mail
     a `localhost` link. Every module that sends a link uses it: ticket delivery *and* transfer
@@ -599,6 +622,11 @@ bug passed every unit test it had.
     compared them with `!==` once refused every genuine ticket at a real door while its unit
     test stayed green on a same-string fixture. Its tests assert the *relationship* between the
     lengths, not fixture equality.
+  - `groupByCurrentHolder()` (`src/lib/delivery-recipients.ts`) — who currently holds a ticket,
+    and therefore who its email goes to. `deliverOrder()` uses it to address the mail and the
+    dashboard's delivery panel uses it to tell the organizer where a resend will land. A panel
+    that names an address the send skipped is worse than no panel: the organizer chasing "she
+    never got it" checks the wrong inbox and concludes the system is fine.
   - `FieldInput` / `Labelled` (`src/components/public/registration-fields.tsx`) — how a
     `RegistrationField` renders. Checkout and the transfer claim page ask the same questions;
     the field types are the contract, and `registration-forms.ts` generates the matching Zod

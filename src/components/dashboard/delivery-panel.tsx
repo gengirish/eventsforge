@@ -11,14 +11,20 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { OrderResendDto } from "@/app/api/_dto";
 import type { OrderDetail } from "@/components/dashboard/data";
+import { groupByCurrentHolder } from "@/lib/delivery-recipients";
 
 /**
  * Ticket delivery for one order, and the button that re-sends it.
  *
  * The panel deliberately shows *state before action*. "Resend" on its own invites a blind retry;
  * the useful question is almost always "which address did it go to, and did it ever leave?" —
- * which is why the recipient and the last failure are on screen next to the button rather than
+ * which is why the recipients and the last failure are on screen next to the button rather than
  * behind it.
+ *
+ * **"Sent to" is computed with the same function the sender uses**, not read off `buyerEmail`.
+ * Once a ticket has been handed on it is mailed to its new holder and not to the buyer, so a panel
+ * hard-coded to the buyer would name someone who receives nothing — and the organizer chasing "she
+ * says it never arrived" would be looking at the wrong inbox.
  *
  * Only rendered for a PAID order: there is nothing to send before tickets exist, and a disabled
  * button with an explanation is more noise than an absent one.
@@ -34,6 +40,16 @@ export function DeliveryPanel({ order }: { order: OrderDetail }) {
 
   const delivered = order.deliveredAt !== null;
   const failed = order.deliveryError !== null;
+
+  const { groups } = groupByCurrentHolder(
+    order.tickets.map((t) => ({
+      id: t.id,
+      attendeeName: t.attendeeName,
+      attendeeEmail: t.attendeeEmail,
+      transferred: t.transferred,
+    })),
+    { name: order.buyerName, email: order.buyerEmail }
+  );
 
   async function resend() {
     setSending(true);
@@ -51,7 +67,7 @@ export function DeliveryPanel({ order }: { order: OrderDetail }) {
       return;
     }
 
-    toast.success(`Ticket email sent to ${res.data.toEmail}`);
+    toast.success(`Ticket email sent to ${res.data.toEmails.join(", ")}`);
     // Brings `deliveredAt` / `deliveryError` on the server-rendered page back in step.
     router.refresh();
   }
@@ -69,7 +85,22 @@ export function DeliveryPanel({ order }: { order: OrderDetail }) {
         <dl className="grid gap-4 text-sm sm:grid-cols-2">
           <div>
             <dt className="text-[var(--ink-muted)]">Sent to</dt>
-            <dd className="break-all">{order.buyerEmail}</dd>
+            <dd className="break-all">
+              {groups.length === 0 ? (
+                order.buyerEmail
+              ) : (
+                <ul className="space-y-1">
+                  {groups.map((g) => (
+                    <li key={g.email}>
+                      {g.email}
+                      {g.isBuyer ? null : (
+                        <span className="text-[var(--ink-muted)]"> · new holder</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </dd>
           </div>
           <div>
             <dt className="text-[var(--ink-muted)]">Last delivered</dt>

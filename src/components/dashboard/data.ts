@@ -158,6 +158,9 @@ export type OrderTicketRow = {
   /** The live hand-over offer on this ticket, if any. Null covers "never had one" and "the last
    * one is over" — a terminal transfer is history, not something to act on. */
   pendingTransfer: { toEmail: string; expiresAt: string } | null;
+  /** True once this ticket has actually changed hands. `attendeeName`/`attendeeEmail` are then the
+   * new holder's, and the ticket email for it goes to them rather than to the buyer. */
+  transferred: boolean;
 };
 
 export type OrderDetail = {
@@ -305,12 +308,16 @@ export async function loadOrder(
         orderBy: { id: "asc" },
         include: {
           ticketType: { select: { name: true } },
-          // Only the live offer. Terminal rows are history and must not render as an action.
+          /*
+           * PENDING and CLAIMED, and they answer different questions. The pending row is the live
+           * offer and renders as an action; a claimed row is history, but it is the history that
+           * decides where this ticket's email now goes. Untaken, so a ticket handed on twice
+           * cannot fall outside a `take` and read as never transferred.
+           */
           transfers: {
-            where: { status: "PENDING" },
+            where: { status: { in: ["PENDING", "CLAIMED"] } },
             orderBy: { createdAt: "desc" },
-            take: 1,
-            select: { toEmail: true, expiresAt: true },
+            select: { status: true, toEmail: true, expiresAt: true },
           },
         },
       },
@@ -341,21 +348,24 @@ export async function loadOrder(
     eventTitle: order.event.title,
     eventSlug: order.event.slug,
     eventTimezone: order.event.timezone,
-    tickets: order.tickets.map((t) => ({
-      id: t.id,
-      code: t.code,
-      attendeeName: t.attendeeName,
-      attendeeEmail: t.attendeeEmail,
-      status: t.status,
-      checkedInAt: t.checkedInAt ? t.checkedInAt.toISOString() : null,
-      tierName: t.ticketType.name,
-      unitPricePaise: priceByTier.get(t.ticketTypeId) ?? 0,
-      pendingTransfer: t.transfers[0]
-        ? {
-            toEmail: t.transfers[0].toEmail,
-            expiresAt: t.transfers[0].expiresAt.toISOString(),
-          }
-        : null,
-    })),
+    tickets: order.tickets.map((t) => {
+      // The partial unique index allows at most one PENDING row per ticket, so this is *the*
+      // live offer rather than the newest of several.
+      const pending = t.transfers.find((x) => x.status === "PENDING");
+      return {
+        id: t.id,
+        code: t.code,
+        attendeeName: t.attendeeName,
+        attendeeEmail: t.attendeeEmail,
+        status: t.status,
+        checkedInAt: t.checkedInAt ? t.checkedInAt.toISOString() : null,
+        tierName: t.ticketType.name,
+        unitPricePaise: priceByTier.get(t.ticketTypeId) ?? 0,
+        pendingTransfer: pending
+          ? { toEmail: pending.toEmail, expiresAt: pending.expiresAt.toISOString() }
+          : null,
+        transferred: t.transfers.some((x) => x.status === "CLAIMED"),
+      };
+    }),
   };
 }

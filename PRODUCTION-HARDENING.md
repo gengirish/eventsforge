@@ -165,6 +165,25 @@ WHERE o."razorpayPaymentId" LIKE 'manual\_%' AND r.status <> 'PROCESSED';
   copy already sent cannot be recalled. The real defences remain: check-in is single-use, so
   only one of them gets in, and the scanner shows the **current** holder's name (kept fresh by
   the manifest delta). Brief door staff to check the name, not just the green tick.
+- **The resend used to mail the rotated link back to the previous holder. Fixed 2026-08-14.**
+  `claimTransfer()` rotates `Ticket.token` for one reason — to kill the outgoing holder's link —
+  and the ticket email is built out of `/t/{token}`. Delivery, however, sent one message per
+  *order* to `Order.buyerEmail`, carrying every ticket on it. So after a claim, the buyer's copy
+  contained the **new** holder's freshly rotated token, and every press of "Resend" handed it
+  back to the person the transfer had just taken it from. It also meant the new holder received
+  nothing at all.
+
+  Delivery is now one email per **current holder** (`groupByCurrentHolder()` in
+  `src/lib/delivery-recipients.ts`), so a transferred ticket goes to whoever holds it and to
+  nobody else, and an order with one seat handed on sends two emails. There is deliberately no
+  fall back to the buyer: a transferred ticket with no holder address is reported as a delivery
+  failure. `tests/unit/ticket-delivery.test.ts` asserts the previous holder's copy does not
+  contain the rotated token.
+
+  Worth noting what this does *not* undo — a resend performed before the fix already posted the
+  live token to the previous holder, and that email cannot be recalled. If an event ran with
+  transfers and resends between 2026-08-07 and 2026-08-14, rotate the affected tickets' tokens
+  (regenerating `Ticket.token` invalidates the leaked link; the QR is unaffected).
 - **Whoever holds a ticket link can give the ticket away.** That is inherent to a bearer
   credential with no attendee accounts (BLUEPRINT §2). Forwarding a link already shares the
   ticket today; transfer adds the ability to take it permanently. The mitigation is that the

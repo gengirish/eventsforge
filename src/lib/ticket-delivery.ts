@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import QRCode from "qrcode";
 import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
+import { groupByCurrentHolder } from "@/lib/delivery-recipients";
 import { notify } from "@/lib/notifications";
 import type { EmailAttachment } from "@/lib/agentmail";
 import { prisma } from "@/lib/prisma";
@@ -25,11 +26,18 @@ import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
  */
 
 /**
- * Send the buyer their tickets.
+ * Send each current holder their tickets.
  *
- * One email per order, not per ticket. A family of four buying together wants one message with
- * four links, and four separate emails to the same address is how a transactional sender earns
- * a spam complaint.
+ * One email per **holder**, not per ticket and not per order. A family of four buying together
+ * wants one message with four links, and four separate emails to the same address is how a
+ * transactional sender earns a spam complaint — so an attendee address collected at checkout does
+ * not split the send. Only a claimed hand-over does; see `groupByCurrentHolder`.
+ *
+ * **A transferred ticket must never appear in the buyer's copy.** `claimTransfer()` rotates
+ * `Ticket.token` for the express purpose of killing the previous holder's link, and this email is
+ * built out of `/t/{token}` — so mailing the whole order to the buyer after a hand-over would post
+ * the new holder's live bearer credential straight back to the person it was just taken from, and
+ * do it again on every resend. Grouping is what stops that.
  */
 async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome> {
   try {
@@ -42,6 +50,9 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         token: true,
         code: true,
         attendeeName: true,
+        // The current holder's address, kept live by claimTransfer(). Only consulted for a ticket
+        // that actually changed hands — see groupByCurrentHolder.
+        attendeeEmail: true,
         ticketType: { select: { name: true } },
         // Has this ticket ever changed hands? One row is enough to know.
         transfers: { where: { status: "CLAIMED" }, take: 1, select: { id: true } },
@@ -107,18 +118,6 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
       tickets.filter((t) => !transferred.has(t.id)).map((t) => t.id)
     );
 
-    const links = tickets.map((t) => ({
-      url: `${base}/t/${t.token}`,
-      label: `${t.attendeeName} · ${t.ticketType.name} · ${t.code}`,
-      cid: qrs.get(t.id)?.contentId ?? null,
-      transferred: transferred.has(t.id),
-    }));
-
-    const subject =
-      tickets.length === 1
-        ? `Your ticket for ${event.title}`
-        : `Your ${tickets.length} tickets for ${event.title}`;
-
     /*
      * The resend notice. Two jobs, and the second is the load-bearing one.
      *
@@ -138,81 +137,162 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         }).format(ctx.resendAt)} at your organiser's request. If you already have this email, either copy works — it is the same ticket.`
       : null;
 
-    const text = [
-      `Hi ${ctx.buyerName},`,
-      ``,
-      `Your ${tickets.length === 1 ? "ticket is" : "tickets are"} confirmed for ${event.title}.`,
-      ``,
-      `When: ${when}`,
-      `Where: ${where}`,
-      `Order: ${ctx.reference}`,
-      ctx.totalPaise > 0 ? `Paid: ${formatPaise(ctx.totalPaise)}` : `Free event`,
-      ``,
-      tickets.length === 1 ? `Your ticket:` : `Your tickets:`,
-      ...links.map((l) => `  ${l.label}\n  ${l.url}`),
-      ``,
-      `Your QR code is in this email — show it at the door. If your email app is not showing`,
-      `images, open the link above instead.`,
-      ``,
-      `Keep these links private; each one is a ticket.`,
-      ...(resendNotice ? [``, resendNotice] : []),
-      org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
-      ``,
-      `— ${org?.name ?? "EventsForge"}`,
-    ].join("\n");
-
-    const html = renderHtml({
-      buyerName: ctx.buyerName,
-      eventTitle: event.title,
-      when,
-      where,
-      reference: ctx.reference,
-      totalPaise: ctx.totalPaise,
-      links,
-      orgName: org?.name ?? "EventsForge",
-      supportEmail: org?.supportEmail ?? null,
-      resendNotice,
-    });
-
-    const result = await notify(
-      {
-        orgId: ctx.orgId,
-        name: ctx.buyerName,
-        email: ctx.buyerEmail,
-        phone: ctx.buyerPhone,
-        // WhatsApp stays off until the hub is wired and the buyer has opted in. There is no
-        // opt-in column on Order yet, so this is explicitly false rather than assumed.
-        whatsappOptIn: false,
-      },
-      "TICKET_ISSUED",
-      {
-        subject,
-        text,
-        html,
-        /*
-         * Keyed on the order **and the content**.
-         *
-         * The order id alone dedupes a retry-after-timeout correctly — same message, no second
-         * email — but it also blocks a *corrective* resend for the full 24h key lifetime, which
-         * is exactly wrong when the first send went out with a broken link. That happened: a
-         * buyer received localhost ticket URLs and the fix could not be mailed to them.
-         *
-         * Hashing the body makes the distinction the right one. Identical content is the same
-         * message and stays deduped; content that genuinely differs is a different message and
-         * sends. Nothing here can produce a duplicate of an email the buyer already has.
-         */
-        idempotencyKey: `order-${ctx.orderId}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`,
-        attachments: [...qrs.values()].map((q) => q.attachment),
-      },
-      { orderId: ctx.orderId }
+    const byId = new Map(tickets.map((t) => [t.id, t]));
+    const { groups, orphans } = groupByCurrentHolder(
+      tickets.map((t) => ({
+        id: t.id,
+        attendeeName: t.attendeeName,
+        attendeeEmail: t.attendeeEmail,
+        transferred: transferred.has(t.id),
+      })),
+      { name: ctx.buyerName, email: ctx.buyerEmail }
     );
 
-    if (!result.delivered) {
-      const reason = result.outcomes.map((o) => `${o.channel}: ${o.error ?? "failed"}`).join("; ");
-      return { ok: false, error: reason || "No channel delivered" };
+    const failures: string[] = [];
+    const recipients: string[] = [];
+
+    for (const group of groups) {
+      const mine = group.ticketIds.map((id) => byId.get(id)!);
+
+      const links = mine.map((t) => ({
+        url: `${base}/t/${t.token}`,
+        label: `${t.attendeeName} · ${t.ticketType.name} · ${t.code}`,
+        cid: qrs.get(t.id)?.contentId ?? null,
+        transferred: transferred.has(t.id),
+      }));
+
+      const subject =
+        mine.length === 1
+          ? `Your ticket for ${event.title}`
+          : `Your ${mine.length} tickets for ${event.title}`;
+
+      const attachments = mine.flatMap((t) => {
+        const qr = qrs.get(t.id);
+        return qr ? [qr.attachment] : [];
+      });
+
+      /*
+       * The QR sentence is conditional because a hand-over group has no QR at all — every ticket
+       * in it changed hands, and a transferred ticket is link-only by the rule above. Telling
+       * somebody their code is in an email that does not contain one sends them looking for a
+       * missing image instead of tapping the link that works.
+       */
+      const qrLines =
+        attachments.length > 0
+          ? [
+              `Your QR code is in this email — show it at the door. If your email app is not showing`,
+              `images, open the link above instead.`,
+            ]
+          : [`Open the link above to show your QR code at the door.`];
+
+      const text = [
+        `Hi ${group.name},`,
+        ``,
+        `Your ${mine.length === 1 ? "ticket is" : "tickets are"} confirmed for ${event.title}.`,
+        ``,
+        `When: ${when}`,
+        `Where: ${where}`,
+        `Order: ${ctx.reference}`,
+        // Only the buyer paid. Quoting the order total to somebody who was handed a ticket tells
+        // them what a stranger spent, and invites "but I paid nothing" on a refund request.
+        ...(group.isBuyer ? [ctx.totalPaise > 0 ? `Paid: ${formatPaise(ctx.totalPaise)}` : `Free event`] : []),
+        ``,
+        mine.length === 1 ? `Your ticket:` : `Your tickets:`,
+        ...links.map((l) => `  ${l.label}\n  ${l.url}`),
+        ``,
+        ...qrLines,
+        ``,
+        `Keep these links private; each one is a ticket.`,
+        ...(resendNotice ? [``, resendNotice] : []),
+        org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
+        ``,
+        `— ${org?.name ?? "EventsForge"}`,
+      ].join("\n");
+
+      const html = renderHtml({
+        buyerName: group.name,
+        eventTitle: event.title,
+        when,
+        where,
+        reference: ctx.reference,
+        totalPaise: group.isBuyer ? ctx.totalPaise : 0,
+        links,
+        hasQr: attachments.length > 0,
+        orgName: org?.name ?? "EventsForge",
+        supportEmail: org?.supportEmail ?? null,
+        resendNotice,
+      });
+
+      const result = await notify(
+        {
+          orgId: ctx.orgId,
+          name: group.name,
+          email: group.email,
+          // The buyer's phone belongs to the buyer. A new holder has no phone on this order, and
+          // WhatsApp is off either way — but passing the buyer's number under someone else's name
+          // is the kind of thing that becomes a real message the day the hub is wired.
+          phone: group.isBuyer ? ctx.buyerPhone : null,
+          // WhatsApp stays off until the hub is wired and the buyer has opted in. There is no
+          // opt-in column on Order yet, so this is explicitly false rather than assumed.
+          whatsappOptIn: false,
+        },
+        "TICKET_ISSUED",
+        {
+          subject,
+          text,
+          html,
+          /*
+           * Keyed on the order, the recipient **and the content**.
+           *
+           * The order id alone dedupes a retry-after-timeout correctly — same message, no second
+           * email — but it also blocks a *corrective* resend for the full 24h key lifetime, which
+           * is exactly wrong when the first send went out with a broken link. That happened: a
+           * buyer received localhost ticket URLs and the fix could not be mailed to them.
+           *
+           * Hashing the body makes the distinction the right one. Identical content is the same
+           * message and stays deduped; content that genuinely differs is a different message and
+           * sends. Nothing here can produce a duplicate of an email the recipient already has.
+           *
+           * The address is hashed in as well as the body. Two holders' emails already differ by
+           * their links, so this changes nothing today — but it means a future body that happens
+           * to render identically for two recipients cannot have one of them silently swallowed
+           * as a duplicate of the other.
+           */
+          idempotencyKey: `order-${ctx.orderId}-${createHash("sha256")
+            .update(`${group.email.trim().toLowerCase()}\n${text}`)
+            .digest("hex")
+            .slice(0, 16)}`,
+          attachments,
+        },
+        { orderId: ctx.orderId }
+      );
+
+      if (result.delivered) {
+        recipients.push(group.email);
+      } else {
+        const reason = result.outcomes.map((o) => `${o.channel}: ${o.error ?? "failed"}`).join("; ");
+        failures.push(`${group.email}: ${reason || "no channel delivered"}`);
+      }
     }
 
-    return { ok: true };
+    for (const orphan of orphans) {
+      failures.push(`ticket ${orphan.id}: transferred, but the new holder has no email on record`);
+    }
+
+    /*
+     * Partial success is reported as failure, and the successful copies still went.
+     *
+     * `fulfillOrder()` records one `deliveryError` for the order, so a send that reached two of
+     * three holders must not read as delivered — the third is the one somebody has to chase. The
+     * error names the addresses that failed so the organizer knows which. A retry re-sends to
+     * everyone, and the holders who already have the mail are protected by the idempotency key
+     * rather than by bookkeeping.
+     */
+    if (failures.length > 0) {
+      return { ok: false, error: failures.join("; "), recipients };
+    }
+
+    return { ok: true, recipients };
   } catch (err) {
     // Belt and braces. fulfillOrder catches too, but a handler that throws would lose the
     // specific reason on its way up.
@@ -301,6 +381,8 @@ function renderHtml(v: {
   reference: string;
   totalPaise: number;
   links: { url: string; label: string; cid: string | null; transferred: boolean }[];
+  /** False for a hand-over group, whose tickets are link-only. Changes what the closing copy says. */
+  hasQr: boolean;
   orgName: string;
   supportEmail: string | null;
   resendNotice: string | null;
@@ -341,7 +423,7 @@ function renderHtml(v: {
         </div>
         ${
           l.transferred
-            ? `<p style="margin:8px 0 0;font:400 12px/1.5 ${FONT};color:#a8b0c0;">This ticket was transferred, so its code lives on the ticket page rather than in this email.</p>`
+            ? `<p style="margin:8px 0 0;font:400 12px/1.5 ${FONT};color:#a8b0c0;">This ticket was transferred to you, so its code lives on the ticket page rather than in this email.</p>`
             : ""
         }
       </td></tr>`
@@ -375,8 +457,13 @@ function renderHtml(v: {
       </table>
       <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:20px;">${ticketBlocks}</table>
       <p style="margin:20px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">
-        Show the QR code above at the door — no need to open anything. If your email app hides
-        images, use the button instead. Keep this email private; the code is the ticket.
+        ${
+          v.hasQr
+            ? `Show the QR code above at the door — no need to open anything. If your email app hides
+        images, use the button instead. Keep this email private; the code is the ticket.`
+            : `Open your ticket with the button above to show its QR code at the door. Keep this email
+        private; the link is the ticket.`
+        }
       </p>
       ${v.resendNotice ? `<p style="margin:16px 0 0;padding:12px 14px;background:#0a0b1e;border:1px solid #23263a;border-radius:10px;font:400 13px/1.6 ${FONT};color:#a8b0c0;">${esc(v.resendNotice)}</p>` : ""}
       ${v.supportEmail ? `<p style="margin:12px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">Questions? <a href="mailto:${esc(v.supportEmail)}" style="color:#a685ff;">${esc(v.supportEmail)}</a></p>` : ""}

@@ -530,11 +530,15 @@ export type EventManifestDeltaDto = {
 /**
  * POST /api/orders/[id]/resend — what actually went out.
  *
- * `toEmail` is echoed back deliberately: the organizer pressing "Resend" is usually acting on
+ * `toEmails` is echoed back deliberately: the organizer pressing "Resend" is usually acting on
  * "they didn't get it", and the single most common cause is that the address on the order is not
  * the address they are checking. Showing it turns a blind retry into a diagnosis.
+ *
+ * A **list**, because a ticket that has been transferred goes to its new holder and not to the
+ * buyer. An order where one seat of four changed hands sends two emails, and naming only the
+ * buyer would report a delivery the new holder's copy did not have.
  */
 export type OrderResendDto = {
-  toEmail: string;
+  toEmails: string[];
   resentAt: string;
 };

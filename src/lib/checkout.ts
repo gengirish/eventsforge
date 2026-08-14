@@ -1559,7 +1559,18 @@ export type OrderDeliveryContext = {
   resendAt?: Date | null;
 };
 
-export type DeliveryOutcome = { ok: true } | { ok: false; error: string };
+/**
+ * `recipients` is who the mail actually reached — one address per **current holder**, not per
+ * ticket. It is normally just the buyer, and it is more than that only once a ticket on the order
+ * has been handed on: `deliverOrder()` sends a transferred ticket to its new holder and to nobody
+ * else. Optional so a test stub can stay `{ ok: true }`.
+ *
+ * It is present on the failure branch too, because a partial send is a real outcome — two holders
+ * of three received their tickets and the third did not, and the organizer needs to know which.
+ */
+export type DeliveryOutcome =
+  | { ok: true; recipients?: string[] }
+  | { ok: false; error: string; recipients?: string[] };
 
 /** Phase 6 registers the real one. See `setOrderDeliveryHandler`. */
 export type DeliveryHandler = (ctx: OrderDeliveryContext) => Promise<DeliveryOutcome>;
@@ -1640,6 +1651,11 @@ export type FulfillResult = {
   error: string | null;
   /** False when the order was not PAID — fulfilment is only ever attempted on a paid order. */
   attempted: boolean;
+  /**
+   * The addresses the tickets went to — the buyer, plus a new holder for every ticket that has
+   * been transferred. Empty when nothing was sent. See `DeliveryOutcome.recipients`.
+   */
+  recipients: string[];
 };
 
 /**
@@ -1675,7 +1691,7 @@ export async function fulfillOrder(
       },
     });
     if (!order || order.status !== "PAID") {
-      return { delivered: false, error: null, attempted: false };
+      return { delivered: false, error: null, attempted: false, recipients: [] };
     }
 
     // Resolved here rather than trusting that something else registered it — see the note on
@@ -1684,7 +1700,12 @@ export async function fulfillOrder(
 
     if (!handler) {
       await recordDelivery(orderId, DELIVERY_NOT_CONFIGURED);
-      return { delivered: false, error: DELIVERY_NOT_CONFIGURED, attempted: true };
+      return {
+        delivered: false,
+        error: DELIVERY_NOT_CONFIGURED,
+        attempted: true,
+        recipients: [],
+      };
     }
 
     const outcome = await handler({
@@ -1702,10 +1723,22 @@ export async function fulfillOrder(
 
     if (outcome.ok) {
       await recordDelivery(orderId, null);
-      return { delivered: true, error: null, attempted: true };
+      return {
+        delivered: true,
+        error: null,
+        attempted: true,
+        // A handler that reports nothing sent to the buyer, which is what every send was before
+        // hand-overs existed and what a test stub still means by `{ ok: true }`.
+        recipients: outcome.recipients ?? [order.buyerEmail],
+      };
     }
     await recordDelivery(orderId, outcome.error);
-    return { delivered: false, error: outcome.error, attempted: true };
+    return {
+      delivered: false,
+      error: outcome.error,
+      attempted: true,
+      recipients: outcome.recipients ?? [],
+    };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Delivery failed";
     // Even the bookkeeping write is best effort. A paid order with valid tickets and no record
@@ -1716,7 +1749,7 @@ export async function fulfillOrder(
     } catch (nested) {
       console.error(`[checkout] could not record delivery failure for ${orderId}:`, nested);
     }
-    return { delivered: false, error: message, attempted: true };
+    return { delivered: false, error: message, attempted: true, recipients: [] };
   }
 }
 
@@ -1731,7 +1764,19 @@ export type ResendFailureReason =
   | "DELIVERY_FAILED";
 
 export type ResendDeliveryResult =
-  | { ok: true; toEmail: string; resentAt: Date }
+  | {
+      ok: true;
+      /**
+       * Every address the resend reached, in send order — the buyer first when they still hold a
+       * ticket, then one entry per new holder of a transferred ticket.
+       *
+       * A list rather than a string because a hand-over splits the send: after a claim, the moved
+       * ticket goes to its new holder and **not** to the buyer, so echoing `Order.buyerEmail` back
+       * to the organizer would name someone who received nothing. See `groupByCurrentHolder`.
+       */
+      toEmails: string[];
+      resentAt: Date;
+    }
   | { ok: false; reason: ResendFailureReason; message: string };
 
 /**
@@ -1752,6 +1797,11 @@ export type ResendDeliveryResult =
  *   - **It stamps the send** (see `OrderDeliveryContext.resendAt`) so the email body genuinely
  *     differs from the one already delivered. Without that the send is deduped at AgentMail and
  *     the button lies.
+ *   - **It follows the tickets, not the order.** A ticket that has been handed on goes to its new
+ *     holder and to nobody else — including on a resend, and including when the rest of the order
+ *     still belongs to the buyer. `claimTransfer()` rotates `Ticket.token` specifically to kill
+ *     the previous holder's link, so a resend that mailed the whole order to the buyer would hand
+ *     that link straight back, every time the button was pressed.
  */
 export async function resendOrderDelivery(input: {
   orderId: string;
@@ -1800,7 +1850,13 @@ export async function resendOrderDelivery(input: {
     };
   }
 
-  return { ok: true, toEmail: order.buyerEmail, resentAt: at };
+  // Reported by the sender, not re-derived here. Deriving "who holds this now" a second time is
+  // how the dashboard ends up naming an address the mail never went to.
+  return {
+    ok: true,
+    toEmails: result.recipients.length > 0 ? result.recipients : [order.buyerEmail],
+    resentAt: at,
+  };
 }
 
 async function recordDelivery(orderId: string, error: string | null): Promise<void> {
