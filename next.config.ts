@@ -19,8 +19,14 @@ const nextConfig: NextConfig = {
    *
    * `serverExternalPackages` is the supported way to say "this is a server-side SDK, require it
    * at runtime". Nothing about it reaches the client bundle either way.
+   *
+   * `sharp` and `fontkit` are here for a different reason, shared between them: they are how
+   * `src/lib/qr-label` bakes a caption into a ticket QR. `sharp` is a native addon whose
+   * `.node` binary a bundler cannot inline, and `fontkit` reaches for Node built-ins that a
+   * webpack/Turbopack pass mangles into a runtime failure rather than a build error. Both must
+   * be `require`d by Node itself. A broken one here is a ticket image, so it fails at the door.
    */
-  serverExternalPackages: ["agentmail"],
+  serverExternalPackages: ["agentmail", "sharp", "fontkit"],
 
   /**
    * One front door: `eventsforge.vercel.app` → `eventsforge.intelliforge.tech`.

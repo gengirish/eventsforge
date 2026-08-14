@@ -21,6 +21,7 @@ signed QR → wallet page → email. Landed under `src/`:
 | Payment surface | `api/checkout/{hold,confirm}`, `api/webhooks/razorpay` |
 | Org / event / tier / field CRUD | `api/org/*`, `api/events/*` |
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
+| Labelled QR image | `src/lib/qr-label/`, `scripts/build-label-fonts.mjs`, `assets/fonts/` |
 | Check-in API | `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin`, `api/events/[id]/scanner-pin` |
 | Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/scanner-store.ts` |
 | Refund engine | `src/lib/refunds.ts`, `api/refunds/*`, `api/cron/drain-refunds`, `refund.*` webhook events |
@@ -278,6 +279,75 @@ the wallet page, which never appears in the QR. `TICKET_SIGNING_SECRET` accepts 
 
 The first entry signs; every entry verifies. Rotation is prepend → deploy → wait out the old
 QRs → drop. `signTicketQr()` returns `null` rather than throwing when no key is configured.
+
+### The labelled QR — the caption is in the pixels, not the page
+
+`src/lib/qr-label/` renders the QR with three lines under it — event title, `SAT 05 SEPT ·
+09:30 IST`, `attendee · tier · code` — **baked into the PNG bytes**. Both surfaces use it:
+`/t/[token]` (U=12 → 540×660) and the ticket email (U=8 → 360×440). The reason it is in the
+image rather than beside it is that the page already tells people to screenshot the QR, and a
+bare square that has left its page identifies nothing.
+
+**The SVG contains only `<rect>` and `<path>` — never `<text>`.** An SVG with `<text>` sends
+librsvg through pango/fontconfig, whose family matching is fuzzy: an unresolvable font renders
+tofu *without throwing*, so the try/catch fallback never fires and the caption ships as
+garbage. With no `<text>` node that code path is never entered — no fontconfig, no system
+fonts, identical output on Windows and on Vercel. `fontkit` converts glyphs to outlines and
+`sharp` rasterizes. A consequence worth keeping: no user string ever reaches the markup, so
+SVG injection through an event title is structurally impossible rather than escaped-and-hoped.
+
+Fonts are **base64 in a generated `.ts` module**, not files read at runtime. `outputFileTracingIncludes`
+would work until someone added a route — the email path is reachable from the Razorpay webhook
+and the cron routes — and a missed entry is a prod-only ENOENT that our own fallback swallows
+into a silently unlabelled QR. Regenerate with `node scripts/build-label-fonts.mjs`, which
+verifies its own output and exits non-zero rather than emitting a font that renders nothing.
+
+Three numbers are load-bearing, and all three have a test that fails if they move:
+
+- **Quiet zone is 4 modules**, per ISO/IEC 18004. It used to be `margin: 1`, propped up by
+  `bg-white p-3` on the `<img>` — and CSS padding does not travel with a screenshot. The
+  fallback path uses `margin: 4` too.
+- **Integer px per module.** Passing `qrcode`'s `width:` makes it scale by nearest-neighbour to
+  a pixel target and emit modules unevenly 13 or 14 px wide. The test asserts *zero* antialiased
+  pixels inside the symbol band — a decode test is far too tolerant to catch this. **The plain-QR
+  fallbacks use `scale:` (px per module), never `width:`** — a pixel width is integer-clean only
+  at one symbol version, and `width: 540` silently becomes 11.02 px/module at N=41.
+- **The email `<img>` is 232×284, derived from the returned dimensions, not hardcoded.** The
+  canvas grew from 39 to 45 modules, so leaving it at `width="200"` would shrink the symbol from
+  190 to 164 CSS px — a 14% scannability regression in the surface that matters most.
+
+**Never render tofu, and never blank a line to avoid it.** The vendored faces are Latin-1 plus
+Latin Ext-A, so coverage is filtered **per character, after NFC normalisation** — an uncoverable
+code point is dropped and the whitespace it leaves collapsed, so `Fest 🎉 2026` renders as
+`Fest 2026` rather than as an empty first line. Line 3 filters **per segment**, splitting on
+`" · "`: a Devanagari name disappears while the tier and the code survive. That matters because
+the code is what a door operator types into manual check-in when a camera will not focus, and the
+earlier all-or-nothing gate dropped the entire line — code included — for a tier merely named
+`₹499 Early Bird`. A line that filters down to empty is dropped and its slot kept, so the canvas
+height stays a function of geometry rather than content. Never transliterated: guessing a
+romanisation of somebody's name is worse than omitting it.
+
+Known gap: **JetBrains Mono carries no U+20B9 upstream**, so `₹` survives on the title line and is
+filtered from lines 2–3 — `₹500 Tier` reads as `500 Tier`. Closing that needs a mono face with the
+glyph or per-glyph fallback across the two faces, not a wider subset.
+
+The renderers return `null` rather than throwing, like `signTicketQr()`, and both callers fall
+back to a plain QR: an unlabelled QR scans, a missing one does not. **`sharp` is imported
+dynamically inside that try/catch, and deliberately not statically.** It is a native addon that
+throws at *module evaluation* when its platform binary is missing or mismatched — the most common
+way sharp fails — and a static import puts that throw outside every fallback, 500-ing the page
+someone is holding up at a door. `fontkit` stays static because it is pure JS: if it fails to
+load, no fallback helps.
+
+**The caption is a snapshot; the manifest is the authority.** A ticket handed on after delivery
+keeps an already-emailed image showing the previous holder's name. That is the same gap
+PRODUCTION-HARDENING §1.7 already records for the name at the door — the ticket scans green
+either way, and single-use check-in is the actual defence. Do not treat the baked name as an
+identity credential.
+
+**One property changed.** The QR *payload* still carries no PII. The *image* now does — a
+forwarded PNG leaks the attendee's name where it used to leak an opaque id. That is the
+feature, and it grants no capability the symbol did not already carry.
 
 ### The PWA and the door scanner
 
@@ -610,7 +680,7 @@ bug passed every unit test it had.
   but is a default.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
   `src/lib/constants.ts`, not inlined in components.
-- **Four things have exactly one definition, and each was extracted because a second copy
+- **Five things have exactly one definition, and each was extracted because a second copy
   would drift silently.** Do not reimplement any of them locally:
   - `siteUrl()` / `unusableBaseUrl()` (`src/lib/site-url.ts`) — the guard that refuses to mail
     a `localhost` link. Every module that sends a link uses it: ticket delivery *and* transfer
@@ -627,6 +697,12 @@ bug passed every unit test it had.
     dashboard's delivery panel uses it to tell the organizer where a resend will land. A panel
     that names an address the send skipped is worse than no panel: the organizer chasing "she
     never got it" checks the wrong inbox and concludes the system is fine.
+  - `TicketLabel` (`src/lib/qr-label/`) — the caption baked into a QR image. The wallet page
+    and the ticket email each build one and hand it to the same renderer, so the two surfaces
+    cannot end up describing the same ticket differently. Its `ident` field **must** use
+    `" · "` (space, U+00B7, space) as its separator: it is the split point for per-segment
+    coverage filtering, so any other separator collapses line 3 back into one all-or-nothing
+    unit and a single uncoverable character takes the ticket code down with it.
   - `FieldInput` / `Labelled` (`src/components/public/registration-fields.tsx`) — how a
     `RegistrationField` renders. Checkout and the transfer claim page ask the same questions;
     the field types are the contract, and `registration-forms.ts` generates the matching Zod

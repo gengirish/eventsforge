@@ -136,13 +136,93 @@ export function formatDayBlock(
   };
 }
 
-/** The short zone name a venue would recognise — "IST", "GMT+4". */
+/**
+ * Locales tried in order for `zoneLabel`. CLDR's per-locale zone-abbreviation tables have
+ * different coverage — `en-IN` knows "IST" and "GST" but not "BST" or "EDT"; `en-GB` knows
+ * Western European abbreviations but not "IST"; `en-US` knows North American ones — so no
+ * single locale is right for every IANA zone an event can be created in. The first locale
+ * that *names* the zone wins; see `zoneLabel`.
+ */
+const ZONE_LABEL_LOCALES = ["en-IN", "en-GB", "en-US"] as const;
+
+/**
+ * A bare numeric UTC offset — "GMT+5:30", "GMT-4" — is what a locale emits when it has no
+ * name for the zone. A bare "GMT" (Europe/London in winter) and named abbreviations like
+ * "UTC" or "BST" must NOT match this: they are already the correct label and the cascade
+ * below stops on them.
+ */
+const NUMERIC_OFFSET = /^GMT[+-]/;
+
+/**
+ * One `Intl.DateTimeFormat` per candidate locale, cached per IANA zone. Constructing a
+ * formatter is the expensive part, not calling `formatToParts` on it, and `zoneLabel` is
+ * called several times per render for the same zone (a QR caption and an event page each
+ * call it, often for the same `startsAt`) — so this is built once per zone rather than three
+ * times on every call, the way `rupeeFormatter` above is built once for money.
+ */
+const zoneLabelFormatterCache = new Map<string, Intl.DateTimeFormat[]>();
+
+function zoneLabelFormatters(timeZone: string): Intl.DateTimeFormat[] {
+  let formatters = zoneLabelFormatterCache.get(timeZone);
+  if (!formatters) {
+    formatters = ZONE_LABEL_LOCALES.map(
+      (locale) => new Intl.DateTimeFormat(locale, { timeZone, timeZoneName: "short" })
+    );
+    zoneLabelFormatterCache.set(timeZone, formatters);
+  }
+  return formatters;
+}
+
+/** Resolved `(timeZone, iso)` → label, so a page that calls `zoneLabel` more than once for
+ *  the same instant (an event page renders its own window and its "Times shown in" line off
+ *  the same `startsAt`) does not re-run the cascade. */
+const zoneLabelCache = new Map<string, string>();
+
+/**
+ * The short zone name a venue would recognise — "IST", "BST", "GMT". Tries `ZONE_LABEL_LOCALES`
+ * in order and keeps the first result that names the zone rather than falling back to a bare
+ * numeric offset (see `NUMERIC_OFFSET`); if none of them name it, returns the first locale's
+ * offset anyway — a numeric offset is still a correct label, just a less specific one.
+ */
 export function zoneLabel(iso: string, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    timeZoneName: "short",
-  }).formatToParts(new Date(iso));
-  return parts.find((p) => p.type === "timeZoneName")?.value ?? timeZone;
+  const cacheKey = `${timeZone}|${iso}`;
+  const cached = zoneLabelCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const date = new Date(iso);
+  const formatters = zoneLabelFormatters(timeZone);
+  let fallback = timeZone;
+  let resolved = fallback;
+  for (let i = 0; i < formatters.length; i++) {
+    const value = formatters[i]
+      .formatToParts(date)
+      .find((p) => p.type === "timeZoneName")?.value;
+    if (value === undefined) continue;
+    if (i === 0) fallback = value;
+    if (!NUMERIC_OFFSET.test(value)) {
+      resolved = value;
+      zoneLabelCache.set(cacheKey, resolved);
+      return resolved;
+    }
+  }
+  resolved = fallback;
+  zoneLabelCache.set(cacheKey, resolved);
+  return resolved;
+}
+
+/**
+ * The QR caption line — "SAT 05 SEPT · 09:30 IST" (CLDR's short month, which is four letters
+ * for September — pinned by a test, because the previous transcribed fixture said "SEP" and
+ * nothing compared it to the real output). Built from `formatDayBlock`'s day/month/
+ * weekday plus the clock and `zoneLabel`, so the ticket QR caption (rendered on both the
+ * wallet page and the ticket email) is not a fourth `Intl` configuration alongside
+ * `formatDate`, `formatEventWindow`, and `src/lib/ticket-delivery.ts`.
+ */
+export function formatStampLine(iso: string, timeZone: string): string {
+  const { day, month, weekday } = formatDayBlock(iso, timeZone);
+  const { hour, minute } = partsIn(new Date(iso), timeZone);
+  const zone = zoneLabel(iso, timeZone);
+  return `${weekday} ${day} ${month} · ${hour}:${minute} ${zone}`;
 }
 
 /** "05/09/2026, 09:30 – 17:00 IST", collapsing the date when the event ends the same day. */

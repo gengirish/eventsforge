@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import QRCode from "qrcode";
 import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
-import { formatPaise } from "@/components/format";
+import { formatPaise, formatStampLine } from "@/components/format";
 import { groupByCurrentHolder } from "@/lib/delivery-recipients";
 import { notify } from "@/lib/notifications";
 import type { EmailAttachment } from "@/lib/agentmail";
 import { prisma } from "@/lib/prisma";
+import { renderLabelledQrPng, type TicketLabel } from "@/lib/qr-label";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
 
@@ -115,7 +116,8 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
      */
     const transferred = new Set(tickets.filter((t) => t.transfers.length > 0).map((t) => t.id));
     const qrs = await renderQrAttachments(
-      tickets.filter((t) => !transferred.has(t.id)).map((t) => t.id)
+      tickets.filter((t) => !transferred.has(t.id)),
+      event
     );
 
     /*
@@ -154,12 +156,20 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
     for (const group of groups) {
       const mine = group.ticketIds.map((id) => byId.get(id)!);
 
-      const links = mine.map((t) => ({
-        url: `${base}/t/${t.token}`,
-        label: `${t.attendeeName} · ${t.ticketType.name} · ${t.code}`,
-        cid: qrs.get(t.id)?.contentId ?? null,
-        transferred: transferred.has(t.id),
-      }));
+      const links = mine.map((t) => {
+        const qr = qrs.get(t.id);
+        return {
+          url: `${base}/t/${t.token}`,
+          label: `${t.attendeeName} · ${t.ticketType.name} · ${t.code}`,
+          cid: qr?.contentId ?? null,
+          // The rendered PNG's own dimensions — labelled (360×440) or the square fallback
+          // (315×315 at today's module count) — so `renderHtml` can scale the `<img>`
+          // correctly instead of assuming one fixed shape for both branches.
+          qrWidth: qr?.width ?? null,
+          qrHeight: qr?.height ?? null,
+          transferred: transferred.has(t.id),
+        };
+      });
 
       const subject =
         mine.length === 1
@@ -311,30 +321,82 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
  *
  * Returns an empty map when `TICKET_SIGNING_SECRET` is unset: `signTicketQr()` answers null, and
  * an email carrying an unverifiable code would be worse than one carrying none.
+ *
+ * The label lives one level up — `renderLabelledQrPng()` bakes a three-line caption (title,
+ * date, `{attendee} · {tier} · {code}`) into the PNG bytes, so a forwarded or saved image still
+ * identifies itself. This module builds the `TicketLabel` from data the caller already has (no
+ * Prisma select widening needed) and never sees `TICKET_SIGNING_SECRET` itself — it hands the
+ * already-signed payload to `qr-label`, which only ever sees the finished string.
  */
 async function renderQrAttachments(
-  ticketIds: readonly string[]
-): Promise<Map<string, { contentId: string; attachment: EmailAttachment }>> {
-  const out = new Map<string, { contentId: string; attachment: EmailAttachment }>();
+  tickets: readonly { id: string; code: string; attendeeName: string; ticketType: { name: string } }[],
+  event: { title: string; startsAt: Date; timezone: string }
+): Promise<Map<string, { contentId: string; attachment: EmailAttachment; width: number; height: number }>> {
+  const out = new Map<
+    string,
+    { contentId: string; attachment: EmailAttachment; width: number; height: number }
+  >();
   if (!isTicketSigningConfigured()) return out;
 
-  for (const ticketId of ticketIds) {
+  // One event, one stamp line — computed once rather than per ticket.
+  const stamp = formatStampLine(event.startsAt.toISOString(), event.timezone);
+
+  for (const ticket of tickets) {
     try {
-      const payload = signTicketQr(ticketId);
+      const payload = signTicketQr(ticket.id);
       if (!payload) continue;
 
-      const png = await QRCode.toBuffer(payload, {
-        type: "png",
-        errorCorrectionLevel: "M",
-        margin: 1,
-        // Smaller than the 528px the wallet page renders: this one is decoded off a phone
-        // screen at arm's length in an email client that will scale it down anyway, and every
-        // kilobyte here is multiplied by the ticket count on a family order.
-        width: 320,
-        // Pure black on pure white — maximum luminance separation is the only thing a cheap
-        // camera in bad light cares about. Deliberately not the brand ink.
-        color: { dark: "#000000FF", light: "#FFFFFFFF" },
-      });
+      const label: TicketLabel = {
+        title: event.title,
+        stamp,
+        // The " · " separator (space, U+00B7, space) is the exact string the library's
+        // Unicode coverage gate splits on to degrade a non-Latin attendee name to
+        // "{tier} · {code}" — the same separator `l.label` already uses above, so this is a
+        // no-op with it, not a second definition that could drift out of sync.
+        ident: `${ticket.attendeeName} · ${ticket.ticketType.name} · ${ticket.code}`,
+      };
+
+      const labelled = await renderLabelledQrPng(payload, label);
+
+      let png: Buffer;
+      let width: number;
+      let height: number;
+      if (labelled) {
+        ({ png, width, height } = labelled);
+      } else {
+        // Fallback: today's plain, unlabelled QR — reached when the label cannot be drawn
+        // (`renderLabelledQrPng` already reported why). An unlabelled QR scans; a missing one
+        // does not, so this must not throw either. This is the *degraded* path, so it must not
+        // also be the sloppier one.
+        const margin = 4;
+        // `scale` (px per module), never `width`. A fixed pixel width divides evenly into an
+        // exact module grid for exactly one lucky symbol version — the old `width: 320` was
+        // 320/45 = 7.11px/module, which `qrcode` resolves by nearest-neighbour into modules
+        // unevenly 7 or 8px wide. `scale` *is* px-per-module, so it is exact at any version by
+        // construction, the same reasoning `qr-label/geometry.ts` used to ban `width:` there.
+        const scale = 7;
+        png = await QRCode.toBuffer(payload, {
+          type: "png",
+          errorCorrectionLevel: "M",
+          // 4, not 1: ISO/IEC 18004 requires four modules of light quiet zone, and `margin: 1`
+          // only ever survived because the white tile's `padding:12px` supplied the rest
+          // optically. Now that the labelled renderer draws its own correct quiet zone, leaving
+          // this fallback at 1 would make the *degraded* image the less scannable of the two.
+          margin,
+          scale,
+          // Pure black on pure white — maximum luminance separation is the only thing a cheap
+          // camera in bad light cares about. Deliberately not the brand ink.
+          color: { dark: "#000000FF", light: "#FFFFFFFF" },
+        });
+        // The true rendered size, not an assumption — `renderHtml`'s `<img>` arithmetic scales
+        // off whatever is returned here. Computed the same way `qr-label/svg.ts` sizes its own
+        // canvas: `QRCode.create` gives the symbol's module count `N`; total side length is
+        // `(N + 2×margin) modules`, times `scale` px/module. At today's 37-module payload that
+        // is (37+8)×7 = 315px square — smaller than the old hardcoded 320, and exact.
+        const modules = QRCode.create(payload, { errorCorrectionLevel: "M" }).modules.size;
+        width = (modules + margin * 2) * scale;
+        height = width;
+      }
 
       /*
        * A content id unique per message. Two tickets in one order must not share one, or every
@@ -346,21 +408,23 @@ async function renderQrAttachments(
        * randomised cid would still be stable there, but keeping the HTML deterministic too means
        * "the same email" really is the same email.
        */
-      const contentId = `qr-${ticketId}@eventsforge`;
+      const contentId = `qr-${ticket.id}@eventsforge`;
 
-      out.set(ticketId, {
+      out.set(ticket.id, {
         contentId,
         attachment: {
-          filename: `ticket-${ticketId}.png`,
+          filename: `ticket-${ticket.id}.png`,
           contentType: "image/png",
           content: png.toString("base64"),
           contentId,
           disposition: "inline",
         },
+        width,
+        height,
       });
     } catch (err) {
       // One unrenderable QR must not cost the other three their email.
-      console.error(`[ticket-delivery] QR render failed for ${ticketId}`, err);
+      console.error(`[ticket-delivery] QR render failed for ${ticket.id}`, err);
     }
   }
   return out;
@@ -380,7 +444,15 @@ function renderHtml(v: {
   where: string;
   reference: string;
   totalPaise: number;
-  links: { url: string; label: string; cid: string | null; transferred: boolean }[];
+  links: {
+    url: string;
+    label: string;
+    cid: string | null;
+    /** The rendered PNG's own dimensions — null when there is no QR (`cid` is also null). */
+    qrWidth: number | null;
+    qrHeight: number | null;
+    transferred: boolean;
+  }[];
   /** False for a hand-over group, whose tickets are link-only. Changes what the closing copy says. */
   hasQr: boolean;
   orgName: string;
@@ -407,14 +479,31 @@ function renderHtml(v: {
    * blocked and the manual-entry fallback is the way in.
    */
   const ticketBlocks = v.links
-    .map(
-      (l) => `
+    .map((l) => {
+      /*
+       * The `<img>` box, scaled from the PNG's *actual* rendered dimensions rather than
+       * hardcoded — the labelled renderer's canvas (360×440 at email scale) is not square, and
+       * the plain-QR fallback (315×315 at today's module count) is. A fixed
+       * `width="200" height="200")` would either
+       * squash the labelled image's caption band or, left at the old 200px square, shrink the
+       * *symbol* itself: at N=45 modules (37 symbol + 2×4 quiet zone) canvas width, 200px would
+       * put the scannable square at 200×37/45 ≈ 164px — 14% smaller than the pre-caption image
+       * (37/39 modules × 200 ⇒ 190px) in the one surface that matters most. Fixing the target
+       * *width* at 232 and deriving height from the real aspect ratio keeps the symbol at
+       * ~232×37/45 ≈ 191px — a wash versus before — for the labelled branch, and produces a
+       * clean 232×232 square for the fallback, in both cases from one formula rather than two
+       * constants that can drift apart.
+       */
+      const boxWidth = 232;
+      const boxHeight =
+        l.qrWidth && l.qrHeight ? Math.round((l.qrHeight * boxWidth) / l.qrWidth) : boxWidth;
+      return `
       <tr><td style="padding:18px 0;border-bottom:1px solid #23263a;">
         <div style="font:600 14px/1.4 ${FONT};color:#a8b0c0;">${esc(l.label)}</div>
         ${
           l.cid
             ? `<div style="margin-top:12px;background:#ffffff;border-radius:12px;padding:12px;display:inline-block;">
-          <img src="cid:${esc(l.cid)}" width="200" height="200" alt="QR code for ${esc(l.label)}" style="display:block;width:200px;height:200px;border:0;outline:none;text-decoration:none;" />
+          <img src="cid:${esc(l.cid)}" width="${boxWidth}" height="${boxHeight}" alt="QR code for ${esc(l.label)}" style="display:block;width:${boxWidth}px;height:${boxHeight}px;border:0;outline:none;text-decoration:none;" />
         </div>`
             : ""
         }
@@ -426,8 +515,8 @@ function renderHtml(v: {
             ? `<p style="margin:8px 0 0;font:400 12px/1.5 ${FONT};color:#a8b0c0;">This ticket was transferred to you, so its code lives on the ticket page rather than in this email.</p>`
             : ""
         }
-      </td></tr>`
-    )
+      </td></tr>`;
+    })
     .join("");
 
   /*

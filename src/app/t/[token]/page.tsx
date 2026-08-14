@@ -3,13 +3,19 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import QRCode from "qrcode";
 import { CalendarDays, CircleCheck, Clock, MapPin, Video } from "lucide-react";
-import { formatDayBlock, formatEventWindow, zoneLabel } from "@/components/format";
+import {
+  formatDayBlock,
+  formatEventWindow,
+  formatStampLine,
+  zoneLabel,
+} from "@/components/format";
 import { loadWalletTicket, type WalletTicket } from "@/components/public/ticket-data";
 import { TransferPanel } from "@/components/public/transfer-panel";
 import { pendingTransferForTicket } from "@/lib/transfers";
 import { PublicShell } from "@/components/public/site-chrome";
 import { VenueMap } from "@/components/public/venue-map";
 import { getCity } from "@/lib/constants";
+import { renderLabelledQrDataUri } from "@/lib/qr-label";
 import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
 
 /**
@@ -27,11 +33,18 @@ import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
  * the URL would be a page one person's browser could serve to another. The check-in state has
  * to be current anyway — a holder refreshing after being scanned should see that it happened.
  *
- * **The QR is signed, not the token.** What the scanner reads is
- * `{keyVersion}.{ticketId}.{HMAC}` from `src/lib/tickets.ts`, which carries no PII and can be
- * verified offline against a cached secret. The bearer token in the URL never appears in the
- * QR, so photographing someone's screen at the door yields a code that gets you scanned in —
- * which the replay defence catches — but not a URL that lets you keep re-showing their ticket.
+ * **The QR is signed, not the token — and the payload is not the picture.** What the *scanner*
+ * reads is `{keyVersion}.{ticketId}.{HMAC}` from `src/lib/tickets.ts`: no PII, no URL, and
+ * verifiable offline against a cached secret. The bearer token never appears in it, so
+ * photographing someone's screen at the door yields a code that gets you scanned in — which
+ * the replay defence catches — but not a URL that lets you keep re-showing their ticket.
+ *
+ * The *image* is a different question, and the answer changed. Its caption is baked into the
+ * PNG bytes (`src/lib/qr-label/`) and names the attendee, the tier and the ticket code,
+ * because we tell people to screenshot this page and a bare square that has left it identifies
+ * nothing. So forwarding the PNG leaks a name where it used to leak an opaque id. That is the
+ * feature, not an oversight, and it hands over no capability the symbol did not already carry:
+ * the QR alone checks that person in, with or without a caption under it.
  *
  * **It works on a bad connection.** The QR is rendered server-side into a data URI, so there is
  * no image request, no client JavaScript, and nothing to fetch once the HTML has arrived.
@@ -39,6 +52,15 @@ import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
  */
 
 export const dynamic = "force-dynamic";
+
+/**
+ * The unlabelled fallback's geometry, in the same units `src/lib/qr-label/geometry.ts` uses:
+ * quiet zone in modules, and pixels *per module*. Together they land on 540 px per side for
+ * today's 37-module payload — the labelled render's width — so the plate is the same size
+ * whichever path drew it, without either path hardcoding the other's pixel count.
+ */
+const FALLBACK_MARGIN = 4;
+const FALLBACK_SCALE = 12;
 
 type Props = { params: Promise<{ token: string }> };
 
@@ -59,14 +81,23 @@ export default async function TicketPage({ params }: Props) {
   const ticket = await loadWalletTicket(token);
   if (!ticket) notFound();
 
-  const pending = await pendingTransferForTicket(ticket.id);
-
   const when = formatDayBlock(ticket.event.startsAt, ticket.event.timezone);
   const valid = ticket.status === "ISSUED" && !ticket.event.cancelled;
 
-  // Rendered here rather than in a client component: no JS ships, and the payload never
-  // reaches the browser as data — only as pixels.
-  const qrDataUri = valid ? await renderQr(ticket.id) : null;
+  // Concurrent, not sequential: the QR is a CPU-bound rasterize with no dependency on the
+  // transfer row, so run it alongside that round trip rather than stacked on top of it.
+  //
+  // Failure semantics are unchanged. `renderQr()` never rejects — it answers `null` — so the
+  // only promise that can settle this `Promise.all` as a rejection is the Prisma one, which
+  // still propagates exactly as it did when it was awaited on its own line. And because the
+  // other branch cannot reject, a rejecting query leaves behind no unhandled rejection.
+  //
+  // The QR is rendered here rather than in a client component: no JS ships, and the payload
+  // never reaches the browser as data — only as pixels.
+  const [pending, qr] = await Promise.all([
+    pendingTransferForTicket(ticket.id),
+    valid ? renderQr(ticket) : null,
+  ]);
 
   return (
     <PublicShell width="max-w-2xl">
@@ -98,22 +129,40 @@ export default async function TicketPage({ params }: Props) {
 
           {/* The QR, or an explanation of why there is not one. Never a blank space. */}
           <div className="flex flex-col items-center gap-4 border-b border-dashed border-[var(--line)] p-6">
-            {qrDataUri ? (
+            {qr ? (
               <>
                 {/*
-                  **Solid white, full opacity, generous quiet zone.** The one place in this
-                  product where the brand loses (DESIGN.md §7.1): this is read by a cheap
-                  camera in daylight at a venue door, and a QR on a dark or translucent plate
-                  is a QR that fails exactly when it matters. No tint, no blend mode, no
-                  border colour that eats into the quiet zone.
+                  **Solid white, full opacity.** The one place in this product where the brand
+                  loses (DESIGN.md §7.1): this is read by a cheap camera in daylight at a venue
+                  door, and a QR on a dark or translucent plate is a QR that fails exactly when
+                  it matters. No tint, no blend mode, no border colour that eats into the quiet
+                  zone.
+
+                  No `p-3` any more: the quiet zone is inside the image now, so CSS padding
+                  would only fatten the white plate — and padding does not travel with a
+                  screenshot, which is where the image spends most of its life. Not square
+                  either. The caption band makes it 540×660, and a fixed `size-*` box would
+                  squash it; the intrinsic dimensions come straight off the render so the
+                  layout does not jump as it decodes.
+
+                  **The widths are arithmetic, not taste.** What a camera reads is the symbol,
+                  not the box, and the two differ by the quiet zone: the old plate was
+                  `w-56 p-3` around a `margin: 1` symbol, i.e. 37/39 of (224 − 24) = 189.7 CSS
+                  px of symbol; the new canvas is 45 modules wide with the quiet zone inside
+                  it, so the same `w-56` would draw 224 × 37/45 = 184.2 px — a symbol that got
+                  *smaller* when the caption landed. `w-60` restores it to 197.3 px and
+                  `sm:w-[268px]` to 220.4 px against the old 220.1. DESIGN.md §9's "224px
+                  square minimum" is the square QR region, which is the rendered width: 240 and
+                  268 both clear it. Move these and recompute both numbers — 375px is a
+                  first-class breakpoint (§8) and it is the one a door actually sees.
                 */}
                 {/* eslint-disable-next-line @next/next/no-img-element -- a data URI; next/image would round-trip it through the optimizer for nothing */}
                 <img
-                  src={qrDataUri}
+                  src={qr.dataUri}
                   alt={`Entry code for ${ticket.attendeeName}`}
-                  width={264}
-                  height={264}
-                  className="size-56 rounded-[var(--radius-base)] bg-white p-3 sm:size-64"
+                  width={qr.width}
+                  height={qr.height}
+                  className="h-auto w-60 rounded-[var(--radius-base)] bg-white sm:w-[268px]"
                 />
                 <p className="text-center text-sm text-[var(--ink-muted)]">
                   Show this at the door. Screenshot it — it works without a connection.
@@ -342,27 +391,65 @@ function Field({ label, value, numeric = false }: { label: string; value: string
 }
 
 /**
- * PNG data URI. `errorCorrectionLevel: "M"` is the usual trade for a payload this size — enough
- * redundancy to survive a cracked screen protector without inflating the module count to the
- * point where a cheap scanner struggles.
+ * The labelled entry code as a PNG data URI, with its intrinsic dimensions.
+ *
+ * Signing stays here. `signTicketQr()` produces `{keyVersion}.{ticketId}.{HMAC}` and the
+ * renderer is handed the finished string — `src/lib/qr-label/` must never see
+ * `TICKET_SIGNING_SECRET`, and keeping the boundary at this line is what guarantees it.
+ *
+ * `errorCorrectionLevel: "M"` is the usual trade for a payload this size — enough redundancy
+ * to survive a cracked screen protector without inflating the module count to the point where
+ * a cheap scanner struggles. Both branches below use it, so a fallback render is the same
+ * symbol as the labelled one, minus the caption.
  *
  * Returns null rather than throwing: a QR that cannot be generated must degrade to a ticket
  * page without one, not a 500 on the page someone is holding up at a door.
  */
-async function renderQr(ticketId: string): Promise<string | null> {
-  const payload = signTicketQr(ticketId);
+async function renderQr(
+  ticket: WalletTicket
+): Promise<{ dataUri: string; width: number; height: number } | null> {
+  const payload = signTicketQr(ticket.id);
   if (!payload) return null;
 
+  const labelled = await renderLabelledQrDataUri(payload, {
+    title: ticket.event.title,
+    stamp: formatStampLine(ticket.event.startsAt, ticket.event.timezone),
+    // `" · "` — space, U+00B7, space — is a contract, not a styling choice. The renderer
+    // splits line 3 on exactly that string and filters each segment on its own, so a name it
+    // has no glyphs for costs the name and nothing else; the tier and the ticket code still
+    // draw. Any other separator collapses line 3 back into one all-or-nothing unit, and the
+    // segment that is then lost with it is the code a door operator retypes.
+    ident: `${ticket.attendeeName} · ${ticket.tierName} · ${ticket.code}`,
+  });
+  if (labelled) return labelled;
+
+  // The caption failed (and reported itself). Fall back to the bare symbol: an unlabelled QR
+  // still admits the holder, and a missing one does not.
   try {
-    return await QRCode.toDataURL(payload, {
+    const dataUri = await QRCode.toDataURL(payload, {
       errorCorrectionLevel: "M",
-      margin: 1,
-      width: 528, // 2× the rendered size, for a sharp code on a high-DPI phone
+      // Four modules, because ISO/IEC 18004 says four. This used to be `1` and got away with
+      // it only because `p-3` on the `<img>` supplied the rest of the quiet zone optically —
+      // which the labelled path made unnecessary, so that padding is gone and this cannot
+      // lean on it any more. A screenshot cropped to the image would have lost it regardless.
+      margin: FALLBACK_MARGIN,
+      // `scale:`, never `width:`. `width:` is a *pixel target* that `qrcode` reaches by
+      // nearest-neighbour, so it emits modules unevenly 13 or 14 px wide unless the target
+      // divides the module count exactly — which `width: 540` did, by luck, at this one symbol
+      // version. A payload one byte longer moves N from 37 to 41 and the same 540 becomes
+      // 11.02 px per module. `scale:` is px *per module*: integer by construction, at every N.
+      scale: FALLBACK_SCALE,
       // Pure black on pure white. Not the brand ink — maximum luminance separation is the
       // only thing a cheap camera in bad light cares about, and this is the one asset whose
       // job is to be machine-read rather than looked at.
       color: { dark: "#000000FF", light: "#FFFFFFFF" },
     });
+    // Measured, not assumed: `qrcode` renders (N + 2·margin) · scale px per side, and N is
+    // whatever this payload encodes to. Hardcoding 540 here was right only while N was 37, and
+    // a wrong `width`/`height` on the `<img>` reflows the page the moment the image decodes.
+    const side = (QRCode.create(payload, { errorCorrectionLevel: "M" }).modules.size +
+      FALLBACK_MARGIN * 2) * FALLBACK_SCALE;
+    return { dataUri, width: side, height: side };
   } catch (err) {
     console.error("[t/[token]] QR generation failed", err);
     return null;
