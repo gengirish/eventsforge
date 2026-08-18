@@ -130,27 +130,49 @@ const PAY_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 const ORDER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 
 /**
- * How long to hold seats for an order paid by direct UPI, given when the event starts.
+ * How long to hold seats for an order paid by direct UPI, given when the event *ends*.
  *
  * `VPA_HOLD_TTL_MINUTES` (3 hours) is the budget and `src/lib/constants.ts` argues the number.
  * Two bounds shape it here:
  *
- *  - **Never past the event's own start.** A hold that outlives the door is reserving seats
- *    nobody can use, and on a small tier it would show `SOLD_OUT` to people standing outside
- *    while the organizer has empty chairs. The clamp is on `startsAt` rather than `endsAt`
- *    because walk-up sales during a running event are the case below.
- *  - **Never shorter than `HOLD_TTL_MINUTES`.** For an event that has already started — door
- *    sales, which `takeHold()` allows until the event *ends* — the first bound would compute a
- *    negative TTL and create a hold that is expired the instant it is written, which the reap
- *    would return while the buyer was still on the page. Ten minutes is the floor the gateway
- *    rail has always used and is known to work.
+ *  - **Never past the point the event stops being sellable.** That point is `endsAt`, not
+ *    `startsAt`. `takeHold()` refuses with `EVENT_ENDED` on `event.endsAt <= now`, and
+ *    `getAvailability()` uses the same predicate, so a seat is on sale for the whole run of a
+ *    multi-day event — door sales and walk-ups are a normal case, not an exception. Clamping to
+ *    `startsAt` answered a question nobody asked: for an event already underway it collapsed to
+ *    the floor below, so a buyer on a five-day event got ten minutes on a rail whose entire
+ *    premise is that a human reads a bank app, copies a UTR out of it, and a second human
+ *    approves the credit. That is how a real order (UTR 623036447682, 2026-08-18) was reaped
+ *    three seconds after expiry with the organizer's money already in their VPA and no ticket
+ *    minted — and, on this rail, no gateway to refund it through.
+ *  - **Never shorter than `HOLD_TTL_MINUTES`.** A zero or negative TTL writes a hold that is
+ *    expired the instant it exists; the next `reapInline()` returns the seats while the buyer is
+ *    still looking at the intent link, and on this rail they may have already paid.
+ *
+ * **The floor deliberately wins when the event ends in under `HOLD_TTL_MINUTES`.** The hold then
+ * outlives the event's own sellability by a few minutes, and that is the trade chosen here:
+ *
+ *   - It costs nobody a seat. Once `endsAt` has passed, `takeHold()` refuses every new cart on
+ *     that event outright, so seats a stale hold is still sitting on are not seats anyone is
+ *     being denied — the tier is shut either way. The "reserving seats nobody can use" harm the
+ *     old comment worried about only exists while the event is still selling, and inside that
+ *     window this bound is exact.
+ *   - The gateway rail already has this property. It passes a flat `HOLD_TTL_MINUTES` with no
+ *     clamp at all, so an event ending in two minutes has always produced a ten-minute hold
+ *     there. Making the UPI rail stricter than the rail with *fewer* humans in it is backwards.
+ *   - The two failures are not symmetric — `src/lib/constants.ts` spells this out. Too long is
+ *     an abandoned cart that self-heals on the next reap. Too short is real money sitting in the
+ *     organizer's account against an order that can no longer mint.
+ *
+ * An invalid or non-finite date on either side falls back to `HOLD_TTL_MINUTES` rather than
+ * letting `NaN` reach a hold's `expiresAt`.
  *
  * Pure, and exported so the arithmetic can be tested without a database or a clock.
  */
-export function upiHoldTtlMinutes(now: Date, startsAt: Date): number {
-  const minutesToStart = Math.floor((startsAt.getTime() - now.getTime()) / 60_000);
-  if (!Number.isFinite(minutesToStart)) return HOLD_TTL_MINUTES;
-  return Math.max(HOLD_TTL_MINUTES, Math.min(VPA_HOLD_TTL_MINUTES, minutesToStart));
+export function upiHoldTtlMinutes(now: Date, endsAt: Date): number {
+  const minutesToEnd = Math.floor((endsAt.getTime() - now.getTime()) / 60_000);
+  if (!Number.isFinite(minutesToEnd)) return HOLD_TTL_MINUTES;
+  return Math.max(HOLD_TTL_MINUTES, Math.min(VPA_HOLD_TTL_MINUTES, minutesToEnd));
 }
 
 /** Unambiguous alphabet — no 0/O, no 1/I. 32 symbols, so 5 bits per character with no bias. */
@@ -557,9 +579,11 @@ export async function createPendingOrder(
       id: true,
       orgId: true,
       status: true,
-      // Read for the hold TTL clamp, not for display: a UPI hold outliving the event's own
-      // start would reserve seats for a door nobody can walk through any more.
-      startsAt: true,
+      // Read for the hold TTL clamp, not for display. `endsAt`, not `startsAt`: an event is
+      // sellable until it ends (`takeHold()` refuses on `endsAt <= now`), so bounding a UPI
+      // hold by the start time truncated every door sale to the floor. See
+      // `upiHoldTtlMinutes()`.
+      endsAt: true,
       paymentMode: true,
       org: {
         select: {
@@ -735,7 +759,7 @@ export async function createPendingOrder(
     items: lines.map((l) => ({ ticketTypeId: l.ticketTypeId, quantity: l.quantity })),
     ttlMinutes:
       input.ttlMinutes ??
-      (paymentMode === "UPI_VPA" ? upiHoldTtlMinutes(now, event.startsAt) : HOLD_TTL_MINUTES),
+      (paymentMode === "UPI_VPA" ? upiHoldTtlMinutes(now, event.endsAt) : HOLD_TTL_MINUTES),
   });
   if (!held.ok) {
     return {

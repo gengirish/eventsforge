@@ -137,8 +137,10 @@ export const HOLD_TTL_MINUTES = 10;
  * one abandoned checkout cannot hold seats for a whole day. Twenty-four hours was considered and
  * rejected — on a small tier it hands a single abandoned cart the power to close the event.
  *
- * `createPendingOrder()` clamps this so a hold never outlives the event's own start time; see
- * `upiHoldTtlMinutes()` in `src/lib/checkout.ts`. It does **not** extend on claim: a claimed but
+ * `createPendingOrder()` clamps this so a hold never runs far past the point the event stops
+ * being sellable — which is `endsAt`, not `startsAt`; see `upiHoldTtlMinutes()` in
+ * `src/lib/checkout.ts`, which also says why `HOLD_TTL_MINUTES` remains the floor even for an
+ * event ending sooner than that. It does **not** extend on claim: a claimed but
  * unverified order keeps the TTL it was created with, which is the behaviour the
  * `upi_vpa_collection` migration describes ("the hold keeps its normal TTL and expires if nobody
  * ever verifies").
