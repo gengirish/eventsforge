@@ -12,13 +12,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What exists
 
-The money path is built end to end: discovery → event page → hold → Razorpay → mint →
-signed QR → wallet page → email. Landed under `src/`:
+The money path is built end to end on **two rails**: discovery → event page → hold →
+(Razorpay **or** the organizer's own UPI VPA) → mint → signed QR → wallet page → email. Landed
+under `src/`:
 
 | Area | Files |
 |---|---|
 | Inventory, checkout, promo, fees | `src/lib/{inventory,checkout,promo}.ts` |
 | Payment surface | `api/checkout/{hold,confirm}`, `api/webhooks/razorpay` |
+| Direct UPI rail | `src/lib/upi.ts`, `api/checkout/claim`, `api/orders/[id]/{verify,reject}-payment`, `upi-checkout-panel.tsx`, `upi-verify-panel.tsx` |
 | Org / event / tier / field CRUD | `api/org/*`, `api/events/*` |
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
 | Labelled QR image | `src/lib/qr-label/`, `scripts/build-label-fonts.mjs`, `assets/fonts/` |
@@ -37,6 +39,12 @@ Both halves are proven in production, not merely built:
 
 - A real payment has been through the whole chain: hold → Razorpay → HMAC webhook → mint →
   signed QR → emailed ticket link.
+- **A real ₹3 has gone to an organizer's own VPA and come back as a ticket** (2026-08-18):
+  QR scanned in a real UPI app → UTR typed in → organizer verified from the dashboard → ticket
+  minted and the email delivered nine seconds later. IntelliForge's merchant account was never
+  involved. That run is also the only proof that a real UPI app parses `buildUpiIntentUri()`
+  output and pre-fills the right amount against the right handle — no test in this repo can
+  establish it, for the same reason the scanner needed a camera.
 - **A real phone has scanned a real printed ticket at `/scan/[eventId]`** (2026-08-05). That
   closed the last link nothing else could substitute for — every earlier check ran in headless
   Chromium, which has no camera. The bug it would have missed is worth remembering: the
@@ -59,6 +67,13 @@ routes that 404 on every tick. `reconcile-orders` is the one that matters: §5.1
 "dual-path idempotency" section both describe it as the recovery path when the webhook never
 arrives *and* the buyer closed the tab, and it does not exist. Until it does, that money is
 recovered by hand or not at all.
+
+That stopped being hypothetical on 2026-08-18. A UPI order took a real payment, its hold expired
+before anyone verified it, and the reaper returned the seats — leaving money received against an
+order that could no longer mint. It was found by hand, diagnosed by hand and rejected by hand.
+`reconcile-orders` is precisely the sweep that should have surfaced it, and the direct-UPI rail
+widens its job: a claimed-but-unverified order now needs watching too, which is what the
+`@@index([orgId, status, paymentClaimedAt])` exists to make cheap.
 
 Before shipping to a paying audience, read **[PRODUCTION-HARDENING.md](PRODUCTION-HARDENING.md)**
 — it is the standing list of what is configured, what is not, and which gaps cost money.
@@ -165,6 +180,11 @@ Payment is confirmed by two independent paths that must both stay idempotent:
 
 Both funnel into `markOrderPaid()` in `src/lib/checkout.ts`.
 
+Those two are the **gateway** rail. An event on `PaymentMode.UPI_VPA` has neither of them —
+there is no webhook to verify and no signature to check — and is confirmed by a human instead.
+See "Direct UPI collection" below; everything in this section still applies to it, because
+`verifyUpiPayment()` reaches the same `markOrderPaid()` spine.
+
 **The guard is the conditional UPDATE, not the status read.** The `findUnique` at the top of
 `markOrderPaid()` that returns early on `status === "PAID"` is an *optimisation* for the tenth
 webhook retry — deleting it costs latency, not correctness. The actual guard is the first
@@ -223,6 +243,84 @@ A ₹0 total skips Razorpay entirely and enters `markOrderPaid()` with `reason: 
 `MarkPaidReason` is recorded for diagnostics only — **nothing downstream may branch on it**;
 free, webhook-confirmed, client-confirmed and manual orders must be indistinguishable to
 every later query, export and check-in.
+
+### Direct UPI collection — the rail with no callback
+
+An event may sell through Razorpay (`PaymentMode.GATEWAY`) or straight to the organizer's own
+UPI address (`PaymentMode.UPI_VPA`). On the direct rail the money never passes through
+IntelliForge, and **nothing calls back**: a VPA has no webhook and no verification API. The
+buyer types the 12-digit UTR their payment app gives them, and a human reads their bank app and
+approves it. `Event.paymentMode` decides the rail; `Order.paymentModeSnapshot` records the one
+actually used and is the **only** legitimate discriminator downstream.
+
+**A claim is not a payment.** `claimUpiPayment()` is the buyer asserting they paid: it mints
+nothing, moves no counter and does not touch the hold. `verifyUpiPayment()` is the only path
+from a claim to a ticket, and it delegates to the `markOrderPaidManually()` that already
+existed — so a UPI order is minted, answered, converted and delivered by exactly the code a
+Razorpay webhook runs. Never add a route, cron or UI action that turns "a UTR exists" into
+tickets; that makes the rail *type twelve digits, get in free*.
+
+**The claim guard is in the UPDATE, not in a read — and that cost a double-spend.**
+`verifyUpiPayment()` reads `paymentClaimedAt` to produce a good message, but the read is not
+the guard. `rejectUpiClaim()` leaves the order `PENDING` on purpose (so the buyer can submit a
+corrected reference), so it does not exclude a concurrent verify. Reject and verify racing once
+applied *both*: the order ended `PAID` with a ticket, no payment reference, and a note saying
+the claim was rejected. Worse, `Order_org_utr_unique` is **partial**, so nulling the UTR frees
+it and a second order can be paid on the same bank credit. The fix is `requirePaymentClaim`,
+which adds one conjunct to the existing claim:
+
+```sql
+UPDATE "Order" SET status = 'PAID', … WHERE id = $1 AND status = 'PENDING'
+                                        AND "paymentClaimedAt" IS NOT NULL
+```
+
+It is **off by default** and set only by `verifyUpiPayment()` — cash at the door is also
+`MANUAL` with a NULL claim and must still mint, and Razorpay reports `"upi"` as a *method* for
+gateway-routed UPI, so neither the reason nor the method may be used to infer it. The conjunct
+is composed outside `$transaction(` as `Prisma.sql` / `Prisma.empty`, so every other rail issues
+a byte-identical statement and the body is still four statements.
+
+**Rejecting must NULL `upiUtr`, not just the timestamp.** The partial unique index covers every
+non-NULL row whatever its status, so a mistyped reference left in place burns it for the whole
+organization for ever — the buyer who really made that payment can never claim it, on any order,
+and is told it is already in use. The reference is preserved in `verificationNote` instead.
+
+**The hold is bounded by `endsAt`, never `startsAt`.** `upiHoldTtlMinutes()` clamps
+`VPA_HOLD_TTL_MINUTES` (180) down to the time left, floored at `HOLD_TTL_MINUTES`. It used to
+clamp to event *start*, and on 2026-08-18 a buyer bought eight minutes into a five-day event,
+got the gateway rail's ten minutes, paid real money, and the reaper returned the seats three
+seconds after expiry — `consumeHold()` then refused for ever and the organizer was left holding
+money against an order that could not mint. `takeHold()` sells until the event *ends*, so the
+start time answers a question nobody asked. Two lessons worth keeping:
+
+- The floor deliberately wins when an event ends within ten minutes. Once `endsAt` passes
+  `takeHold()` refuses every new cart anyway, so a stale hold denies nobody a seat, and the
+  alternative writes a hold the next reap collects while the buyer is still paying.
+- **A pure test of `upiHoldTtlMinutes()` cannot catch this class of bug.** The arithmetic was
+  always correct; the defect was which field the call site passed, and the parameter is
+  positionally identical either way. `tests/unit/upi-hold-ttl.test.ts` therefore drives
+  `createPendingOrder()` with `takeHold` mocked and asserts the TTL actually requested. Deleting
+  that block as "not a unit test" removes the only guard.
+
+**`collectionVpa` is not `payoutVpa`.** Payout is where *we* pay the organizer and is masked
+below OWNER; collection is where *buyers* pay them and is printed on a public checkout page.
+Same string shape, opposite exposure class, separate columns, separate sections in the settings
+form, and no shared variable in `PUT /api/org` that a later edit could reuse on both sides. A
+`UPI_VPA` event whose org has no `collectionVpa` cannot be published — a cross-table invariant
+Postgres cannot express, enforced in the route.
+
+**This rail cannot collect a platform fee, and its refunds are manual.** The money goes
+buyer → organizer directly, so there is no point at which a take rate can be deducted; harmless
+while `platformFeeBps` is 0, silently ineffective if it is ever restored. And a verified UPI
+order carries a synthesized `manual_…` reference, so `isGatewayRefundable()` correctly refuses
+it: the refund engine can record a refund it can never execute. Paying it back is the
+organizer's own transfer.
+
+**`formatUpiAmount()` is integer arithmetic and must stay that way.** Everything here stores
+paise as `Int`; UPI wants decimal rupees. It is the one function in the feature that *throws*
+rather than returning null, and `buildUpiIntentUri()` guards it. Every component of the intent
+URI is percent-encoded — the payee name is organizer-controlled and `am` is what the buyer's app
+pre-fills, so an unencoded `&` in a name is a live attack on the amount.
 
 ### Fees and promos
 
@@ -646,6 +744,7 @@ Four surfaces shipped with unit tests only and **no Playwright spec at all**:
 | Delivery resend | `ticket-delivery.test.ts` (8) | none |
 | Order search / filters | none | none |
 | `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |
+| Direct UPI rail | `upi.test.ts` (139), `upi-hold-ttl.test.ts` (15) | none |
 
 Transfer is the one that matters most, because no unit test crosses a page boundary and the
 whole feature is a four-hop flow: offer → claim page → submit → the old `/t/[token]` dies while
@@ -715,5 +814,10 @@ bug passed every unit test it had.
 
 Patterns here are lifted from sibling IntelliForge projects — see BLUEPRINT.md appendix for
 the file-by-file list. `intelliforge-bootcamp/src/lib/sprint-payment.ts` is the model for the
-dual-path payment idempotency. `hrms-intelliforge` is Next 14 / React 18 / Prisma 5, a
+*shape* of dual-path payment — short-circuit on PAID, a manual sibling, fulfil after commit —
+and **is not a model for the guard**. `markSprintEnrollmentPaid()` is a `findUnique` status
+check followed by an unconditional `$transaction`, with no conditional predicate on its seat
+increment: the read-then-write this codebase has hardened past, and the same shape that produced
+a double-spend on the UPI rail here. Copying it verbatim reintroduces that bug, and bootcamp
+itself is probably worth auditing for it. `hrms-intelliforge` is Next 14 / React 18 / Prisma 5, a
 generation behind; copy its *logic* (rate-limit, notifications, PDF), not its stack choices.
