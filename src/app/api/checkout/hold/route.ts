@@ -3,6 +3,7 @@ import { apiError, apiOk, withApiErrors } from "@/lib/auth";
 import {
   attachRazorpayOrder,
   createPendingOrder,
+  getUpiPaymentInstruction,
   type CreateOrderFailureReason,
   type OrderMoney,
 } from "@/lib/checkout";
@@ -49,15 +50,33 @@ type HoldDto = {
   expiresAt: string;
   money: OrderMoney;
   ticketCount: number;
-  /** `false` only for a ₹0 total, which skips Razorpay entirely (§4.7). */
+  /** `false` only for a ₹0 total, which skips both rails entirely (§4.7). */
   requiresPayment: boolean;
   promo: { code: string; discountPaise: number } | null;
   /**
-   * Present only when payment is required *and* the gateway is configured. `keyId` is the
-   * publishable key the browser needs to open Razorpay Checkout; the secret never leaves the
-   * server.
+   * Present only when payment is required *and* this order was placed on the gateway rail
+   * (`PendingOrderSummary.paymentModeSnapshot === "GATEWAY"`) *and* the gateway is configured.
+   * `keyId` is the publishable key the browser needs to open Razorpay Checkout; the secret never
+   * leaves the server.
+   *
+   * Exactly one of `razorpay` / `upi` is non-null when `requiresPayment` is true — the rail was
+   * decided once, at order creation, and snapshotted onto the order, so this branch reads that
+   * snapshot rather than re-deciding anything.
    */
   razorpay: { orderId: string; amountPaise: number; keyId: string | null } | null;
+  /**
+   * Present only when payment is required *and* this order was placed on the direct-UPI rail.
+   * `intentUri` is the tappable `upi://pay?...` link; the other four fields are the same facts
+   * as text, because a desktop browser cannot open a `upi://` intent and the buyer has to be
+   * able to type the handle into their phone by hand.
+   */
+  upi: {
+    intentUri: string;
+    vpa: string;
+    payeeName: string;
+    amountPaise: number;
+    reference: string;
+  } | null;
 };
 
 /**
@@ -126,24 +145,54 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     });
   }
 
-  // A ₹0 order never touches the gateway; the client confirms it directly. Every downstream
+  // A ₹0 order never touches either rail; the client confirms it directly. Every downstream
   // path treats free and paid identically from here on.
+  //
+  // Which branch runs is decided by `paymentModeSnapshot` — the rail this order was actually
+  // placed on — never by re-reading `Event.paymentMode`, which can move under a live event
+  // between the order being created a moment ago and this request. A GATEWAY order must never
+  // touch Razorpay-attachment logic on a UPI order or vice versa: `attachRazorpayOrder()` would
+  // happily attach a gateway order to a UPI-rail order (it only checks `Order.status`), which
+  // would silently route an organizer's takings through a merchant account they were never
+  // onboarded to — exactly what `createPendingOrder()`'s own `UPI_NOT_CONFIGURED` guard exists
+  // to prevent one step upstream of here.
   let razorpay: HoldDto["razorpay"] = null;
+  let upi: HoldDto["upi"] = null;
   if (result.requiresPayment) {
-    const attached = await attachRazorpayOrder(result.order.id);
-    if (!attached.ok) {
-      // The seats are held and the order is written; only the gateway handshake failed. Report
-      // it rather than unwinding — the hold expires on its own, and a buyer who retries gets
-      // the same gateway order back because `attachRazorpayOrder` is idempotent on
-      // `Order.razorpayOrderId`.
-      const status = attached.reason === "NOT_CONFIGURED" ? 503 : 502;
-      return apiError(attached.message, status);
+    if (result.order.paymentModeSnapshot === "GATEWAY") {
+      const attached = await attachRazorpayOrder(result.order.id);
+      if (!attached.ok) {
+        // The seats are held and the order is written; only the gateway handshake failed. Report
+        // it rather than unwinding — the hold expires on its own, and a buyer who retries gets
+        // the same gateway order back because `attachRazorpayOrder` is idempotent on
+        // `Order.razorpayOrderId`.
+        const status = attached.reason === "NOT_CONFIGURED" ? 503 : 502;
+        return apiError(attached.message, status);
+      }
+      razorpay = {
+        orderId: attached.razorpayOrderId,
+        amountPaise: attached.amountPaise,
+        keyId: attached.keyId,
+      };
+    } else {
+      const instruction = await getUpiPaymentInstruction(result.order.id);
+      if (!instruction.ok) {
+        // Same posture as the gateway branch: the order is written and the seats are held, only
+        // the payment instruction could not be built. `VPA_MISSING` is a 409 like
+        // `UPI_NOT_CONFIGURED` above — the organizer's own setting is the thing to fix, not a
+        // retry. Reaching it here at all means the org's VPA was cleared or corrupted in the
+        // instant between `createPendingOrder()`'s own check and this call.
+        const status = instruction.reason === "VPA_MISSING" ? 409 : 502;
+        return apiError(instruction.message, status);
+      }
+      upi = {
+        intentUri: instruction.instruction.intentUri,
+        vpa: instruction.instruction.vpa,
+        payeeName: instruction.instruction.payeeName,
+        amountPaise: instruction.instruction.amountPaise,
+        reference: instruction.instruction.reference,
+      };
     }
-    razorpay = {
-      orderId: attached.razorpayOrderId,
-      amountPaise: attached.amountPaise,
-      keyId: attached.keyId,
-    };
   }
 
   return apiOk<HoldDto>(
@@ -158,6 +207,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         ? { code: result.promo.code, discountPaise: result.promo.discountPaise }
         : null,
       razorpay,
+      upi,
     },
     201
   );

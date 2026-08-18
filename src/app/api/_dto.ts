@@ -5,6 +5,7 @@ import type {
   FeeBearer,
   OrderStatus,
   Organization,
+  PaymentMode,
   Event as PrismaEvent,
   RefundStatus,
   TicketType,
@@ -54,6 +55,19 @@ export type OrgDto = {
   verified: boolean;
   createdAt: string;
   /**
+   * Direct-UPI collection settings — where BUYERS send money, and what rail new events default
+   * to. Visible to every admin, whatever their role: `collectionVpa` is printed on the public
+   * checkout page for anyone to see, so gating it behind OWNER inside the org's own dashboard
+   * would protect nothing. **This is deliberately not `finance.payoutVpa`** — that field is
+   * where WE pay the organizer and stays OWNER-only below. See the comment on
+   * `Organization.collectionVpa` in prisma/schema.prisma and on `collectionVpa` in
+   * `orgUpdateSchema` (src/lib/validations.ts) for why the two must never be merged into one
+   * "vpa" field.
+   */
+  collectionVpa: string | null;
+  collectionVpaName: string | null;
+  defaultPaymentMode: PaymentMode;
+  /**
    * Fee configuration and payout details. `null` for anyone below OWNER — the fields are
    * absent from the payload entirely rather than blanked, so a UI cannot render an empty
    * form and imply the values are unset.
@@ -88,6 +102,9 @@ export function toOrgDto(org: Organization, includeFinance: boolean): OrgDto {
     supportPhone: org.supportPhone,
     verified: org.verified,
     createdAt: iso(org.createdAt),
+    collectionVpa: org.collectionVpa,
+    collectionVpaName: org.collectionVpaName,
+    defaultPaymentMode: org.defaultPaymentMode,
     finance: includeFinance
       ? {
           platformFeeBps: org.platformFeeBps,
@@ -183,6 +200,11 @@ export type EventListItemDto = {
   publishedAt: string | null;
   tierCount: number;
   createdAt: string;
+  /**
+   * Which rail this event's buyers pay on. Snapshotted onto each `Order.paymentModeSnapshot`
+   * at checkout — this is the *live* setting, not any particular order's history.
+   */
+  paymentMode: PaymentMode;
 };
 
 export type EventDto = EventListItemDto & {
@@ -225,6 +247,7 @@ export function toEventListItemDto(
     publishedAt: isoOrNull(event.publishedAt),
     tierCount: event._count?.ticketTypes ?? 0,
     createdAt: iso(event.createdAt),
+    paymentMode: event.paymentMode,
   };
 }
 
@@ -541,4 +564,55 @@ export type EventManifestDeltaDto = {
 export type OrderResendDto = {
   toEmails: string[];
   resentAt: string;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Direct UPI collection — the organizer-facing verification queue
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The four payment-rail facts every Order-shaped DTO carries once a second rail exists.
+ *
+ * `paymentMode` is `Order.paymentModeSnapshot` — the rail *this order* was placed on, never
+ * `Event.paymentMode`, which can move under a live event without changing what an already-placed
+ * order means (CLAUDE.md, "Payment — dual-path idempotency" / the schema note on
+ * `Order.paymentModeSnapshot`). No live route in this wave returns a full order-detail payload —
+ * `/dashboard/orders/[id]` reads the database directly rather than through this file — but the
+ * shape is fixed here so a future `GET /api/orders/[id]` (or any other consumer built against
+ * `_dto.ts`) cannot disagree with `POST /api/orders/[id]/verify-payment` and `.../reject-payment`
+ * about what these four columns are called.
+ */
+export type OrderPaymentDto = {
+  paymentMode: PaymentMode;
+  upiUtr: string | null;
+  paymentClaimedAt: string | null;
+  verifiedAt: string | null;
+};
+
+/**
+ * `POST /api/orders/[id]/verify-payment` success body.
+ *
+ * `recipients` is `FulfillResult.recipients` verbatim, from the same mint-and-deliver path
+ * every other confirmation rail uses (`markOrderPaidManually()` → `fulfillOrder()`) — never
+ * re-derived via `groupByCurrentHolder()` here. CLAUDE.md is explicit about why: a panel naming
+ * an address the send skipped sends the organizer chasing "she never got it" to the wrong inbox.
+ * Empty when delivery was not attempted or reported nothing sent.
+ */
+export type OrderVerifyDto = {
+  orderId: string;
+  status: "PAID";
+  ticketCount: number;
+  verifiedAt: string;
+  recipients: string[];
+};
+
+/**
+ * `POST /api/orders/[id]/reject-payment` success body. `clearedUtr` is the reference that was
+ * on the order before this call — reported because the column itself is now `null`, so this is
+ * the only place that reference is still visible after a rejection.
+ */
+export type OrderRejectDto = {
+  orderId: string;
+  clearedUtr: string | null;
+  rejectedAt: string;
 };

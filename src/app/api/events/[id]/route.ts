@@ -1,8 +1,9 @@
 import type { NextRequest } from "next/server";
-import { Prisma, type EventStatus } from "@prisma/client";
+import { Prisma, type EventStatus, type PaymentMode } from "@prisma/client";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { eventUpdateSchema, firstIssueMessage, nullable } from "@/lib/validations";
+import { isValidVpa } from "@/lib/upi";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
 
 /**
@@ -52,6 +53,7 @@ export const PATCH = withApiErrors(
         startsAt: true,
         endsAt: true,
         publishedAt: true,
+        paymentMode: true,
         _count: { select: { ticketTypes: true } },
       },
     });
@@ -66,12 +68,36 @@ export const PATCH = withApiErrors(
     }
 
     const nextStatus = input.status;
+    // The rail this PATCH is about to leave the event on — the field just supplied if present,
+    // otherwise whatever it already was. Needed below regardless of whether `status` itself is
+    // being changed, since a caller can flip `paymentMode` and `status` in the same request.
+    const nextPaymentMode: PaymentMode = input.paymentMode ?? current.paymentMode;
+
     if (nextStatus === "PUBLISHED" && current.status !== "PUBLISHED") {
       const activeTiers = await prisma.ticketType.count({
         where: { eventId: current.id, archivedAt: null },
       });
       if (activeTiers === 0) {
         return apiError("Add at least one ticket type before publishing", 409);
+      }
+      // A UPI_VPA event whose organization has no usable collection VPA cannot take a single
+      // rupee once it is live — every checkout on it would fail at `createPendingOrder()`'s own
+      // `UPI_NOT_CONFIGURED` guard, or worse, render a payment page addressed to nobody if that
+      // guard were ever bypassed. This is a cross-table check (`Event.paymentMode` and
+      // `Organization.collectionVpa` live on different tables) and prisma/schema.prisma is
+      // explicit that it has to live here, in application code — Postgres has no cross-row
+      // CHECK short of a trigger, and a DRAFT event is allowed to have no VPA yet.
+      if (nextPaymentMode === "UPI_VPA") {
+        const org = await prisma.organization.findUnique({
+          where: { id: session.orgId },
+          select: { collectionVpa: true },
+        });
+        if (!isValidVpa(org?.collectionVpa ?? "")) {
+          return apiError(
+            "This event collects payment by direct UPI, but no collection UPI id is set. Add one under Settings before publishing.",
+            409
+          );
+        }
       }
     }
 
@@ -97,6 +123,7 @@ export const PATCH = withApiErrors(
           pincode: nullable(input.pincode),
           latitude: input.latitude,
           longitude: input.longitude,
+          paymentMode: input.paymentMode,
           // Not settable here — the PIN is hashed and has its own endpoint. See the note in
           // POST /api/events and PLAN-REFUNDS-SCANNER.md §S0/§S1.
           status: nextStatus,

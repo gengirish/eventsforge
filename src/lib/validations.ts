@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidVpa } from "@/lib/upi";
 
 /**
  * Shared request schemas. One definition per shape, used by the route handler and (later) by
@@ -84,6 +85,13 @@ export const eventStatusSchema = z.enum([
 
 const optionalUrl = z.union([z.url(), z.literal("")]).optional().nullable();
 const optionalText = (max: number) => z.string().trim().max(max).optional().nullable();
+
+/**
+ * Which rail collects the money. Mirrors `PaymentMode` in prisma/schema.prisma exactly —
+ * shared between `orgUpdateSchema` (`defaultPaymentMode`, seeds new events only) and the event
+ * schemas below (`paymentMode`, the live rail a given event sells on).
+ */
+export const paymentModeSchema = z.enum(["UPI_VPA", "GATEWAY"]);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Organization
@@ -172,6 +180,42 @@ export const orgUpdateSchema = z
       ])
       .optional()
       .nullable(),
+    /**
+     * Where BUYERS send money on the direct-UPI rail. **Not `payoutVpa`.**
+     *
+     * `Organization.collectionVpa`'s schema comment is explicit about why these stay two
+     * columns: this one is printed on the public checkout page and encoded into the UPI
+     * intent link every anonymous buyer's phone opens — published, not protected. `payoutVpa`
+     * is the opposite exposure class (OWNER-only, never rendered in full below that role). The
+     * org route maps this field to `collectionVpa` and only that column; see the comment there.
+     *
+     * Validated with `isValidVpa()` from `src/lib/upi.ts` — the same function `buildUpiIntentUri()`
+     * calls before ever encoding this into a link — rather than a second copy of the pattern, so
+     * a VPA accepted here can never be one the checkout page then refuses to link.
+     */
+    collectionVpa: z
+      .union([
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .refine(isValidVpa, "Use a UPI id like name@bank"),
+        z.literal(""),
+      ])
+      .optional()
+      .nullable(),
+    /**
+     * Advisory payee name shown on the checkout page before the buyer's UPI app opens. The bank
+     * still shows whatever name is actually registered against `collectionVpa` — see
+     * `buildUpiIntentUri()`.
+     */
+    collectionVpaName: optionalText(120),
+    /**
+     * Seeds `Event.paymentMode` for events created after this changes. Never moves a live
+     * event's rail — `Event.paymentMode` is read at order creation and snapshotted, so this
+     * column only ever affects the next `POST /api/events`.
+     */
+    defaultPaymentMode: paymentModeSchema.optional(),
   })
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
 
@@ -206,6 +250,15 @@ const eventBase = {
     .nullable(),
   latitude: z.number().min(-90).max(90).optional().nullable(),
   longitude: z.number().min(-180).max(180).optional().nullable(),
+  /**
+   * Which rail this event's buyers pay on. On create, absent means "seed from
+   * `Organization.defaultPaymentMode`" (the route reads that, not the column default — see
+   * `POST /api/events`); on update, absent means "leave it alone". Switching an event onto
+   * `UPI_VPA` is unrestricted here — the refusal is at *publish* time
+   * (`PATCH /api/events/[id]`), because a DRAFT event with no collection VPA yet is not a bug,
+   * it is every event before its organizer finishes Settings.
+   */
+  paymentMode: paymentModeSchema.optional(),
   /**
    * Deliberately absent. A PIN has to be scrypt-hashed before it is stored (migration 0003
    * dropped the plaintext `scannerPin` column for exactly this reason), so it cannot share a
@@ -442,6 +495,37 @@ export const checkoutConfirmSchema = z
   );
 
 export type CheckoutConfirmInput = z.infer<typeof checkoutConfirmSchema>;
+
+/**
+ * `POST /api/checkout/claim` — the buyer reports a UPI reference. Public, like the schemas
+ * above it.
+ *
+ * `utr` is bounded here only enough to stop an absurd payload from reaching the database; the
+ * real shape check — exactly 12 ASCII digits, after stripping whitespace and the zero-width
+ * characters a copy-paste drags in — is `normalizeUtr()` in `src/lib/upi.ts`, called inside
+ * `claimUpiPayment()`. Duplicating that regex here would be a second place it could drift.
+ */
+export const checkoutClaimSchema = z.object({
+  orderId: z.string().min(1, "Order is required"),
+  utr: z
+    .string()
+    .trim()
+    .min(1, "Enter the UPI reference (UTR)")
+    .max(64, "That reference is too long"),
+});
+
+export type CheckoutClaimInput = z.infer<typeof checkoutClaimSchema>;
+
+/**
+ * `POST /api/orders/[id]/verify-payment` and `.../reject-payment` — both take an optional free
+ * text note and nothing else. The body may be entirely absent; both routes default a missing or
+ * unparseable body to `{}` before this parses it, so "no note" never 400s.
+ */
+export const orderNoteSchema = z.object({
+  note: z.string().trim().max(500).optional().nullable(),
+});
+
+export type OrderNoteInput = z.infer<typeof orderNoteSchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Scanner — door PIN and check-in. PLAN-REFUNDS-SCANNER.md §S0-S2.

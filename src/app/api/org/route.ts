@@ -35,6 +35,14 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
 
   // `slug` is absent on purpose: it is the /o/[orgSlug] URL and renaming it breaks every link
   // already shared. Changing it is a support action, not a settings toggle.
+  //
+  // `payoutVpa` and `collectionVpa` are written from two *different* input fields
+  // (`input.payoutVpa`, `input.collectionVpa`) into two *different* columns, and that is the
+  // whole of what keeps this handler from ever crossing them — there is no shared "vpa"
+  // variable here for a future edit to accidentally reuse on both sides. `payoutVpa` is where
+  // WE pay the organizer (OWNER-only, never published); `collectionVpa` is where BUYERS pay
+  // the organizer (printed on the public checkout page). See the schema note on
+  // `Organization.collectionVpa` and the comment on `collectionVpa` in `orgUpdateSchema`.
   const org = await prisma.organization.update({
     where: { id: session.orgId },
     data: {
@@ -54,6 +62,9 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       payoutAccountLast4: nullable(input.payoutAccountLast4),
       payoutIfsc: nullable(input.payoutIfsc),
       payoutVpa: nullable(input.payoutVpa),
+      collectionVpa: nullable(input.collectionVpa),
+      collectionVpaName: nullable(input.collectionVpaName),
+      defaultPaymentMode: input.defaultPaymentMode,
     },
   });
 

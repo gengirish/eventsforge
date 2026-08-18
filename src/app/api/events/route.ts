@@ -76,6 +76,16 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     return apiError("Choose a URL with at least 3 letters or numbers", 400);
   }
 
+  // `Event.paymentMode` seeds from `Organization.defaultPaymentMode` when the request does not
+  // name one — the column default (`UPI_VPA`) is the *backfill* value for rows written before
+  // this setting existed, per the schema note; a live create must read the org's actual
+  // preference, or an organizer who set their default to GATEWAY would still get UPI_VPA events.
+  const org = await prisma.organization.findUnique({
+    where: { id: session.orgId },
+    select: { defaultPaymentMode: true },
+  });
+  if (!org) return apiError("Organization not found", 404);
+
   try {
     const event = await prisma.event.create({
       data: {
@@ -83,6 +93,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         orgId: session.orgId,
         slug,
         title: input.title,
+        paymentMode: input.paymentMode ?? org.defaultPaymentMode,
         summary: nullable(input.summary),
         description: nullable(input.description),
         bannerUrl: nullable(input.bannerUrl),
