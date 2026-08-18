@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import type { EventCategory } from "@prisma/client";
+import type { EventCategory, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
 import { isoToZonedInput, zonedInputToIso } from "@/components/format";
 import {
@@ -16,7 +16,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import type { EventDto } from "@/app/api/_dto";
+import type { EventWithPaymentMode } from "@/components/dashboard/data";
 import { CATEGORIES, CITIES, DEFAULT_TIMEZONE } from "@/lib/constants";
 import { eventCreateSchema, eventUpdateSchema } from "@/lib/validations";
 
@@ -30,6 +30,12 @@ import { eventCreateSchema, eventUpdateSchema } from "@/lib/validations";
  * moving a 9am Bengaluru event to Dubai means by it.
  *
  * Categories and cities come from `src/lib/constants.ts`; nothing here is inlined.
+ *
+ * **`paymentMode` is not yet in `eventCreateSchema` / `eventUpdateSchema`** (`src/lib/
+ * validations.ts` — `ef-api`'s this wave), so it is merged into the request body after the
+ * existing schema validates everything else, the same technique `OrgForm` uses for
+ * `collectionVpa`. `ef-api` needs `POST /api/events` and `PATCH /api/events/[id]` to accept this
+ * field verbatim, matching `Event.paymentMode`.
  */
 
 type Draft = {
@@ -44,9 +50,10 @@ type Draft = {
   timezone: string;
   startsAt: string;
   endsAt: string;
+  paymentMode: PaymentMode;
 };
 
-function draftFrom(event: EventDto | undefined): Draft {
+function draftFrom(event: EventWithPaymentMode | undefined, orgDefaultPaymentMode: PaymentMode): Draft {
   const timezone = event?.timezone ?? DEFAULT_TIMEZONE;
   return {
     title: event?.title ?? "",
@@ -60,15 +67,29 @@ function draftFrom(event: EventDto | undefined): Draft {
     timezone,
     startsAt: event ? isoToZonedInput(event.startsAt, timezone) : "",
     endsAt: event ? isoToZonedInput(event.endsAt, timezone) : "",
+    paymentMode: event?.paymentMode ?? orgDefaultPaymentMode,
   };
 }
 
 type FieldErrors = Partial<Record<keyof Draft, string>>;
 
-export function EventForm({ event }: { event?: EventDto }) {
+export function EventForm({
+  event,
+  orgDefaultPaymentMode = "UPI_VPA",
+  orgHasCollectionVpa = false,
+}: {
+  event?: EventWithPaymentMode;
+  /** Seeds the toggle for a *new* event — `Organization.defaultPaymentMode`. Irrelevant once
+   * editing an existing one, which already has its own `paymentMode`. */
+  orgDefaultPaymentMode?: PaymentMode;
+  /** Whether `Organization.collectionVpa` is set. Publishing a UPI_VPA event with none configured
+   * is refused server-side; this only warns *before* that refusal, at the point the organizer is
+   * choosing the rail rather than after they hit "Publish" on the next screen. */
+  orgHasCollectionVpa?: boolean;
+}) {
   const router = useRouter();
   const isEdit = Boolean(event);
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(event));
+  const [draft, setDraft] = useState<Draft>(() => draftFrom(event, orgDefaultPaymentMode));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -130,10 +151,14 @@ export function EventForm({ event }: { event?: EventDto }) {
       return;
     }
 
+    // `paymentMode` is not in `eventCreateSchema` / `eventUpdateSchema` yet — merged in after
+    // validation, same technique as `OrgForm`'s `collectionVpa` (see file header).
+    const body = { ...parsed.data, paymentMode: draft.paymentMode };
+
     setPending(true);
     const res = isEdit
-      ? await api.patch<EventDto>(`/api/events/${event!.id}`, parsed.data)
-      : await api.post<EventDto>("/api/events", parsed.data);
+      ? await api.patch<EventWithPaymentMode>(`/api/events/${event!.id}`, body)
+      : await api.post<EventWithPaymentMode>("/api/events", body);
 
     if (!res.ok) {
       setPending(false);
@@ -318,6 +343,31 @@ export function EventForm({ event }: { event?: EventDto }) {
               />
             </Field>
           </div>
+
+          <Field
+            id="event-payment-mode"
+            label="How buyers pay"
+            error={fieldErrors.paymentMode}
+          >
+            <SelectInput
+              {...fieldA11y("event-payment-mode", true, fieldErrors.paymentMode)}
+              value={draft.paymentMode}
+              onChange={(e) => set("paymentMode", e.target.value as PaymentMode)}
+              disabled={pending}
+            >
+              <option value="UPI_VPA">Direct UPI — money goes straight to you, you confirm each payment by hand</option>
+              <option value="GATEWAY">Razorpay gateway — instant confirmation, a platform fee applies</option>
+            </SelectInput>
+            {draft.paymentMode === "UPI_VPA" && !orgHasCollectionVpa ? (
+              <p
+                role="alert"
+                className="mt-1.5 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-3 py-2 text-xs text-[var(--warning)]"
+              >
+                Your organization has no collection UPI id set — add one in Settings before
+                publishing, or this event cannot be published on the direct-UPI rail.
+              </p>
+            ) : null}
+          </Field>
 
           <Field
             id="event-banner"

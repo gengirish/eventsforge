@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import type { FeeBearer } from "@prisma/client";
+import type { FeeBearer, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
 import {
   Field,
@@ -15,8 +15,9 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import type { OrgDto } from "@/app/api/_dto";
+import type { OrgWithCollection } from "@/components/dashboard/data";
 import { orgUpdateSchema } from "@/lib/validations";
+import { isValidVpa } from "@/lib/upi";
 
 /**
  * Organization profile and payout settings. `PUT /api/org`, OWNER only.
@@ -33,6 +34,22 @@ import { orgUpdateSchema } from "@/lib/validations";
  *   2. **`feeBearer` decides who feels it.** BUYER adds the fee on top of the ticket price;
  *      ORGANIZER absorbs it out of the payout. Changing the rate with ORGANIZER selected
  *      quietly changes what the organizer nets per ticket.
+ *
+ * **Collection is not payout, and the two sections below are deliberately separate cards.**
+ * `payoutVpa` (in "Fees and payouts") is where WE send the organizer their settlement — read by
+ * one human at invoice time, masked below OWNER. `collectionVpa` (in "Direct UPI collection") is
+ * where a BUYER sends money — printed on the public checkout page and encoded into the UPI
+ * intent link every anonymous visitor's phone opens. Writing one into the other sends a buyer's
+ * money to the wrong place or publishes a settlement address that was never meant to be public;
+ * CLAUDE.md is explicit that the two must never be conflated, which is why they do not even share
+ * a `Field` row here despite both holding a UPI id in the same shape.
+ *
+ * `collectionVpa` / `collectionVpaName` / `defaultPaymentMode` are not yet in `OrgDto` /
+ * `orgUpdateSchema` (`src/app/api/_dto.ts`, `src/lib/validations.ts` — `ef-api`'s, not this
+ * agent's to edit this wave). This form validates their shape itself with `isValidVpa` (the same
+ * regex `src/lib/upi.ts` uses server-side) and sends them alongside `orgUpdateSchema`'s own
+ * fields on `PUT /api/org`; `ef-api` needs to accept exactly these field names, matching the
+ * Prisma columns verbatim.
  */
 
 type Draft = {
@@ -49,11 +66,14 @@ type Draft = {
   payoutAccountLast4: string;
   payoutIfsc: string;
   payoutVpa: string;
+  collectionVpa: string;
+  collectionVpaName: string;
+  defaultPaymentMode: PaymentMode;
 };
 
 type FieldErrors = Partial<Record<keyof Draft, string>>;
 
-export function OrgForm({ org }: { org: OrgDto }) {
+export function OrgForm({ org }: { org: OrgWithCollection }) {
   const router = useRouter();
   const [draft, setDraft] = useState<Draft>(() => ({
     name: org.name,
@@ -71,6 +91,9 @@ export function OrgForm({ org }: { org: OrgDto }) {
     payoutAccountLast4: org.finance?.payoutAccountLast4 ?? "",
     payoutIfsc: org.finance?.payoutIfsc ?? "",
     payoutVpa: org.finance?.payoutVpa ?? "",
+    collectionVpa: org.collectionVpa ?? "",
+    collectionVpaName: org.collectionVpaName ?? "",
+    defaultPaymentMode: org.defaultPaymentMode,
   }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,8 +132,23 @@ export function OrgForm({ org }: { org: OrgDto }) {
       return;
     }
 
+    // `collectionVpa` / `collectionVpaName` / `defaultPaymentMode` are not in `orgUpdateSchema`
+    // yet (see the file header), so they are validated here with the same shape check
+    // `src/lib/upi.ts` runs server-side and merged into the request body by hand rather than
+    // lost to `.safeParse()` stripping unrecognised keys.
+    const collectionVpa = draft.collectionVpa.trim().toLowerCase();
+    if (collectionVpa && !isValidVpa(collectionVpa)) {
+      setFieldErrors({ collectionVpa: "Use a UPI id like name@bank" });
+      return;
+    }
+
     setPending(true);
-    const res = await api.put<OrgDto>("/api/org", parsed.data);
+    const res = await api.put<unknown>("/api/org", {
+      ...parsed.data,
+      collectionVpa,
+      collectionVpaName: draft.collectionVpaName.trim(),
+      defaultPaymentMode: draft.defaultPaymentMode,
+    });
     setPending(false);
 
     if (!res.ok) {
@@ -361,6 +399,87 @@ export function OrgForm({ org }: { org: OrgDto }) {
           <p className="text-xs text-[var(--ink-muted)]">
             We only check the shape of a UPI id, not who owns it. Confirm the payee name your
             UPI app shows before sending — a completed transfer cannot be reversed.
+          </p>
+        </CardContent>
+      </Card>
+
+      {/*
+        A SEPARATE card, deliberately never merged with "Fees and payouts" above even though
+        both hold a UPI id in the same shape. That one is where WE pay YOU — masked below OWNER,
+        read by one human at invoice time. This one is where a BUYER pays YOU directly: printed
+        on the public checkout page and encoded into the UPI link every anonymous visitor's phone
+        opens. Writing a settlement address in here would publish it to the internet; writing
+        this one into the payout field above would misdirect every future settlement.
+      */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Direct UPI collection</CardTitle>
+          <CardDescription>
+            Where <strong>buyers</strong> send money on events using the direct-UPI rail. This is
+            shown publicly on checkout and encoded into the QR every buyer scans — it is not the
+            payout account above, and the two must never hold the same value by accident.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              id="org-form-collection-vpa"
+              label="Collection UPI id (VPA)"
+              hint="Shown to every buyer at checkout. Required before any event can sell on the direct-UPI rail."
+              error={fieldErrors.collectionVpa}
+            >
+              <Input
+                {...fieldA11y("org-form-collection-vpa", true, fieldErrors.collectionVpa)}
+                value={draft.collectionVpa}
+                onChange={(e) => {
+                  set("collectionVpa", e.target.value.toLowerCase());
+                  if (fieldErrors.collectionVpa) setFieldErrors((f) => ({ ...f, collectionVpa: undefined }));
+                }}
+                placeholder="events@okhdfcbank"
+                inputMode="email"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={pending}
+              />
+            </Field>
+
+            <Field
+              id="org-form-collection-vpa-name"
+              label="Payee name shown to buyers"
+              hint="Advisory only — the buyer's UPI app shows the name their bank has on file for this id, not this one."
+              error={fieldErrors.collectionVpaName}
+            >
+              <Input
+                {...fieldA11y("org-form-collection-vpa-name", true, fieldErrors.collectionVpaName)}
+                value={draft.collectionVpaName}
+                onChange={(e) => set("collectionVpaName", e.target.value)}
+                placeholder="Your Organization Name"
+                maxLength={120}
+                disabled={pending}
+              />
+            </Field>
+          </div>
+
+          <Field
+            id="org-form-default-payment-mode"
+            label="Default payment rail for new events"
+            hint="Only seeds new events — changing this never moves an event that already exists."
+            error={fieldErrors.defaultPaymentMode}
+          >
+            <SelectInput
+              {...fieldA11y("org-form-default-payment-mode", true, fieldErrors.defaultPaymentMode)}
+              value={draft.defaultPaymentMode}
+              onChange={(e) => set("defaultPaymentMode", e.target.value as PaymentMode)}
+              disabled={pending}
+            >
+              <option value="UPI_VPA">Direct UPI — you confirm each payment by hand</option>
+              <option value="GATEWAY">Razorpay gateway — instant confirmation, platform fee applies</option>
+            </SelectInput>
+          </Field>
+
+          <p className="text-xs text-[var(--ink-muted)]">
+            An event on the direct-UPI rail with no collection UPI id set here cannot be
+            published — there would be nowhere for a buyer&rsquo;s payment to go.
           </p>
         </CardContent>
       </Card>

@@ -5,6 +5,7 @@ import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
+import { UpiVerifyPanel } from "@/components/dashboard/upi-verify-panel";
 import {
   NoAccessPanel,
   OrderStatusBadge,
@@ -110,6 +111,8 @@ export default async function OrderDetailPage({ params }: Props) {
           </dl>
         </CardContent>
       </Card>
+
+      <UpiVerifyPanel order={order} />
 
       <Card>
         <CardHeader>

@@ -108,7 +108,11 @@ export default async function EventPage({ params }: Props) {
 
       <ScannerPinCard event={event} />
 
-      <EventForm event={event} />
+      <EventForm
+        event={event}
+        orgDefaultPaymentMode={state.org.defaultPaymentMode}
+        orgHasCollectionVpa={Boolean(state.org.collectionVpa)}
+      />
     </div>
   );
 }

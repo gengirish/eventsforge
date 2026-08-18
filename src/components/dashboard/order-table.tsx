@@ -23,6 +23,13 @@ import type { OrderListItem } from "@/components/dashboard/data";
 
 const IST = "Asia/Kolkata";
 
+/** True once a buyer has submitted a UTR on the direct-UPI rail and nobody has verified or
+ * rejected it yet — the same predicate `AWAITING_PAYMENT_WHERE` in `data.ts` filters on, kept in
+ * sync by eye since it is three field reads, not a query. */
+function isAwaitingPayment(order: OrderListItem): boolean {
+  return order.status === "PENDING" && order.paymentClaimedAt !== null;
+}
+
 export function OrderTable({ orders }: { orders: OrderListItem[] }) {
   return (
     <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)]">
@@ -59,7 +66,12 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                 {order.eventTitle}
               </TableCell>
               <TableCell>
-                <OrderStatusBadge status={order.status} />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <OrderStatusBadge status={order.status} />
+                  {isAwaitingPayment(order) ? (
+                    <Badge variant="warning">Awaiting verification</Badge>
+                  ) : null}
+                </div>
               </TableCell>
               <TableCell className="numeric text-right font-medium">
                 {order.ticketCount}

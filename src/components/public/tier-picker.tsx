@@ -200,6 +200,7 @@ export function TierPicker({
             quantity={quantity}
             fields={fields}
             unsupported={unsupportedFields}
+            timezone={timezone}
             onCancel={() => setCheckingOut(false)}
           />
         </div>

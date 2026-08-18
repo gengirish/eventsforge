@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { Prisma, type OrderStatus, type TicketStatus } from "@prisma/client";
+import { Prisma, type OrderStatus, type PaymentMode, type TicketStatus } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { OrderDeliveryFilter } from "@/lib/validations";
@@ -41,10 +41,25 @@ import {
  * `canManage` is MANAGER+, matching `requireRole("MANAGER")` on /api/events. Hiding UI from a
  * SCANNER is a courtesy; the API is what actually refuses them.
  */
+/**
+ * `OrgDto` plus the direct-UPI collection fields — `_dto.ts` (`ef-api`, `src/app/api/**`,
+ * not this agent's to edit) does not carry `collectionVpa` / `collectionVpaName` /
+ * `defaultPaymentMode` yet. They are added here rather than left off, because
+ * `collectionVpa`'s whole point is that it is shown to **every** anonymous visitor — it is not
+ * `finance`-gated the way `payoutVpa` is, and CLAUDE.md is explicit that the two must never be
+ * conflated. Widening the type is additive and does not change anything that already reads
+ * `state.org` as a plain `OrgDto`.
+ */
+export type OrgWithCollection = OrgDto & {
+  collectionVpa: string | null;
+  collectionVpaName: string | null;
+  defaultPaymentMode: PaymentMode;
+};
+
 export type DashboardState =
   | { kind: "signed-out" }
   | { kind: "needs-bootstrap" }
-  | { kind: "ready"; session: Session; org: OrgDto; canManage: boolean };
+  | { kind: "ready"; session: Session; org: OrgWithCollection; canManage: boolean };
 
 /**
  * `cache()` dedupes this across the layout and the page in one render pass — both need the
@@ -70,7 +85,12 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
     session,
     // `finance` is present only for OWNER — the same allowlist GET /api/org applies. The nav
     // reads `org.finance !== null` rather than comparing a role string it assembled itself.
-    org: toOrgDto(org, session.role === "OWNER"),
+    org: {
+      ...toOrgDto(org, session.role === "OWNER"),
+      collectionVpa: org.collectionVpa,
+      collectionVpaName: org.collectionVpaName,
+      defaultPaymentMode: org.defaultPaymentMode,
+    },
     canManage: hasRole(session.role, "MANAGER"),
   };
 });
@@ -85,17 +105,22 @@ export async function loadEvents(session: Session): Promise<EventListItemDto[]> 
   return events.map(toEventListItemDto);
 }
 
+/** `EventDto` plus `paymentMode` — `_dto.ts` does not carry it yet (see `OrgWithCollection`
+ * above for why this file widens rather than waits). `EventForm`'s toggle and its
+ * "no collectionVpa configured" warning both read this. */
+export type EventWithPaymentMode = EventDto & { paymentMode: PaymentMode };
+
 export async function loadEvent(
   session: Session,
   eventId: string
-): Promise<EventDto | null> {
+): Promise<EventWithPaymentMode | null> {
   const event = await prisma.event.findFirst({
     // An id belonging to another organization simply does not match, so the page 404s rather
     // than confirming the record exists — same posture as GET /api/events/[id].
     where: { id: eventId, orgId: session.orgId },
     include: { ticketTypes: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] } },
   });
-  return event ? toEventDto(event) : null;
+  return event ? { ...toEventDto(event), paymentMode: event.paymentMode } : null;
 }
 
 /** Seats sold across a event's tiers, for the list view. */
@@ -144,6 +169,19 @@ export type OrderListItem = {
   eventId: string;
   eventTitle: string;
   ticketCount: number;
+  /** Which rail this order was placed on — `Order.paymentModeSnapshot`. Named `paymentMode` to
+   * match the field name the task's DTO contract gives, sourced from the snapshot column rather
+   * than the live `Event.paymentMode`, which CLAUDE.md is explicit must never be used to
+   * reinterpret an order already placed. */
+  paymentMode: PaymentMode;
+  /** The buyer-submitted UTR, or null before any claim. Free text until a human verifies it. */
+  upiUtr: string | null;
+  /** When the UTR above was submitted — the sort key for the verification queue. Null until a
+   * claim exists. */
+  paymentClaimedAt: string | null;
+  /** When an organizer verified the claim. Null while it is still waiting, and stays null on a
+   * rejected claim (`upiUtr` is cleared instead — see `verificationNote`, not read here). */
+  verifiedAt: string | null;
 };
 
 export type OrderTicketRow = {
@@ -187,6 +225,14 @@ export type OrderDetail = {
   eventSlug: string;
   eventTimezone: string;
   tickets: OrderTicketRow[];
+  /** See `OrderListItem.paymentMode` — same snapshot column, same reasoning. */
+  paymentMode: PaymentMode;
+  upiUtr: string | null;
+  paymentClaimedAt: string | null;
+  verifiedAt: string | null;
+  /** Free text from the verifier, kept for the panel's "already verified/rejected" history —
+   * never shown to the buyer. */
+  verificationNote: string | null;
 };
 
 const ORDER_LIST_TAKE = 100;
@@ -219,6 +265,20 @@ function deliveryWhere(filter: OrderDeliveryFilter): Prisma.OrderWhereInput {
 }
 
 /**
+ * The verification queue's own predicate: a claim has been submitted (`paymentClaimedAt` set)
+ * and the order is still `PENDING` — CLAUDE.md "Direct UPI collection" is explicit that a
+ * claimed-but-unverified order stays PENDING rather than getting a sixth `OrderStatus`, so this
+ * is the only way to ask Postgres for "money waiting on a human". A verified or rejected claim
+ * leaves this set — verifying flips the row to PAID via `markOrderPaidManually()`, and rejecting
+ * clears `upiUtr`/`paymentClaimedAt` outright (`rejectUpiClaim()`), so neither lingers here for
+ * an organizer to re-discover.
+ */
+const AWAITING_PAYMENT_WHERE: Prisma.OrderWhereInput = {
+  status: "PENDING",
+  paymentClaimedAt: { not: null },
+};
+
+/**
  * The dashboard order list, newest first, scoped to the org and narrowed by the filters.
  *
  * **Filtering happens in Postgres, not in the browser.** The list is capped at
@@ -235,6 +295,11 @@ export async function loadOrders(
     q?: string;
     status?: OrderStatus;
     delivery?: OrderDeliveryFilter;
+    /** `?payment=awaiting` — orders with a UPI claim on file that no one has verified or
+     * rejected yet. Sorted oldest-claim-first when set, matching the
+     * `@@index([orgId, status, paymentClaimedAt])` this queue reads through — the organizer
+     * works the backlog in the order the buyers have been waiting, not newest-first. */
+    awaitingPayment?: boolean;
   }
 ): Promise<OrderListResult> {
   const q = opts?.q?.trim();
@@ -247,6 +312,7 @@ export async function loadOrders(
     // A delivery filter implies PAID: an unpaid order has no tickets and therefore no ticket
     // email, and letting PENDING rows match "Never sent" would bury the real failures.
     ...(opts?.delivery ? { status: "PAID" as const, ...deliveryWhere(opts.delivery) } : {}),
+    ...(opts?.awaitingPayment ? AWAITING_PAYMENT_WHERE : {}),
     ...(q
       ? {
           OR: [
@@ -261,7 +327,7 @@ export async function loadOrders(
   const [orders, total] = await Promise.all([
     prisma.order.findMany({
       where,
-      orderBy: [{ createdAt: "desc" }],
+      orderBy: opts?.awaitingPayment ? [{ paymentClaimedAt: "asc" }] : [{ createdAt: "desc" }],
       take: ORDER_LIST_TAKE,
       include: {
         event: { select: { id: true, title: true } },
@@ -285,9 +351,24 @@ export async function loadOrders(
     eventId: o.event.id,
     eventTitle: o.event.title,
     ticketCount: o._count.tickets,
+    paymentMode: o.paymentModeSnapshot,
+    upiUtr: o.upiUtr,
+    paymentClaimedAt: o.paymentClaimedAt ? o.paymentClaimedAt.toISOString() : null,
+    verifiedAt: o.verifiedAt ? o.verifiedAt.toISOString() : null,
   }));
 
   return { items, total, limit: ORDER_LIST_TAKE };
+}
+
+/**
+ * A standalone count, independent of whatever filters the page currently has applied — an
+ * organizer filtering by event or by "failed" delivery still needs to know money is waiting
+ * elsewhere, which is why this is not just `loadOrders({ awaitingPayment: true }).total`.
+ */
+export async function countOrdersAwaitingPayment(session: Session): Promise<number> {
+  return prisma.order.count({
+    where: { orgId: session.orgId, ...AWAITING_PAYMENT_WHERE },
+  });
 }
 
 /**
@@ -344,6 +425,11 @@ export async function loadOrder(
     createdAt: order.createdAt.toISOString(),
     deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null,
     deliveryError: order.deliveryError,
+    paymentMode: order.paymentModeSnapshot,
+    upiUtr: order.upiUtr,
+    paymentClaimedAt: order.paymentClaimedAt ? order.paymentClaimedAt.toISOString() : null,
+    verifiedAt: order.verifiedAt ? order.verifiedAt.toISOString() : null,
+    verificationNote: order.verificationNote,
     eventId: order.event.id,
     eventTitle: order.event.title,
     eventSlug: order.event.slug,

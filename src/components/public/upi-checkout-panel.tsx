@@ -1,0 +1,409 @@
+"use client";
+
+import { useEffect, useId, useState } from "react";
+import QRCode from "qrcode";
+import { AlertTriangle, ExternalLink, Loader2 } from "lucide-react";
+import { formatDateTime, formatPaise, zoneLabel } from "@/components/format";
+import { Labelled } from "@/components/public/registration-fields";
+import { CopyButton } from "@/components/copy-button";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { normalizeUtr } from "@/lib/upi";
+
+/**
+ * The direct-UPI branch of checkout — rendered instead of the Razorpay handoff when
+ * `HoldDto.upi` is non-null.
+ *
+ * There is no webhook on this rail (CLAUDE.md "Direct UPI collection"), so the only thing this
+ * component can honestly report after a claim is "recorded, not confirmed" — an organizer has
+ * to read a bank statement before a ticket exists. Every string on the post-claim screen is
+ * chosen against that fact: it must not read like success, because the failure mode of getting
+ * that wrong is someone arriving at a door holding nothing.
+ *
+ * The QR is generated **client-side** from `intentUri`, deliberately not through
+ * `src/lib/qr-label/` — that renders a *captioned ticket* QR baked server-side for a
+ * `TICKET_SIGNING_SECRET` payload, and confusing the two would either leak the signing key to
+ * the browser or ship a caption for a ticket that does not exist yet. This is a plain payment
+ * QR, generated the same way `/t/[token]`'s own plain-QR fallback is: `scale:` (px per module,
+ * integer-clean at every symbol version), never `width:` (a pixel target `qrcode` reaches by
+ * nearest-neighbour, unevenly), and `margin: 4` — ISO/IEC 18004's quiet zone, baked into the
+ * pixels rather than left to CSS padding that would not survive a screenshot.
+ */
+
+const QR_SCALE = 8;
+const QR_MARGIN = 4;
+
+export type UpiHold = {
+  intentUri: string;
+  vpa: string;
+  payeeName: string;
+  amountPaise: number;
+  reference: string;
+};
+
+type UpiClaimSuccess = {
+  orderId: string;
+  reference: string;
+  utr: string;
+  claimedAt: string;
+  alreadyClaimed: boolean;
+};
+
+type ClaimReason =
+  | "INVALID_UTR"
+  | "ORDER_NOT_FOUND"
+  | "ORDER_NOT_PENDING"
+  | "NOT_UPI_ORDER"
+  | "FREE_ORDER"
+  | "ALREADY_CLAIMED"
+  | "UTR_ALREADY_USED"
+  | "WRITE_FAILED";
+
+const CLAIM_REASON_MESSAGES: Record<ClaimReason, string> = {
+  INVALID_UTR:
+    "That doesn't look like a 12-digit UTR. Check your UPI app's transaction history and enter it exactly as shown, with no spaces or extra characters.",
+  ORDER_NOT_FOUND: "We could not find this order. Refresh the page and start again from the event listing.",
+  ORDER_NOT_PENDING:
+    "This order is no longer pending — it may already be confirmed, cancelled, or its hold has expired. Refresh the page to see its current status.",
+  NOT_UPI_ORDER: "This order is not on the direct UPI rail — there is nothing to submit here.",
+  FREE_ORDER: "This order has nothing to pay — no payment reference is needed.",
+  ALREADY_CLAIMED:
+    "You've already submitted a different reference for this order. If you paid again by mistake, contact the organizer rather than submitting a second one here.",
+  UTR_ALREADY_USED:
+    "That reference is already recorded against another order — check you copied the right transaction ID from your UPI app.",
+  WRITE_FAILED: "Something went wrong recording your payment. Please try again in a moment.",
+};
+
+type PostClaimResult =
+  | { ok: true; data: UpiClaimSuccess }
+  | { ok: false; status: number; error: string; reason: ClaimReason | null };
+
+async function postUpiClaim(body: { orderId: string; utr: string }): Promise<PostClaimResult> {
+  let res: Response;
+  try {
+    res = await fetch("/api/checkout/claim", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      error: "Could not reach the server. Check your connection and try again.",
+      reason: null,
+    };
+  }
+
+  let parsed: { success: true; data: UpiClaimSuccess } | { success: false; error: string; reason?: ClaimReason } | null =
+    null;
+  try {
+    parsed = await res.json();
+  } catch {
+    parsed = null;
+  }
+
+  if (parsed?.success) return { ok: true, data: parsed.data };
+  if (parsed && parsed.success === false) {
+    return { ok: false, status: res.status, error: parsed.error, reason: parsed.reason ?? null };
+  }
+  return {
+    ok: false,
+    status: res.status,
+    error: `Something went wrong (${res.status})`,
+    reason: null,
+  };
+}
+
+type QrState = { intentUri: string; dataUri: string | null; side: number | null; failed: boolean };
+
+/** The QR image, generated on mount and whenever the intent URI changes. Never throws. */
+function usePaymentQr(intentUri: string): { dataUri: string | null; side: number | null; failed: boolean } {
+  const [state, setState] = useState<QrState>(() => ({
+    intentUri,
+    dataUri: null,
+    side: null,
+    failed: false,
+  }));
+
+  // Reset *during render* when the input changes, not in an effect — the same pattern
+  // `order-filters.tsx` uses to sync from the URL (react.dev, "You Might Not Need an Effect").
+  // An effect that calls `setState` synchronously in its body is a cascading extra commit; this
+  // adjustment lands in the same commit as the prop change instead.
+  if (state.intentUri !== intentUri) {
+    setState({ intentUri, dataUri: null, side: null, failed: false });
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const uri = await QRCode.toDataURL(intentUri, {
+          errorCorrectionLevel: "M",
+          margin: QR_MARGIN,
+          scale: QR_SCALE,
+          color: { dark: "#000000FF", light: "#FFFFFFFF" },
+        });
+        const modules = QRCode.create(intentUri, { errorCorrectionLevel: "M" }).modules.size;
+        if (!cancelled) {
+          setState({ intentUri, dataUri: uri, side: (modules + QR_MARGIN * 2) * QR_SCALE, failed: false });
+        }
+      } catch {
+        if (!cancelled) setState({ intentUri, dataUri: null, side: null, failed: true });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [intentUri]);
+
+  return { dataUri: state.dataUri, side: state.side, failed: state.failed };
+}
+
+export function UpiCheckoutPanel({
+  orderId,
+  expiresAt,
+  upi,
+  timezone,
+  quantity,
+  buyerEmail,
+  onBack,
+}: {
+  orderId: string;
+  /** ISO instant — ~3 hours out on this rail, not the 10-minute gateway hold. */
+  expiresAt: string;
+  upi: UpiHold;
+  /** The event's own IANA zone, so the deadline reads the same way the event's own times do. */
+  timezone: string;
+  quantity: number;
+  buyerEmail: string;
+  onBack: () => void;
+}) {
+  const formId = useId();
+  const { dataUri, side, failed } = usePaymentQr(upi.intentUri);
+
+  const [utrInput, setUtrInput] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [claim, setClaim] = useState<UpiClaimSuccess | null>(null);
+
+  const normalized = normalizeUtr(utrInput);
+  const utrValid = normalized !== null;
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+
+    if (!normalized) {
+      setError("Enter the 12-digit UTR from your UPI app's transaction history.");
+      return;
+    }
+
+    setError(null);
+    setSubmitting(true);
+    const res = await postUpiClaim({ orderId, utr: normalized });
+    setSubmitting(false);
+
+    if (!res.ok) {
+      setError(res.reason ? CLAIM_REASON_MESSAGES[res.reason] : res.error);
+      return;
+    }
+
+    setClaim(res.data);
+  }
+
+  // ── After a successful claim: the buyer does NOT have a ticket yet. ────────────────────────
+  if (claim) {
+    return (
+      <div
+        data-testid="upi-claim-pending"
+        role="status"
+        className="space-y-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] p-5"
+      >
+        <p className="font-[family-name:var(--font-display)] text-[19px] font-bold text-[var(--warning)]">
+          Payment submitted — not confirmed yet
+        </p>
+        <p className="text-sm text-[var(--ink)]">
+          {claim.alreadyClaimed
+            ? "This reference was already on file for this order — nothing new was submitted."
+            : "We've recorded your payment reference."}{" "}
+          <strong>You do not have a ticket yet.</strong> The organizer checks this against their
+          bank account by hand, and {quantity === 1 ? "your ticket" : `your ${quantity} tickets`}{" "}
+          will be emailed to {buyerEmail ? <strong>{buyerEmail}</strong> : "you"} once they confirm
+          it — this is usually within a day.
+        </p>
+        <dl className="grid gap-3 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface)] p-4 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-xs text-[var(--ink-muted)]">Order reference</dt>
+            <dd className="numeric font-bold text-[var(--ink)]">{claim.reference}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-[var(--ink-muted)]">UTR you submitted</dt>
+            <dd className="numeric font-bold text-[var(--ink)]">{claim.utr}</dd>
+          </div>
+        </dl>
+        <p className="text-xs text-[var(--ink-faint)]">
+          Keep both of these. If your tickets have not arrived after a day, contact the organizer
+          and quote the reference above — do not pay again.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Hold expiry — prominent and first, because this is a 3-hour window, not the usual
+          10-minute gateway hold, and the buyer needs to know both facts: there is time, and it
+          is not unlimited. */}
+      <div className="rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-4 py-3 text-sm">
+        <p className="font-bold text-[var(--warning)]">
+          Pay and submit your reference by {formatDateTime(expiresAt, timezone)}{" "}
+          {zoneLabel(expiresAt, timezone)}
+        </p>
+        <p className="mt-1 text-[var(--ink-muted)]">
+          Your seats are held until then. After that they may be released to someone else, even if
+          you have already paid — if that happens, contact the organizer with your reference.
+        </p>
+      </div>
+
+      {/* The QR, always — this is the primary surface, not the button below it. */}
+      <div className="space-y-2">
+        <div
+          data-testid="upi-qr"
+          className="flex items-center justify-center rounded-[var(--radius-base)] border border-[var(--line)] bg-white p-4"
+        >
+          {dataUri ? (
+            // eslint-disable-next-line @next/next/no-img-element -- a data URI generated client-side; next/image would round-trip it through the optimizer for nothing
+            <img
+              src={dataUri}
+              alt={`UPI payment QR code for ${upi.payeeName}, ${formatPaise(upi.amountPaise)}`}
+              width={side ?? undefined}
+              height={side ?? undefined}
+              className="h-auto w-56 bg-white sm:w-64"
+            />
+          ) : failed ? (
+            <p className="max-w-xs py-8 text-center text-sm text-[var(--critical)]">
+              Could not generate the QR code. Use the UPI id below to pay manually.
+            </p>
+          ) : (
+            <div
+              aria-hidden="true"
+              className="size-56 animate-pulse rounded-[var(--radius-base)] bg-[var(--surface-sunk)]"
+            />
+          )}
+        </div>
+        <p className="text-center text-xs text-[var(--ink-muted)]">
+          Scan with any UPI app — GPay, PhonePe, Paytm and others all work.
+        </p>
+      </div>
+
+      {/* Secondary surface: works on a phone, does nothing on a desktop browser. */}
+      <div className="space-y-1">
+        <Button asChild type="button" variant="outline" size="lg" className="w-full">
+          <a href={upi.intentUri}>
+            <ExternalLink aria-hidden="true" className="size-4" />
+            Open in UPI app
+          </a>
+        </Button>
+        <p className="text-center text-xs text-[var(--ink-faint)]">
+          Only works on a phone with a UPI app installed. On a computer, scan the QR with your
+          phone instead.
+        </p>
+      </div>
+
+      {/* Payee details, verbatim and copyable — the fallback for anyone the deeplink and the QR
+          both fail. */}
+      <div className="space-y-3 rounded-[var(--radius-base)] border border-[var(--line)] p-4 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs text-[var(--ink-muted)]">Paying</p>
+            <p className="font-semibold break-words">{upi.payeeName}</p>
+            <p className="font-mono text-xs break-all text-[var(--ink-muted)]">{upi.vpa}</p>
+          </div>
+          <CopyButton value={upi.vpa} label="Copy UPI id" />
+        </div>
+        <div className="grid grid-cols-2 gap-3 border-t border-[var(--line)] pt-3">
+          <div>
+            <p className="text-xs text-[var(--ink-muted)]">Amount</p>
+            <p className="numeric font-bold">{formatPaise(upi.amountPaise)}</p>
+          </div>
+          <div>
+            <p className="text-xs text-[var(--ink-muted)]">Reference</p>
+            <p className="numeric font-bold">{upi.reference}</p>
+          </div>
+        </div>
+        <p className="text-xs text-[var(--ink-faint)]">
+          If the QR or the app button do not work, open your UPI app yourself, pay this exact
+          amount to the id above, and put the reference in the note if you can.
+        </p>
+      </div>
+
+      {/* The UTR claim. */}
+      <form onSubmit={submit} className="space-y-3 border-t border-[var(--line)] pt-5">
+        <Labelled
+          id={`${formId}-utr`}
+          label="UPI transaction ID / UTR"
+          required
+          help="The 12-digit reference number in your UPI app's transaction history or the bank SMS you received — not your phone number or the payee's id."
+        >
+          <Input
+            id={`${formId}-utr`}
+            data-testid="upi-utr-input"
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={24}
+            required
+            aria-invalid={error ? true : undefined}
+            value={utrInput}
+            onChange={(e) => {
+              setUtrInput(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="123456789012"
+            disabled={submitting}
+          />
+        </Labelled>
+
+        {error ? (
+          <p
+            role="alert"
+            className="flex gap-2 rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm"
+          >
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--critical)]" />
+            <span>{error}</span>
+          </p>
+        ) : null}
+
+        <div className="flex flex-wrap gap-3">
+          <Button
+            type="submit"
+            data-testid="upi-claim-submit"
+            variant="default"
+            size="lg"
+            className="flex-1"
+            disabled={submitting || !utrValid}
+            aria-busy={submitting}
+          >
+            {submitting ? (
+              <>
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                Submitting…
+              </>
+            ) : (
+              "I've paid — submit reference"
+            )}
+          </Button>
+          <Button type="button" variant="ghost" onClick={onBack} disabled={submitting}>
+            Back
+          </Button>
+        </div>
+        <p className="text-xs text-[var(--ink-faint)]">
+          Submitting this does not confirm your order — the organizer verifies it against their
+          bank account before any ticket is issued.
+        </p>
+      </form>
+    </div>
+  );
+}

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { openRazorpayCheckout } from "@/components/public/razorpay-checkout";
+import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout-panel";
 
 /**
  * The checkout form — the last mile between a chosen tier and a ticket.
@@ -24,12 +25,21 @@ import { openRazorpayCheckout } from "@/components/public/razorpay-checkout";
  *
  * ── The flow ─────────────────────────────────────────────────────────────────
  *
- *   details → POST /hold → (free)  → POST /confirm → done
- *                        → (paid)  → Razorpay → POST /confirm → done
+ *   details → POST /hold → (free)     → POST /confirm         → done
+ *                        → (gateway)  → Razorpay → POST /confirm → done
+ *                        → (UPI)      → UpiCheckoutPanel (own claim flow)  → "recorded, not confirmed"
  *
  * The hold is taken *before* payment, which is what makes the seats actually reserved while
- * the buyer is in the gateway. It expires — `HOLD_TTL_MINUTES` — so the countdown is real
- * information, not decoration, and the reap puts the seats back if they abandon.
+ * the buyer is paying. On the gateway rail it expires in `HOLD_TTL_MINUTES`; on the direct-UPI
+ * rail (`hold.upi !== null`) it runs `VPA_HOLD_TTL_MINUTES` instead — CLAUDE.md "Direct UPI
+ * collection" explains why a rail with two humans in it needs hours, not minutes. Either way the
+ * reap puts the seats back if the buyer abandons.
+ *
+ * **The UPI branch never reaches `/api/checkout/confirm`.** There is no webhook and no signature
+ * to verify on this rail — `UpiCheckoutPanel` posts the buyer's UTR to `/api/checkout/claim`
+ * instead, which mints nothing. A human organizer is the only thing that turns a claim into a
+ * ticket, so this component's job ends at "payment recorded" and it must never imply more than
+ * that.
  */
 
 type Money = {
@@ -49,9 +59,12 @@ type HoldResponse = {
   requiresPayment: boolean;
   promo: { code: string; discountPaise: number } | null;
   razorpay: { orderId: string; amountPaise: number; keyId: string | null } | null;
+  /** Non-null on the direct-UPI rail. For a paid order exactly one of `razorpay` / `upi` is
+   * non-null; for a ₹0 order both are null and `requiresPayment` is false. */
+  upi: UpiHold | null;
 };
 
-type Step = "details" | "working" | "done";
+type Step = "details" | "working" | "done" | "upi";
 
 export function CheckoutForm({
   eventId,
@@ -61,6 +74,7 @@ export function CheckoutForm({
   quantity,
   fields,
   unsupported,
+  timezone,
   onCancel,
 }: {
   eventId: string;
@@ -71,6 +85,9 @@ export function CheckoutForm({
   fields: FormFieldDef[];
   /** True when the event asks for a field type checkout cannot collect yet (FILE). */
   unsupported: boolean;
+  /** The event's own IANA zone — passed through to the UPI panel so the hold deadline reads in
+   * the venue's clock, not the viewer's. */
+  timezone: string;
   onCancel: () => void;
 }) {
   const formId = useId();
@@ -78,6 +95,9 @@ export function CheckoutForm({
   const [error, setError] = useState<string | null>(null);
   const [reference, setReference] = useState<string | null>(null);
   const [buyerEmail, setBuyerEmail] = useState("");
+  const [upiHold, setUpiHold] = useState<{ orderId: string; expiresAt: string; upi: UpiHold } | null>(
+    null
+  );
 
   const [buyer, setBuyer] = useState({ name: "", email: "", phone: "" });
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
@@ -108,6 +128,25 @@ export function CheckoutForm({
           Back
         </Button>
       </div>
+    );
+  }
+
+  if (step === "upi" && upiHold) {
+    return (
+      <UpiCheckoutPanel
+        orderId={upiHold.orderId}
+        expiresAt={upiHold.expiresAt}
+        upi={upiHold.upi}
+        timezone={timezone}
+        quantity={quantity}
+        buyerEmail={buyerEmail}
+        onBack={() => {
+          // The hold already exists server-side and is left to expire on its own TTL — same
+          // posture as dismissing the Razorpay modal below. Nothing here deletes it.
+          setUpiHold(null);
+          setStep("details");
+        }}
+      />
     );
   }
 
@@ -175,6 +214,18 @@ export function CheckoutForm({
       const data: HoldResponse = hold.data;
       setReference(data.reference);
       setBuyerEmail(buyer.email.trim().toLowerCase());
+
+      // ── 1b. Direct UPI: hand off to the QR/UTR panel, never to Razorpay or /confirm ──────
+      // There is no gateway on this rail, so nothing here can "confirm" a payment — only a
+      // human organizer can, later, from the dashboard. `requiresPayment` is still true for a
+      // UPI order (the total is not ₹0), but the branch below it is unreachable for one:
+      // `data.razorpay` is null whenever `data.upi` is set (exactly one of the two is non-null
+      // for a paid order — see `HoldResponse.upi`).
+      if (data.upi) {
+        setUpiHold({ orderId: data.orderId, expiresAt: data.expiresAt, upi: data.upi });
+        setStep("upi");
+        return;
+      }
 
       // ── 2. Pay, if there is anything to pay ──────────────────────────────
       let payment: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature?: string } | null =
@@ -378,6 +429,11 @@ function messageFor(body: unknown, status: number): string {
     return left > 0
       ? `Only ${left} left — reduce the quantity and try again.`
       : "These tickets just sold out.";
+  }
+  // The event sells on the direct-UPI rail but its organizer has not set a collection UPI id —
+  // a configuration gap on the organizer's side, not something the buyer did wrong.
+  if (b?.reason === "UPI_NOT_CONFIGURED") {
+    return "This event cannot take payment right now. Please contact the organizer.";
   }
   if (status === 429) return "Too many attempts. Wait a minute and try again.";
   return b?.error ?? "Something went wrong. Please try again.";

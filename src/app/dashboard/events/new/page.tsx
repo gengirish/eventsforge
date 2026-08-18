@@ -32,7 +32,10 @@ export default async function NewEventPage() {
         backHref="/dashboard"
         backLabel="Events"
       />
-      <EventForm />
+      <EventForm
+        orgDefaultPaymentMode={state.org.defaultPaymentMode}
+        orgHasCollectionVpa={Boolean(state.org.collectionVpa)}
+      />
     </div>
   );
 }

@@ -42,6 +42,10 @@ const DELIVERY = [
   { value: "FAILED", label: "Failed" },
 ] as const;
 
+/** Only one value today — `?payment=awaiting`. A `Select` rather than a checkbox to match the
+ * shape of every other filter on this row and leave room for a future value without a redesign. */
+const PAYMENT = [{ value: "awaiting", label: "Awaiting verification" }] as const;
+
 export function OrderFilters({
   events,
 }: {
@@ -96,7 +100,10 @@ export function OrderFilters({
   const status = params.get("status") ?? ALL;
   const eventId = params.get("eventId") ?? ALL;
   const delivery = params.get("delivery") ?? ALL;
-  const active = Boolean(q || params.get("status") || params.get("eventId") || params.get("delivery"));
+  const payment = params.get("payment") ?? ALL;
+  const active = Boolean(
+    q || params.get("status") || params.get("eventId") || params.get("delivery") || params.get("payment")
+  );
 
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -144,6 +151,20 @@ export function OrderFilters({
           {DELIVERY.map((d) => (
             <SelectItem key={d.value} value={d.value}>
               {d.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      <Select value={payment} onValueChange={(v) => setParam("payment", v)}>
+        <SelectTrigger className="w-[13rem]" aria-label="Filter by payment verification">
+          <SelectValue placeholder="Any payment" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>Any payment</SelectItem>
+          {PAYMENT.map((p) => (
+            <SelectItem key={p.value} value={p.value}>
+              {p.label}
             </SelectItem>
           ))}
         </SelectContent>
