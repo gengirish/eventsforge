@@ -749,6 +749,17 @@ checkout flow — the one place where rework is most expensive.
 | `intelliforge-bootcamp` | `src/lib/razorpay-webhook.ts` | dispatch on order → `Order` table |
 | `intelliforge-bootcamp` | `tests/e2e/helpers/env-local.ts` | none |
 
-The WhatsApp hub also needs, on its side: an `events:if_live_…` pair in `WHATSAPP_API_KEYS`
-and `events:https://<domain>/api/webhooks/whatsapp` in `WHATSAPP_TENANT_WEBHOOKS`, or
-inbound replies never come back.
+The WhatsApp hub also needs, on its side:
+
+- **The tenant key.** Run `node --env-file=.env.scripts scripts/onboard-tenant.mjs events`
+  from the `intelliforge-otp` repo. Keys are now **DB-backed** rows in `tenant_api_keys`
+  (SHA-256 hashed), resolved DB-first, so this needs no secret editing and no redeploy of
+  the Fly apps. The older `events:if_live_…` pair in the `WHATSAPP_API_KEYS` env string
+  still works as a fallback, but takes a redeploy of both apps to apply.
+- **The inbound webhook** — `events:https://<domain>/api/webhooks/whatsapp` in
+  `WHATSAPP_TENANT_WEBHOOKS` (still an env string), or inbound replies never come back.
+  Probe the exact URL before registering it: a wrong host *or path* fails silently —
+  outbound sends keep working and only replies vanish, so nothing looks broken.
+
+See `.claude/skills/otp-whatsapp-tenant-integration/SKILL.md` for the full sequence,
+including the opt-in and approved-template requirements that gate the first send.
