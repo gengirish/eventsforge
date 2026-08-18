@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
-import { Prisma, type FeeBearer, type OrderStatus } from "@prisma/client";
+import { Prisma, type FeeBearer, type OrderStatus, type PaymentMode } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { HOLD_TTL_MINUTES } from "@/lib/constants";
+import { HOLD_TTL_MINUTES, VPA_HOLD_TTL_MINUTES } from "@/lib/constants";
+import { buildUpiIntentUri, isValidVpa, normalizeUtr } from "@/lib/upi";
 import {
   consumeHold,
   releaseHold,
@@ -127,6 +128,30 @@ const PAY_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 
 /** Order creation: no inventory lock is held here, and the body is a handful of inserts. */
 const ORDER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
+
+/**
+ * How long to hold seats for an order paid by direct UPI, given when the event starts.
+ *
+ * `VPA_HOLD_TTL_MINUTES` (3 hours) is the budget and `src/lib/constants.ts` argues the number.
+ * Two bounds shape it here:
+ *
+ *  - **Never past the event's own start.** A hold that outlives the door is reserving seats
+ *    nobody can use, and on a small tier it would show `SOLD_OUT` to people standing outside
+ *    while the organizer has empty chairs. The clamp is on `startsAt` rather than `endsAt`
+ *    because walk-up sales during a running event are the case below.
+ *  - **Never shorter than `HOLD_TTL_MINUTES`.** For an event that has already started — door
+ *    sales, which `takeHold()` allows until the event *ends* — the first bound would compute a
+ *    negative TTL and create a hold that is expired the instant it is written, which the reap
+ *    would return while the buyer was still on the page. Ten minutes is the floor the gateway
+ *    rail has always used and is known to work.
+ *
+ * Pure, and exported so the arithmetic can be tested without a database or a clock.
+ */
+export function upiHoldTtlMinutes(now: Date, startsAt: Date): number {
+  const minutesToStart = Math.floor((startsAt.getTime() - now.getTime()) / 60_000);
+  if (!Number.isFinite(minutesToStart)) return HOLD_TTL_MINUTES;
+  return Math.max(HOLD_TTL_MINUTES, Math.min(VPA_HOLD_TTL_MINUTES, minutesToStart));
+}
 
 /** Unambiguous alphabet — no 0/O, no 1/I. 32 symbols, so 5 bits per character with no bias. */
 const REFERENCE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -434,6 +459,19 @@ export type CreateOrderFailureReason =
   | "EVENT_NOT_PUBLISHED"
   | "FORM_INVALID"
   | "PROMO_INVALID"
+  /**
+   * The event collects by direct UPI and its organization has no usable `collectionVpa`.
+   *
+   * There is no order that can be written here that anybody could ever pay: the checkout page
+   * would have to render a UPI link addressed to nobody, and the seats would sit held until
+   * the TTL expired. Refusing costs a buyer a page; accepting costs them a reservation against
+   * an event that cannot take their money.
+   *
+   * Deliberately its own reason rather than folded into `EVENT_NOT_PUBLISHED`. This is the one
+   * refusal in this list that is entirely the organizer's to fix, and the dashboard has to be
+   * able to say so — "add your UPI id in Settings" is actionable, "not on sale" is not.
+   */
+  | "UPI_NOT_CONFIGURED"
   | "ORDER_WRITE_FAILED";
 
 export type PendingOrderSummary = {
@@ -446,6 +484,15 @@ export type PendingOrderSummary = {
   buyerEmail: string;
   buyerPhone: string | null;
   money: OrderMoney;
+  /**
+   * The rail this order was taken on, as written to `Order.paymentModeSnapshot`.
+   *
+   * Reported back so a caller does not have to re-read the event to decide what to show next —
+   * a gateway order goes on to `attachRazorpayOrder()`, a UPI one to
+   * `getUpiPaymentInstruction()`. It is the *snapshot*, not `Event.paymentMode`: an organizer
+   * who flips the rail a second later must not change what this buyer was told to do.
+   */
+  paymentModeSnapshot: PaymentMode;
   promoCodeId: string | null;
   ticketCount: number;
   items: CartLine[];
@@ -510,8 +557,17 @@ export async function createPendingOrder(
       id: true,
       orgId: true,
       status: true,
+      // Read for the hold TTL clamp, not for display: a UPI hold outliving the event's own
+      // start would reserve seats for a door nobody can walk through any more.
+      startsAt: true,
+      paymentMode: true,
       org: {
-        select: { platformFeeBps: true, platformFeeFlatPaise: true, feeBearer: true },
+        select: {
+          platformFeeBps: true,
+          platformFeeFlatPaise: true,
+          feeBearer: true,
+          collectionVpa: true,
+        },
       },
       ticketTypes: {
         select: { id: true, name: true, pricePaise: true, archivedAt: true },
@@ -530,6 +586,16 @@ export async function createPendingOrder(
       message: "Tickets for this event are not on sale",
     };
   }
+
+  // The rail, resolved once and snapshotted below. Read from the event, never from
+  // `Organization.defaultPaymentMode` — that only ever seeds a new event (schema, `Event.
+  // paymentMode`), and reading it here would move a live event's rail the moment an org
+  // changed its default.
+  const paymentMode = event.paymentMode;
+  // Usable, not merely present: `collectionVpa` has no DB CHECK (the NPCI handle list moves
+  // faster than migrations do), so a row written by a script or before `validations.ts` existed
+  // can be well-formed nonsense. The refusal itself is below, once the total is known.
+  const canCollectByUpi = isValidVpa(event.org.collectionVpa ?? "");
 
   // Merge duplicate tier ids exactly as takeHold does, so the cart, the hold and the order
   // items cannot disagree about how many seats were asked for.
@@ -640,11 +706,36 @@ export async function createPendingOrder(
 
   const money = computeOrderMoney(lines, fees, promo?.discountPaise ?? 0);
 
+  // A UPI_VPA event whose org has no usable collection VPA cannot take money. Refused here
+  // rather than after the hold, so a misconfigured event never briefly consumes inventory —
+  // and refused rather than quietly falling back to the gateway, because that would route an
+  // organizer's takings through a merchant account they were never onboarded to (the schema
+  // note on `Organization.defaultPaymentMode` says exactly this).
+  //
+  // **Gated on there being something to collect.** A ₹0 order skips payment entirely
+  // (BLUEPRINT.md §4.7) and never renders an intent link, so a missing VPA is irrelevant to it.
+  // Checking before the total was known would have stopped an organizer with no UPI id from
+  // running a free meetup at all, and would have turned a 100% promo code — the case §4.6 is
+  // careful to route *away* from a gateway — into a refusal.
+  if (paymentMode === "UPI_VPA" && money.totalPaise > 0 && !canCollectByUpi) {
+    return {
+      ok: false,
+      reason: "UPI_NOT_CONFIGURED",
+      message: "This organizer has not finished setting up UPI payments for this event",
+    };
+  }
+
   // 4. The seats. All-or-nothing across tiers; a rollback inside takeHold returns everything.
+  //
+  // The TTL is the one thing the rail changes about the hold. `takeHold()` already takes
+  // `ttlMinutes`; nothing in `src/lib/inventory.ts` needs to know this rail exists, and it must
+  // not — the three counters and the reap are its alone.
   const held = await takeHold({
     eventId: event.id,
     items: lines.map((l) => ({ ticketTypeId: l.ticketTypeId, quantity: l.quantity })),
-    ttlMinutes: input.ttlMinutes ?? HOLD_TTL_MINUTES,
+    ttlMinutes:
+      input.ttlMinutes ??
+      (paymentMode === "UPI_VPA" ? upiHoldTtlMinutes(now, event.startsAt) : HOLD_TTL_MINUTES),
   });
   if (!held.ok) {
     return {
@@ -710,6 +801,12 @@ export async function createPendingOrder(
               totalPaise: money.totalPaise,
               feeBearerSnapshot: money.feeBearerSnapshot,
               platformFeeBpsSnapshot: money.platformFeeBpsSnapshot,
+              // EXPLICIT, never the column default. The default is `GATEWAY` and that is the
+              // *backfill* value for rows written before the rail existed (see the schema note
+              // and the upi_vpa_collection migration) — leaning on it would silently record
+              // every direct-UPI order as a gateway one, and with it every downstream refund
+              // eligibility decision.
+              paymentModeSnapshot: paymentMode,
               formSnapshot: formSnapshot as unknown as Prisma.InputJsonValue,
               promoCodeId: promo?.id ?? null,
               ipAddress: input.ipAddress ?? null,
@@ -770,6 +867,7 @@ export async function createPendingOrder(
       buyerEmail: input.buyer.email.trim().toLowerCase(),
       buyerPhone,
       money,
+      paymentModeSnapshot: paymentMode,
       promoCodeId: promo?.id ?? null,
       ticketCount: plan.length,
       items: lines,
@@ -937,6 +1035,24 @@ export type MarkOrderPaidInput = {
   razorpayOrderId?: string;
   reason: MarkPaidReason;
   payment?: PaymentDetails;
+  /**
+   * Who is standing behind this payment, when a human is.
+   *
+   * Lands on `Order.verifiedByAdminId` / `verifiedAt` / `verificationNote`, **set by the same
+   * conditional claim UPDATE that flips the status** — not by a second statement, because the
+   * transaction body is exactly four statements and it holds the `TicketType` row locks
+   * (BLUEPRINT.md §4.2 "the payment transaction is a lock window").
+   *
+   * These columns were accepted and silently discarded from the day this argument was added
+   * until the UPI rail gave them somewhere to go. On the gateway rail the audit trail is the
+   * gateway's; on the manual and direct-UPI rails a person's judgement is the *only* evidence
+   * the money arrived, and losing the record of whose judgement it was is losing the whole
+   * trail.
+   *
+   * `at` is stamped whenever this envelope is present or the reason is `MANUAL`, including
+   * when `adminId` is null — a script that marks an order paid is still a human act, and "we
+   * do not know who" is a better record than "this never happened".
+   */
   manual?: { adminId?: string | null; note?: string | null };
   /** Best-effort delivery after the commit. Off for tests and for bulk backfills. */
   fulfill?: boolean;
@@ -1087,6 +1203,9 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
     input.payment?.razorpayPaymentId?.trim() ||
     (input.reason === "MANUAL" ? `${MANUAL_PAYMENT_PREFIX}${Date.now().toString(36)}` : null);
 
+  // The human half of the record. Computed here, written by the claim below.
+  const verification = resolveVerification(input, now);
+
   if (order.totalPaise > 0 && !paymentId) {
     return {
       ok: false,
@@ -1177,6 +1296,10 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
     const claimed = await prisma.$transaction(async (tx) => {
       // 1. The claim. First, so the Order row lock serializes every concurrent confirmation
       //    for the whole body, and so nothing is minted by a caller that did not win it.
+      //    The three verification columns ride along in this same statement. They are part of
+      //    the claim, not a follow-up write: a second UPDATE would add a statement to a
+      //    transaction that holds the tier locks, and — worse — could commit the audit trail
+      //    for a claim this caller lost.
       const rows = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
         UPDATE "Order"
         SET "status" = 'PAID'::"OrderStatus",
@@ -1184,6 +1307,9 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
             "razorpayPaymentId" = COALESCE(${paymentId}, "razorpayPaymentId"),
             "paymentMethod" = COALESCE(${input.payment?.method ?? null}, "paymentMethod"),
             "gatewayFeePaise" = COALESCE(${normalizeGatewayFee(input.payment?.gatewayFeePaise)}, "gatewayFeePaise"),
+            "verifiedByAdminId" = COALESCE(${verification.adminId}::text, "verifiedByAdminId"),
+            "verifiedAt" = COALESCE(${verification.at}::timestamptz, "verifiedAt"),
+            "verificationNote" = COALESCE(${verification.note}::text, "verificationNote"),
             "updatedAt" = now()
         WHERE "id" = ${order.id}
           AND "status" = 'PENDING'::"OrderStatus"
@@ -1327,6 +1453,672 @@ export async function markOrderPaidManually(
   });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Direct UPI collection — claim, verify, reject
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * **The rail with no gateway in it.** `PaymentMode.UPI_VPA`.
+ *
+ * The buyer pays the organizer's own VPA from their own UPI app. There is no redirect, no
+ * webhook, no signature, no payment object to re-fetch, and no `WebhookEvent` row to dedupe
+ * against — every mechanism that makes the Razorpay path safe is simply absent. What replaces
+ * it is a person: the buyer reports a 12-digit UTR, and an organizer with a bank statement open
+ * decides whether that money arrived.
+ *
+ * So the three functions below divide into two very different kinds of act:
+ *
+ *   - `claimUpiPayment()` is an **assertion by an untrusted party**. It mints nothing, moves no
+ *     counter and does not touch the hold. All it does is write a reference and a timestamp
+ *     onto a PENDING order so that a human has something to look at. If the code below ever
+ *     grows a path from a claim to a ticket without a verification in between, this rail
+ *     becomes "type twelve digits, get in free".
+ *   - `verifyUpiPayment()` is the **decision**, and it deliberately owns none of the machinery
+ *     that follows from it. It delegates to `markOrderPaidManually()`, which is
+ *     `markOrderPaid()`, which is the same conditional claim, the same single bulk mint, the
+ *     same `consumeHold()` last, and the same best-effort delivery every other rail uses. A
+ *     forked mint path here would be a second implementation of the one function in this
+ *     codebase that must never be implemented twice.
+ *   - `rejectUpiClaim()` is the **undo**, and it exists because of the unique index.
+ *
+ * ── What Postgres guards, because nothing else can ───────────────────────────
+ *
+ * `Order_org_utr_unique` is a partial unique index on `(orgId, upiUtr) WHERE upiUtr IS NOT
+ * NULL`. It is the reason one bank reference cannot settle two orders, and it has to be an
+ * index rather than a lookup: two verifiers working the same queue would both read "unseen" and
+ * both approve. A conflict on it surfaces here as a normal refusal (`UTR_ALREADY_USED`), not as
+ * an exception — the buyer who mistyped a digit into somebody else's reference has to be told
+ * what happened, not handed a 409 from `withApiErrors()`.
+ *
+ * `Order_utr_claim_check` is `CHECK ("upiUtr" IS NULL OR "paymentClaimedAt" IS NOT NULL)`. Both
+ * columns are therefore written in the **same statement**, never one and then the other.
+ *
+ * ── Nothing downstream may tell this rail apart ──────────────────────────────
+ *
+ * A verified UPI order is a `PAID` order with tickets, answers and a consumed hold, reached
+ * through `MarkPaidReason: "MANUAL"`. CLAUDE.md forbids branching on that reason, and this rail
+ * does not create an exception to it: the manifest, the scanner, the attendee export and every
+ * dashboard aggregate must treat the order exactly as they treat a webhook-confirmed one. The
+ * only place the rail is legible at all is `paymentModeSnapshot`, plus the refund path — which
+ * reads `razorpayPaymentId` and correctly refuses to refund a `manual_…` id through a gateway
+ * that has never heard of it (`isGatewayRefundable()`). Money that never touched the merchant
+ * account cannot be sent back through it; that refund is the organizer's own transfer.
+ */
+
+/** Buyer-facing refusals from `claimUpiPayment()`. */
+export type ClaimUpiFailureReason =
+  | "ORDER_NOT_FOUND"
+  | "ORDER_NOT_PENDING"
+  | "NOT_UPI_ORDER"
+  | "FREE_ORDER"
+  | "INVALID_UTR"
+  /** This exact order already carries a *different* reference. `rejectUpiClaim()` clears it. */
+  | "ALREADY_CLAIMED"
+  /** `Order_org_utr_unique`: another order in this org already reported this reference. */
+  | "UTR_ALREADY_USED"
+  | "WRITE_FAILED";
+
+export type ClaimUpiResult =
+  | {
+      ok: true;
+      orderId: string;
+      reference: string;
+      utr: string;
+      claimedAt: Date;
+      /** True when this exact UTR was already on the order — a resubmit, not a second claim. */
+      alreadyClaimed: boolean;
+    }
+  | {
+      ok: false;
+      reason: ClaimUpiFailureReason;
+      message: string;
+      orderId?: string;
+    };
+
+/**
+ * The buyer says they have paid, and reports the reference.
+ *
+ * **This mints nothing, moves no counter, and does not touch the hold.** It writes two columns
+ * on a PENDING order and puts it in front of a human. The order stays PENDING — the schema note
+ * in `upi_vpa_collection` argues that at length, and the short version is that PENDING already
+ * means "no money confirmed, no ticket minted", which is exactly true of a claim, and a sixth
+ * `OrderStatus` would have to be taught to the manifest, the refund engine and the scanner to
+ * express something the existing value already expresses.
+ *
+ * The hold is untouched on purpose. Extending it here is tempting — the buyer has, after all,
+ * probably paid — but a TTL extension driven by an unverified assertion is an inventory lock
+ * anybody can take by typing twelve digits, and `VPA_HOLD_TTL_MINUTES` is already sized for the
+ * organizer's verification (see `src/lib/constants.ts`).
+ *
+ * ── Read, then one conditional UPDATE ────────────────────────────────────────
+ *
+ * The read establishes the things that **cannot change** while the order is PENDING — the rail
+ * it was taken on and whether it costs anything — and refuses on those with a message the buyer
+ * can act on. The write is then conditional on the two things that **can** change underneath
+ * it, `status = 'PENDING' AND "upiUtr" IS NULL`, so a race with a verification, a cancellation
+ * or a second submit is decided by Postgres rather than by the read. Zero rows affected means
+ * something moved, and the re-read below says what.
+ *
+ * Both columns are set in that one statement, because `Order_utr_claim_check` rejects a UTR
+ * with no claim time — and rightly: `paymentClaimedAt` is the sort key of the verification
+ * queue, so a UTR without one is a payment nobody will ever be shown.
+ *
+ * Re-submitting the **same** UTR is idempotent success. A buyer who taps twice, or reloads the
+ * confirmation page, is not doing anything wrong. A **different** UTR on an already-claimed
+ * order is refused rather than overwritten: the first reference may already be under a human's
+ * eye, and silently swapping it under them is how the wrong payment gets approved.
+ */
+export async function claimUpiPayment(input: {
+  orderId: string;
+  utr: string;
+  now?: Date;
+}): Promise<ClaimUpiResult> {
+  const now = input.now ?? new Date();
+
+  // Normalised before the database is touched at all. `normalizeUtr` strips whitespace and the
+  // zero-width characters a copy-paste drags in, and refuses anything that is not 12 digits.
+  const utr = normalizeUtr(input.utr ?? "");
+  if (!utr) {
+    return {
+      ok: false,
+      reason: "INVALID_UTR",
+      orderId: input.orderId,
+      message: "Enter the 12-digit UPI reference (UTR) exactly as your payment app shows it",
+    };
+  }
+
+  const order = await prisma.order.findUnique({
+    where: { id: input.orderId },
+    select: {
+      id: true,
+      reference: true,
+      status: true,
+      totalPaise: true,
+      paymentModeSnapshot: true,
+      upiUtr: true,
+      paymentClaimedAt: true,
+    },
+  });
+  if (!order) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+
+  if (order.paymentModeSnapshot !== "UPI_VPA") {
+    return {
+      ok: false,
+      reason: "NOT_UPI_ORDER",
+      orderId: order.id,
+      message: "This order is not paid by direct UPI",
+    };
+  }
+  if (order.totalPaise <= 0) {
+    // A zero-total order skips payment entirely (BLUEPRINT.md §4.7) and is confirmed with
+    // `reason: 'FREE'`. Letting one into the verification queue would put an organizer in front
+    // of a decision about money that was never owed.
+    return {
+      ok: false,
+      reason: "FREE_ORDER",
+      orderId: order.id,
+      message: "There is nothing to pay for this order",
+    };
+  }
+  if (order.status !== "PENDING") {
+    return {
+      ok: false,
+      reason: "ORDER_NOT_PENDING",
+      orderId: order.id,
+      message:
+        order.status === "PAID"
+          ? "This order has already been confirmed"
+          : `This order is ${order.status.toLowerCase()} and cannot take a payment`,
+    };
+  }
+  if (order.upiUtr === utr && order.paymentClaimedAt) {
+    return {
+      ok: true,
+      orderId: order.id,
+      reference: order.reference,
+      utr,
+      claimedAt: order.paymentClaimedAt,
+      alreadyClaimed: true,
+    };
+  }
+  if (order.upiUtr) {
+    return {
+      ok: false,
+      reason: "ALREADY_CLAIMED",
+      orderId: order.id,
+      message: `A different UPI reference (${order.upiUtr}) has already been submitted for this order. Ask the organizer to clear it if it was wrong.`,
+    };
+  }
+
+  let claimedAt: Date;
+  try {
+    const rows = await prisma.$queryRaw<{ paymentClaimedAt: Date }[]>(Prisma.sql`
+      UPDATE "Order"
+      SET "upiUtr" = ${utr},
+          "paymentClaimedAt" = ${now},
+          "updatedAt" = now()
+      WHERE "id" = ${order.id}
+        AND "status" = 'PENDING'::"OrderStatus"
+        AND "upiUtr" IS NULL
+      RETURNING "paymentClaimedAt"
+    `);
+
+    if (rows.length === 0) {
+      // Something changed between the read and the write. Re-read and report what.
+      return await explainLostClaim(order.id, order.reference, utr);
+    }
+    claimedAt = rows[0].paymentClaimedAt ?? now;
+  } catch (err) {
+    if (isUtrConflict(err)) {
+      // A normal outcome, not an exception: the natural mistake on this rail is a buyer
+      // reporting the reference of a payment that has already been used, and the natural
+      // attack is doing it deliberately. Either way they must be told, and `withApiErrors()`
+      // would otherwise turn the conflict into a bare 409.
+      return {
+        ok: false,
+        reason: "UTR_ALREADY_USED",
+        orderId: order.id,
+        message:
+          "That UPI reference has already been recorded against another order. Check the reference and try again.",
+      };
+    }
+    return {
+      ok: false,
+      reason: "WRITE_FAILED",
+      orderId: order.id,
+      message: err instanceof Error ? err.message : "Could not record the payment reference",
+    };
+  }
+
+  return {
+    ok: true,
+    orderId: order.id,
+    reference: order.reference,
+    utr,
+    claimedAt,
+    alreadyClaimed: false,
+  };
+}
+
+/** Why a conditional claim UPDATE matched nothing, decided from a fresh read. */
+async function explainLostClaim(
+  orderId: string,
+  reference: string,
+  utr: string
+): Promise<ClaimUpiResult> {
+  const fresh = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { id: true, status: true, upiUtr: true, paymentClaimedAt: true },
+  });
+  if (!fresh) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+
+  if (fresh.upiUtr === utr && fresh.paymentClaimedAt) {
+    // Two submits of the same reference raced. Both are the same assertion; both succeed.
+    return {
+      ok: true,
+      orderId,
+      reference,
+      utr,
+      claimedAt: fresh.paymentClaimedAt,
+      alreadyClaimed: true,
+    };
+  }
+  if (fresh.status !== "PENDING") {
+    return {
+      ok: false,
+      reason: "ORDER_NOT_PENDING",
+      orderId,
+      message:
+        fresh.status === "PAID"
+          ? "This order has already been confirmed"
+          : `This order is ${fresh.status.toLowerCase()} and cannot take a payment`,
+    };
+  }
+  if (fresh.upiUtr) {
+    return {
+      ok: false,
+      reason: "ALREADY_CLAIMED",
+      orderId,
+      message: `A different UPI reference (${fresh.upiUtr}) has already been submitted for this order. Ask the organizer to clear it if it was wrong.`,
+    };
+  }
+  return {
+    ok: false,
+    reason: "WRITE_FAILED",
+    orderId,
+    message: "Could not record the payment reference. Try again.",
+  };
+}
+
+/**
+ * The name of the partial unique index that stops one bank reference settling two orders.
+ * Raw SQL in the migration, so it has no `@@unique` in the schema and Prisma reports it by name.
+ */
+const UTR_UNIQUE_INDEX = "Order_org_utr_unique";
+
+/**
+ * Did this error come from `Order_org_utr_unique`?
+ *
+ * A unique violation reaches application code in two different shapes, and this rail hits the
+ * awkward one. Through a model method it is `P2002` with `meta.target`. Through `$queryRaw` —
+ * which is what the claim uses, because the write has to be one conditional UPDATE — Postgres's
+ * `23505` is wrapped as **`P2010`, raw query failed**, and the message Prisma builds from it
+ * names the *columns*, not the index:
+ *
+ *     Raw query failed. Code: `23505`. Message: `Key ("orgId", "upiUtr")=(org_…, 1234…) already exists.`
+ *
+ * An earlier version of this function matched only on the index name and therefore never fired,
+ * turning the single most likely refusal on this rail — a buyer reporting a reference that has
+ * already been used — into `WRITE_FAILED` and a 500. Recognising both the index name and the
+ * column keeps it working whichever shape the driver produces.
+ *
+ * It stays narrow on purpose: `23505` **and** a mention of `upiUtr`. The statement it guards
+ * writes no other unique column, and a different failure on `Order` — `Order_utr_claim_check`,
+ * say — must not be reported to a buyer as "that reference is already in use".
+ */
+function isUtrConflict(err: unknown): boolean {
+  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+    const target = err.meta?.target;
+    const targetText = Array.isArray(target) ? target.join(",") : String(target ?? "");
+    return targetText.includes("upiUtr") || targetText.includes(UTR_UNIQUE_INDEX);
+  }
+  const text = err instanceof Error ? err.message : "";
+  return text.includes("23505") && (text.includes("upiUtr") || text.includes(UTR_UNIQUE_INDEX));
+}
+
+/**
+ * The organizer says the money arrived. **This is the only path from a claim to a ticket.**
+ *
+ * It delegates to `markOrderPaidManually()` and adds nothing to the mint: the same conditional
+ * `PENDING → PAID` claim, the same single bulk `createMany`, the same `persistAnswers`, the
+ * same `consumeHold()` last, the same escalation when the seats have gone, and the same
+ * best-effort delivery afterwards. Two organizers hitting Approve at the same moment is
+ * therefore exactly the webhook-versus-client-fallback race that has always been handled here —
+ * one wins the claim, the other gets `alreadyPaid: true`, and one ticket batch exists.
+ *
+ * `adminId` and `note` land on `verifiedByAdminId` / `verifiedAt` / `verificationNote`, written
+ * by that same claim UPDATE. Until this rail existed they were accepted and discarded.
+ *
+ * Two refusals of its own, both checked before delegating:
+ *
+ *   - **A non-UPI order.** Approving a gateway order from the UPI queue would mark it paid
+ *     without a payment.
+ *   - **An order with no `paymentClaimedAt`.** There is nothing to verify — no reference, no
+ *     assertion, nobody claiming to have paid. Marking it paid anyway is a mint with no
+ *     evidence at all, which is what an organizer's mis-click on the wrong row would otherwise
+ *     do. An organizer who genuinely settled offline uses `markOrderPaidManually()` directly,
+ *     where the absence of a claim is explicit rather than implied by a queue screen.
+ *
+ * Both are reported as `ORDER_NOT_PAYABLE` with a message that says which. They are deliberately
+ * not new members of `MarkOrderPaidFailureReason`: `src/app/api/checkout/confirm/route.ts` maps
+ * that union exhaustively to HTTP statuses, no caller can act differently on the distinction,
+ * and widening a shared union to carry something only a message needs would break a route in
+ * another agent's phase for no benefit.
+ */
+export async function verifyUpiPayment(input: {
+  orderId: string;
+  adminId: string;
+  note?: string | null;
+  now?: Date;
+  /**
+   * Org scope. Optional for callers that have already scoped the read, but **pass it**: it
+   * makes a foreign order id `ORDER_NOT_FOUND` inside this function rather than relying on the
+   * route to have checked, which is the rule CLAUDE.md states for every tenant-scoped read.
+   */
+  orgId?: string;
+}): Promise<MarkOrderPaidResult> {
+  const order = await prisma.order.findFirst({
+    where: { id: input.orderId, ...(input.orgId ? { orgId: input.orgId } : {}) },
+    select: { id: true, paymentModeSnapshot: true, paymentClaimedAt: true, upiUtr: true },
+  });
+  if (!order) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+
+  if (order.paymentModeSnapshot !== "UPI_VPA") {
+    return {
+      ok: false,
+      reason: "ORDER_NOT_PAYABLE",
+      orderId: order.id,
+      message: "This order was not placed on the direct UPI rail and cannot be verified here",
+    };
+  }
+  if (!order.paymentClaimedAt) {
+    return {
+      ok: false,
+      reason: "ORDER_NOT_PAYABLE",
+      orderId: order.id,
+      message:
+        "No UPI payment has been reported for this order yet, so there is nothing to verify",
+    };
+  }
+
+  return markOrderPaidManually(order.id, {
+    adminId: input.adminId,
+    note: input.note ?? null,
+    // Diagnostic only. `paymentModeSnapshot` is the authoritative discriminator; this column is
+    // free text and Razorpay also reports "upi" for gateway-routed UPI payments, so nothing may
+    // branch on it. The payment *reference* stays the synthesized `manual_…` id, which is what
+    // keeps `isGatewayRefundable()` correctly refusing to refund this through Razorpay.
+    method: "upi",
+    now: input.now,
+  });
+}
+
+/** Prefix on `Order.verificationNote` for a rejected claim. Greppable, like the escalation. */
+export const UPI_REJECTION_PREFIX = "UPI_CLAIM_REJECTED";
+
+export type RejectUpiFailureReason =
+  | "ORDER_NOT_FOUND"
+  | "ORDER_NOT_PENDING"
+  | "NOT_UPI_ORDER"
+  | "NOT_CLAIMED";
+
+export type RejectUpiResult =
+  | {
+      ok: true;
+      orderId: string;
+      /** The reference that was cleared, kept here because the column no longer holds it. */
+      clearedUtr: string | null;
+      rejectedAt: Date;
+    }
+  | { ok: false; reason: RejectUpiFailureReason; message: string; orderId?: string };
+
+/**
+ * The organizer could not find the money. Clear the claim so the order can be claimed again.
+ *
+ * **`upiUtr` must be set back to NULL, and that is the whole reason this function exists.**
+ * `Order_org_utr_unique` covers every non-NULL row regardless of status, so a mistyped
+ * reference left in place burns that reference for the entire organization for ever: the buyer
+ * who actually made that payment can never claim it, on this order or any other, and the
+ * refusal they get says the reference is already in use — which it is, by a rejected claim
+ * nobody is looking at any more. Clearing the claim timestamp alone would be legal (the CHECK
+ * only forbids the other direction) and would leave exactly that landmine.
+ *
+ * The reference is not lost, because a rejection with no record of what was rejected is not an
+ * audit trail. It is written into `verificationNote` along with the rejecting admin and the
+ * time — free text, so it collides with no index and can be read by the next person to open the
+ * order.
+ *
+ * The order stays PENDING with its hold intact and its remaining TTL. That is deliberate: the
+ * common rejection is a buyer who fat-fingered a digit, and they should be able to correct it
+ * without the seats having been sold out from under them in the meantime.
+ *
+ * One conditional UPDATE, latched on `status = 'PENDING'` and on there being a claim to clear,
+ * so two organizers rejecting the same claim produce one rejection and one `NOT_CLAIMED`.
+ */
+export async function rejectUpiClaim(input: {
+  orderId: string;
+  adminId: string;
+  note?: string | null;
+  now?: Date;
+  /** Org scope; pass it. See `verifyUpiPayment`. */
+  orgId?: string;
+}): Promise<RejectUpiResult> {
+  const now = input.now ?? new Date();
+
+  const order = await prisma.order.findFirst({
+    where: { id: input.orderId, ...(input.orgId ? { orgId: input.orgId } : {}) },
+    select: {
+      id: true,
+      status: true,
+      paymentModeSnapshot: true,
+      upiUtr: true,
+      paymentClaimedAt: true,
+    },
+  });
+  if (!order) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+
+  if (order.paymentModeSnapshot !== "UPI_VPA") {
+    return {
+      ok: false,
+      reason: "NOT_UPI_ORDER",
+      orderId: order.id,
+      message: "This order was not placed on the direct UPI rail",
+    };
+  }
+  if (order.status !== "PENDING") {
+    return {
+      ok: false,
+      reason: "ORDER_NOT_PENDING",
+      orderId: order.id,
+      message:
+        order.status === "PAID"
+          ? "This order is already paid. Reversing it is a refund, not a rejected claim."
+          : `This order is ${order.status.toLowerCase()}`,
+    };
+  }
+  if (!order.upiUtr && !order.paymentClaimedAt) {
+    return {
+      ok: false,
+      reason: "NOT_CLAIMED",
+      orderId: order.id,
+      message: "There is no payment claim on this order to reject",
+    };
+  }
+
+  const reason = input.note?.trim();
+  const note = `${UPI_REJECTION_PREFIX} at ${now.toISOString()} by ${input.adminId}${
+    order.upiUtr ? ` (utr ${order.upiUtr})` : ""
+  }${reason ? `: ${reason}` : ""}`;
+
+  const rows = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+    UPDATE "Order"
+    SET "upiUtr" = NULL,
+        "paymentClaimedAt" = NULL,
+        "verifiedByAdminId" = ${input.adminId},
+        "verificationNote" = ${note},
+        "updatedAt" = now()
+    WHERE "id" = ${order.id}
+      AND "status" = 'PENDING'::"OrderStatus"
+      AND ("upiUtr" IS NOT NULL OR "paymentClaimedAt" IS NOT NULL)
+    RETURNING "id"
+  `);
+
+  if (rows.length === 0) {
+    // Another verifier got there first — either clearing this same claim, or approving it.
+    return {
+      ok: false,
+      reason: "NOT_CLAIMED",
+      orderId: order.id,
+      message: "This claim was already resolved by someone else",
+    };
+  }
+
+  return { ok: true, orderId: order.id, clearedUtr: order.upiUtr, rejectedAt: now };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The UPI payment instruction — this rail's answer to attachRazorpayOrder()
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Everything the checkout page needs to get a buyer into their UPI app and back again.
+ *
+ * `intentUri` is the tappable link; `vpa`, `payeeName` and `amountPaise` are the same facts as
+ * text, because a desktop browser cannot open a `upi://` intent and the buyer has to be able to
+ * type the handle into their phone. Both come from one build, so a page cannot show one amount
+ * and link another.
+ *
+ * `reference` is `Order.reference` and travels in the intent as `tr`, so an organizer squinting
+ * at a bank statement has something to match the credit against.
+ */
+export type UpiPaymentInstruction = {
+  intentUri: string;
+  vpa: string;
+  payeeName: string;
+  amountPaise: number;
+  reference: string;
+};
+
+export type UpiInstructionFailureReason =
+  | "ORDER_NOT_FOUND"
+  | "ORDER_NOT_PENDING"
+  | "NOT_UPI_ORDER"
+  | "VPA_MISSING"
+  | "FREE_ORDER";
+
+export type UpiPaymentInstructionResult =
+  | {
+      ok: true;
+      instruction: UpiPaymentInstruction;
+      /** The reference the buyer has already reported, if any — so the page can say so. */
+      claimedUtr: string | null;
+      claimedAt: Date | null;
+    }
+  | { ok: false; reason: UpiInstructionFailureReason; message: string };
+
+/**
+ * Build the payment instruction for a PENDING direct-UPI order.
+ *
+ * The counterpart of `attachRazorpayOrder()`, and shaped like it on purpose so a route can
+ * branch on `PendingOrderSummary.paymentModeSnapshot` and call one or the other. The difference
+ * is that this one writes nothing: there is no gateway order to create and no id to store, so
+ * it is a pure read plus a string build and is safe to call as often as a page reloads.
+ *
+ * `payeeName` prefers `Organization.collectionVpaName` and falls back to the organization's own
+ * name. It is advisory either way — the buyer's UPI app shows the name the bank has registered
+ * against the handle, which is the one that matters — and it exists so the page can say who is
+ * being paid before the app opens, since a bare handle is not something a buyer can reasonably
+ * be asked to trust.
+ *
+ * `VPA_MISSING` covers both "not set" and "set to something that is not a VPA". They are the
+ * same fact to the buyer (this organizer cannot be paid) and the same fix for the organizer, and
+ * `createPendingOrder()` refuses `UPI_NOT_CONFIGURED` before an order exists — so reaching this
+ * branch at all means the org's VPA was cleared or corrupted *after* the sale started, which is
+ * worth distinguishing in the message rather than in the reason.
+ */
+export async function getUpiPaymentInstruction(
+  orderId: string
+): Promise<UpiPaymentInstructionResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      reference: true,
+      status: true,
+      totalPaise: true,
+      paymentModeSnapshot: true,
+      upiUtr: true,
+      paymentClaimedAt: true,
+      org: { select: { name: true, collectionVpa: true, collectionVpaName: true } },
+    },
+  });
+  if (!order) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+
+  if (order.paymentModeSnapshot !== "UPI_VPA") {
+    return {
+      ok: false,
+      reason: "NOT_UPI_ORDER",
+      message: "This order is paid through the payment gateway",
+    };
+  }
+  if (order.status !== "PENDING") {
+    return { ok: false, reason: "ORDER_NOT_PENDING", message: "This order is no longer open" };
+  }
+  if (order.totalPaise === 0) {
+    return {
+      ok: false,
+      reason: "FREE_ORDER",
+      message: "A zero-total order does not need a payment — confirm it directly",
+    };
+  }
+
+  const vpa = order.org.collectionVpa?.trim() ?? "";
+  const payeeName = order.org.collectionVpaName?.trim() || order.org.name;
+
+  const intentUri = buildUpiIntentUri({
+    vpa,
+    payeeName,
+    amountPaise: order.totalPaise,
+    reference: order.reference,
+    // Short, and identifying without naming this platform: the money is going to the organizer,
+    // not to us, and a note claiming otherwise is what a buyer would screenshot in a dispute.
+    note: `Tickets ${order.reference}`,
+  });
+
+  if (!intentUri) {
+    return {
+      ok: false,
+      reason: "VPA_MISSING",
+      message: vpa
+        ? "This organizer's UPI id is not usable. Ask them to correct it in Settings."
+        : "This organizer has not set a UPI id to collect payments",
+    };
+  }
+
+  return {
+    ok: true,
+    instruction: {
+      intentUri,
+      vpa,
+      payeeName,
+      amountPaise: order.totalPaise,
+      reference: order.reference,
+    },
+    claimedUtr: order.upiUtr,
+    claimedAt: order.paymentClaimedAt,
+  };
+}
+
 /** Thrown when the conditional claim affected no row. Never escapes this module. */
 class ClaimLost extends Error {
   constructor() {
@@ -1399,6 +2191,28 @@ function resolveTicketPlan(order: LoadedOrder): TicketPlanEntry[] {
     (entry, index) => entry?.ticketTypeId === fromItems[index]?.ticketTypeId
   );
   return sameShape ? envelope.plan : fromItems;
+}
+
+/** What the claim UPDATE writes to the three verification columns. All three may be null. */
+type Verification = { adminId: string | null; note: string | null; at: Date | null };
+
+/**
+ * Resolve `MarkOrderPaidInput.manual` into the columns it lands in.
+ *
+ * Returns nulls for the automated rails, and the claim writes them as `COALESCE(new, existing)`
+ * so a webhook confirmation never blanks a note a human already left. The ordering inside that
+ * COALESCE matters in one specific case: an order whose earlier UPI claim was **rejected**
+ * carries the rejecting admin and their note, and a later successful verification has to
+ * *replace* both. `COALESCE(new, existing)` prefers the new value, so it does.
+ */
+function resolveVerification(input: MarkOrderPaidInput, now: Date): Verification {
+  const isHumanConfirmation = input.manual != null || input.reason === "MANUAL";
+  if (!isHumanConfirmation) return { adminId: null, note: null, at: null };
+  return {
+    adminId: input.manual?.adminId?.trim() || null,
+    note: input.manual?.note?.trim() || null,
+    at: now,
+  };
 }
 
 function normalizeGatewayFee(value: number | null | undefined): number | null {
@@ -1477,7 +2291,11 @@ async function escalateUnfulfillablePayment(
   input: MarkOrderPaidInput,
   now: Date
 ): Promise<PaymentEscalation> {
-  const note = `${PAYMENT_ESCALATION_PREFIX}: ${cause} at ${now.toISOString()} via ${input.reason}. Payment captured, tickets NOT issued — refund queued.`;
+  // The approving admin is named when there was one. On the direct-UPI rail this note is the
+  // only trace of who released a payment that then could not be turned into tickets, and that
+  // is the person who has to hand the money back — there is no gateway to do it for them.
+  const by = input.manual?.adminId?.trim();
+  const note = `${PAYMENT_ESCALATION_PREFIX}: ${cause} at ${now.toISOString()} via ${input.reason}${by ? ` by ${by}` : ""}. Payment captured, tickets NOT issued — refund queued.`;
 
   try {
     const latched = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`

@@ -110,6 +110,42 @@ export const DEFAULT_TIMEZONE = "Asia/Kolkata";
 export const HOLD_TTL_MINUTES = 10;
 
 /**
+ * Hold TTL for an order on the **direct UPI** rail (`PaymentMode.UPI_VPA`), in minutes.
+ *
+ * Three hours, and the number is a judgement about which failure is more expensive.
+ *
+ * `HOLD_TTL_MINUTES` is 10 because a gateway checkout is one uninterrupted machine-paced
+ * sequence: the buyer is redirected, pays, and Razorpay's webhook confirms within seconds. This
+ * rail has a **human** in it twice. The buyer leaves the page, opens their UPI app, pays, hunts
+ * for a 12-digit UTR in a transaction receipt, and types it back in — minutes, not seconds. Then
+ * an organizer has to open their bank app, find the credit and approve it, and that step happens
+ * on a person's schedule, not a request's.
+ *
+ * The two ways this number can be wrong are not symmetric:
+ *
+ *   - **Too short** and the buyer has genuinely paid real money into the organizer's account
+ *     while the reap put their seats back on sale. Verification then hits `HOLD_EXPIRED`,
+ *     `markOrderPaid()` refuses to mint (correctly — the seats may already belong to somebody
+ *     else) and queues a refund the organizer has to make **by hand**, because there is no
+ *     gateway on this rail to refund through. That is a support incident with somebody's money
+ *     sitting in the wrong place.
+ *   - **Too long** and an abandoned cart freezes inventory that nobody is going to buy. That is
+ *     visible, self-healing, and costs a temporary `SOLD_OUT` on a tier.
+ *
+ * So the TTL is sized for the second-worst case rather than the best one: long enough for an
+ * organizer to notice a claim and act on it within the same working session, short enough that
+ * one abandoned checkout cannot hold seats for a whole day. Twenty-four hours was considered and
+ * rejected — on a small tier it hands a single abandoned cart the power to close the event.
+ *
+ * `createPendingOrder()` clamps this so a hold never outlives the event's own start time; see
+ * `upiHoldTtlMinutes()` in `src/lib/checkout.ts`. It does **not** extend on claim: a claimed but
+ * unverified order keeps the TTL it was created with, which is the behaviour the
+ * `upi_vpa_collection` migration describes ("the hold keeps its normal TTL and expires if nobody
+ * ever verifies").
+ */
+export const VPA_HOLD_TTL_MINUTES = 180;
+
+/**
  * Fallback social card, for every page with no image of its own.
  *
  * Root-relative on purpose — `metadataBase` in `src/app/layout.tsx` resolves it, so the same

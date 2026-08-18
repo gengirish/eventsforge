@@ -1,0 +1,63 @@
+-- Backfill: every event that existed before the UPI rail was a GATEWAY event.
+--
+-- NOTE: pure ASCII, for the reason at the top of 0003_scanner_pin_hash -- a WIN1252 cluster
+-- rejects non-ASCII comment characters with SQLSTATE 22P05 and fails the whole migration.
+--
+-- THIS FIXES A BUG IN 20260818103000_upi_vpa_collection.
+--
+-- That migration added "Event"."paymentMode" NOT NULL DEFAULT 'UPI_VPA', which wrote UPI_VPA
+-- into every row that already existed. Those rows are all Razorpay events -- the direct-UPI
+-- rail did not exist when they were created -- so the column now makes a false claim about
+-- every one of them.
+--
+-- The same migration got this right one model over: "Order"."paymentModeSnapshot" defaults to
+-- GATEWAY precisely because every pre-existing order was a gateway order, and its comment says
+-- so at length. The reasoning was simply not carried across to "Event". The result is visible
+-- in a single query on any pre-upgrade database: an order reading GATEWAY hanging off an event
+-- reading UPI_VPA, with a real razorpayOrderId on the order.
+--
+-- It is not cosmetic. src/lib/checkout.ts refuses a hold when the event is UPI_VPA, the total
+-- is above zero and the organization has no usable collectionVpa -- the guard BLUEPRINT and the
+-- schema comment both require, and correct on its own terms. Combined with the bad backfill it
+-- means every existing paid event stops selling the moment the two deploy together, with
+-- UPI_NOT_CONFIGURED, on a rail its organizer never opted into.
+--
+-- WHY THE COLUMN DEFAULT STAYS 'UPI_VPA'.
+-- Direct UPI is the intended rail for new events; that is the point of the feature. Only the
+-- already-existing rows are wrong, so this corrects data and leaves the default alone. A new
+-- event created a minute after this runs is still born UPI_VPA, by design.
+--
+-- WHY THE UPDATE IS UNCONDITIONAL.
+-- Three predicates were considered.
+--
+--   1. WHERE "createdAt" < '2026-08-18'  -- rejected. It is a wall-clock guess about when this
+--      deploys. If the deploy slips a day, every genuinely-legacy event created on the 18th is
+--      missed and stays unsellable; and on a fresh database it is a no-op anyway, so the date
+--      buys nothing it cannot get wrong.
+--
+--   2. WHERE EXISTS (an order with a razorpayOrderId)  -- rejected, and it is the tempting one.
+--      It under-covers exactly the rows most likely to break: a published event that has not
+--      sold yet, one whose orders are all still PENDING and so never reached the gateway, and
+--      one that has only ever taken free tickets, all have no razorpayOrderId. Each would keep
+--      the false UPI_VPA and fail on its first paid order -- the same bug, narrowed to the rows
+--      nobody would think to check.
+--
+--   3. Unconditional -- chosen, and it is the most truthful of the three rather than the
+--      laziest. A Prisma migration runs exactly once, recorded in "_prisma_migrations", and
+--      this one runs immediately after the migration that introduced the column, in the same
+--      deploy chain. At that instant every row in "Event" predates the column, so every
+--      UPI_VPA in it was written by the ADD COLUMN default and not chosen by anyone. Nothing
+--      can have chosen: no route or library in the tree writes "Event"."paymentMode" at all
+--      yet (the organizer-facing rail switch is the wave this lands in), and `migrate deploy`
+--      completes before the new application version serves traffic.
+--
+--      It also replays correctly, which the date predicate only accidentally does. Against a
+--      fresh database the chain reaches this statement with "Event" empty, the UPDATE matches
+--      zero rows, and it is a harmless no-op -- so CI, a scratch database and production all
+--      end in the same state, and events created afterwards keep the UPI_VPA default untouched.
+--
+-- A data UPDATE in a migration is unusual enough to justify: this is not a schema change but a
+-- correction of values a schema change wrote, and it has to travel with the migration chain so
+-- that any database restored from a pre-upgrade backup is corrected too, rather than depending
+-- on someone remembering to run a script.
+UPDATE "Event" SET "paymentMode" = 'GATEWAY';

@@ -83,6 +83,10 @@ const STATUS_BY_REASON: Record<CreateOrderFailureReason, number> = {
   ABOVE_MAX_PER_ORDER: 409,
   SOLD_OUT: 409,
   DUPLICATE_ORDER: 409,
+  // The event sells on the direct-UPI rail but its organizer has set no collection VPA.
+  // The request is well formed and the cart is fine; the configuration on the other side is
+  // missing, so this is a 409 like every other "not right now" refusal above, not a 400.
+  UPI_NOT_CONFIGURED: 409,
   ORDER_WRITE_FAILED: 500,
 };
 
