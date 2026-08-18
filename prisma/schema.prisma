@@ -46,6 +46,25 @@ enum FeeBearer {
   ORGANIZER
 }
 
+/// Which rail the money travels on. Snapshotted onto each Order, like FeeBearer, because
+/// an organizer who switches rails mid-sale must not retroactively change how an order that
+/// has already been paid is understood.
+///
+/// UPI_VPA is settlement WITHOUT a gateway: the buyer pays the organizer's VPA from their own
+/// UPI app and there is no webhook, no signature and no API to ask. The only evidence a payment
+/// happened is the 12-digit UTR the buyer types in, and the only verifier is a human with their
+/// bank app open. Everything that makes the gateway path safe -- the HMAC, the dual confirmation
+/// paths, `WebhookEvent` -- has no counterpart here, so the guards move into the database:
+/// see `Order.upiUtr` and the raw-SQL constraints in the upi_vpa_collection migration.
+///
+/// Money never touches the IntelliForge merchant account on this rail. There is consequently
+/// nothing to refund THROUGH -- a UPI_VPA refund is the organizer sending money back by hand,
+/// the same shape `isGatewayRefundable()` already refuses for `manual_...` payments.
+enum PaymentMode {
+  UPI_VPA
+  GATEWAY
+}
+
 enum EventStatus {
   DRAFT
   PUBLISHED
@@ -207,6 +226,41 @@ model Organization {
   payoutIfsc         String?
   payoutVpa          String?
 
+  // Collection details for the direct-UPI rail. These are NOT the payout fields above, and
+  // must never be conflated with them even though both hold a VPA.
+  //
+  // The payout VPA is where WE send an organizer their settlement. It is read by one human at
+  // invoice time, and the comment above records why it is not rendered in full below OWNER:
+  // a VPA cannot be truncated the way an account number can, so exposure is all-or-nothing.
+  //
+  // The collection VPA is the opposite exposure class BY DESIGN. It is printed on a public
+  // checkout page and encoded into the UPI intent link that every anonymous buyer's phone
+  // opens -- it is published, not protected, and no access-control rule on it would mean
+  // anything. Reusing `payoutVpa` here would silently promote a field documented as
+  // OWNER-only into one shown to the internet, and an organizer who set a personal VPA for
+  // settlement would have it published without ever being asked.
+  //
+  // Keeping them separate also lets an organizer collect into one account and settle into
+  // another, which is the normal arrangement once a treasurer and an event lead are two people.
+  //
+  // Nullable and no default, for the reason 20260807120000_payout_vpa gives: "unset" has to
+  // stay distinguishable from "set to something empty", because an org with no collectionVpa
+  // cannot sell on this rail at all and the checkout page has to say so rather than render a
+  // UPI link addressed to nobody. Format is validated in src/lib/validations.ts, not by a DB
+  // CHECK -- NPCI's accepted handle list changes more often than migrations do.
+  collectionVpa     String?
+  /// Payee name the buyer's UPI app displays for `collectionVpa`. Advisory only: the bank
+  /// shows the name registered against the VPA, not this one. It exists so the checkout page
+  /// can say who is being paid before the app is opened, since a bare handle is not something
+  /// a buyer can reasonably be asked to trust.
+  collectionVpaName String?
+
+  /// Default rail for new events. UPI_VPA, because the organizers onboarding now collect
+  /// directly and a gateway default would silently route their money through a merchant
+  /// account they have not been onboarded to. `Event.paymentMode` is what checkout reads;
+  /// this only seeds it at creation, so changing this never moves a live event.
+  defaultPaymentMode PaymentMode @default(UPI_VPA)
+
   verified  Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -289,6 +343,20 @@ model Event {
   pincode      String?
   latitude     Float?
   longitude    Float?
+
+  /// Which rail this event's buyers pay on. Seeded from `Organization.defaultPaymentMode`
+  /// at creation and settled per event, because one org routinely runs a ticketed show that
+  /// warrants a gateway alongside a community meetup that does not.
+  ///
+  /// Read at ORDER CREATION and snapshotted onto `Order.paymentModeSnapshot`. Flipping this
+  /// mid-sale changes what the next buyer sees and nothing else -- orders already placed keep
+  /// the rail they were placed on, including the unverified UPI ones still sitting in the
+  /// queue, which would otherwise become unverifiable the moment an organizer switched.
+  ///
+  /// A UPI_VPA event whose org has no `collectionVpa` cannot sell. That is a publish-time
+  /// check in application code, not a DB constraint: the two columns live on different tables
+  /// and Postgres has no cross-row CHECK short of a trigger.
+  paymentMode PaymentMode @default(UPI_VPA)
 
   // Door scanning without a Clerk account for venue staff.
   //
@@ -478,6 +546,23 @@ model Order {
   feeBearerSnapshot      FeeBearer @default(BUYER)
   platformFeeBpsSnapshot Int       @default(0)
 
+  /// The rail this order was placed on, snapshotted from `Event.paymentMode` at order
+  /// creation — the same discipline as `feeBearerSnapshot`, and for the same reason: an
+  /// organizer switching rails must not change the meaning of orders already taken.
+  ///
+  /// The default is GATEWAY and that is the BACKFILL value, not the product default. Every
+  /// row that existed before this migration was a Razorpay order, so GATEWAY is the only
+  /// truthful thing to write into them, and an `ALTER TABLE ... ADD COLUMN ... DEFAULT` fills
+  /// history in one pass with no data migration. `Event.paymentMode` and
+  /// `Organization.defaultPaymentMode` default to UPI_VPA instead; the disagreement is
+  /// deliberate and this comment is the record of it. Do not "make them consistent" — that
+  /// would relabel every historical gateway order as a direct-UPI one and every refund
+  /// eligibility decision downstream of it.
+  ///
+  /// Order creation must set this EXPLICITLY from the event rather than leaning on the
+  /// default, or a UPI order silently records itself as a gateway one.
+  paymentModeSnapshot PaymentMode @default(GATEWAY)
+
   /// The registration field schema the buyer actually saw. Exports render from this,
   /// not from the live field list.
   formSnapshot Json?
@@ -489,6 +574,60 @@ model Order {
   razorpayPaymentId String?
   paidAt            DateTime? @db.Timestamptz(3)
   paymentMethod     String?
+
+  // ── Direct UPI collection ───────────────────────────────────────────────────────────
+  //
+  // The gateway rail proves a payment with an HMAC over a payload Razorpay signed. This rail
+  // has no such evidence: no webhook, no verification API, nothing to re-fetch. A buyer types
+  // a reference off their own UPI app and a human compares it against a bank statement. The
+  // schema therefore does two things application code cannot be trusted to do alone.
+  //
+  // NOTE ON STATUS: a claimed-but-unverified order stays PENDING, and there is deliberately
+  // no new OrderStatus value. PENDING already means exactly "no money confirmed, no ticket
+  // minted", which is true of this state; the hold keeps its TTL and expires normally if the
+  // claim is never verified. A sixth enum value would have to be taught to the manifest, the
+  // refund engine, the scanner and every dashboard query, all to express something the
+  // existing value already expresses. `upiUtr IS NOT NULL AND status = 'PENDING'` is the
+  // verification queue.
+
+  /// The 12-digit UTR / RRN the buyer reports after paying. Free text from an untrusted
+  /// party until a human confirms it — its presence is a CLAIM, never a payment.
+  ///
+  /// `Order_org_utr_unique` (raw SQL, upi_vpa_collection) makes it unique per org among
+  /// non-NULL values, so one bank reference cannot settle two orders. That has to be an
+  /// index rather than a lookup-then-write: the natural mistake is a buyer resubmitting the
+  /// UTR of a payment they already used, and two verifiers working the same queue would both
+  /// read "unseen" and both mint. NULLs do not collide, so unclaimed orders stay insertable —
+  /// the same property `Refund.requestKey` relies on. Scoped to `orgId`, not global, because
+  /// a UTR is only unique within the bank account that received it, and two organizations
+  /// collecting to different VPAs can legitimately see the same reference.
+  ///
+  /// Distinct from `Settlement.utrReference`, which is the OUTGOING reference for money we
+  /// sent an organizer. This one is INCOMING, buyer to organizer, and never touches the
+  /// IntelliForge merchant account.
+  upiUtr String?
+
+  /// When the buyer submitted `upiUtr`. Paired with it by `Order_utr_claim_check` (raw SQL):
+  ///   CHECK ("upiUtr" IS NULL OR "paymentClaimedAt" IS NOT NULL)
+  /// A UTR with no claim time is incoherent — it is the sort clause of the verification queue
+  /// and the input to any "claimed 3 days ago, still unverified" sweep, so a NULL here hides
+  /// an order from the only screen that would ever have resolved it. Backstop in the same
+  /// sense as `Order_refunded_check`: application code sets both in one write, and this turns
+  /// the day that stops being true into a failed write instead of an invisible orphan.
+  paymentClaimedAt DateTime? @db.Timestamptz(3)
+
+  /// Who confirmed the money arrived, and when. Verification calls the existing
+  /// `markOrderPaidManually()` in src/lib/checkout.ts, so the mint/QR/email spine is shared
+  /// with every other rail and nothing downstream can tell them apart — these columns are the
+  /// audit trail for the human judgement that stood in for a gateway signature.
+  ///
+  /// A bare id with no relation, matching `Refund.initiatedByAdminId`. It must survive the
+  /// admin leaving the org: the record of who approved money is worth more than referential
+  /// tidiness, and a CASCADE here would delete exactly the evidence a dispute needs.
+  verifiedByAdminId String?
+  verifiedAt        DateTime? @db.Timestamptz(3)
+  /// Free text from the verifier — "matched HDFC stmt 14/08", or why a claim was rejected.
+  verificationNote  String?
 
   /// Best-effort delivery failures land here; retried by /api/admin/retry-delivery.
   deliveryError String?
@@ -512,6 +651,10 @@ model Order {
   @@index([eventId, status])
   @@index([buyerEmail])
   @@index([status, createdAt]) // cron/reconcile-orders
+  /// The verification queue's access path: one org's PENDING orders, oldest claim first.
+  /// A human works this screen while a buyer waits to be let in, so it must not degrade into
+  /// a sequential scan over every order the org has ever taken. Adding an index is cheap.
+  @@index([orgId, status, paymentClaimedAt])
 }
 
 model OrderItem {

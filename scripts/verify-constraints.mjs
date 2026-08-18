@@ -4,6 +4,8 @@
 //   - TicketType_quantity_check  (migration 0001) rejects an oversell        — phase 3 gate 2
 //   - Order_refunded_check       (migration 0002) rejects an over-refund     — R0 gate
 //   - Refund.requestKey          (migration 0002) rejects a duplicate request key
+//   - Order_utr_claim_check      (upi_vpa_collection) rejects a UTR with no claim timestamp
+//   - Order_org_utr_unique       (upi_vpa_collection) rejects one UTR settling two orders
 //   - every DateTime column      (migration 0004) is timestamptz, not zoneless timestamp
 //   - the indexes the two crons' query paths depend on still exist
 //
@@ -143,6 +145,102 @@ try {
   await prisma.refund.create({ data: { orgId: org.id, orderId: order.id, amountPaise: 1 } });
   check("two Refunds with a NULL requestKey coexist", true, "NULLs do not collide in the unique index");
 
+  // ── Direct UPI collection (migration upi_vpa_collection) ────────────────────────────
+  //
+  // The gateway rail proves a payment with an HMAC. This one cannot: no webhook, no
+  // signature, no API to re-fetch. A buyer types a UTR and a human verifies it against a bank
+  // app, so the guards that rail gets from cryptography this rail gets from Postgres — which
+  // makes them exactly the kind of invariant this script exists to prove is really enforced.
+
+  // 10a. Order_utr_claim_check is present under the name the migration and this script agree
+  //      on. A later migration that recreates "Order" without re-adding it fails here.
+  const utrCheck = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint WHERE conname = 'Order_utr_claim_check'`;
+  check("Order_utr_claim_check exists", utrCheck.length === 1,
+    utrCheck.length === 1 ? "found in pg_constraint" : "MISSING — a later migration dropped it");
+
+  // 10b. a UTR with no claim timestamp is incoherent: paymentClaimedAt is the sort key of the
+  //      verification queue, so a NULL there hides a real payment from the only screen that
+  //      would ever have resolved it.
+  try {
+    await prisma.$executeRaw`UPDATE "Order" SET "upiUtr" = '112233445566' WHERE id = ${order.id}`;
+    check("upiUtr without paymentClaimedAt is rejected", false, "UPDATE succeeded — constraint is NOT enforcing");
+  } catch (e) {
+    check("upiUtr without paymentClaimedAt is rejected", /Order_utr_claim_check/.test(e.message), e.message.split("\n")[0]);
+  }
+
+  // 10c. both together are fine, and so is a claim that has no reference typed in yet.
+  await prisma.$executeRaw`
+    UPDATE "Order" SET "upiUtr" = '112233445566', "paymentClaimedAt" = now() WHERE id = ${order.id}`;
+  check("upiUtr with paymentClaimedAt is allowed", true, "claimed-order boundary accepted");
+  await prisma.$executeRaw`
+    UPDATE "Order" SET "upiUtr" = NULL, "paymentClaimedAt" = now() WHERE id = ${order.id}`;
+  check("paymentClaimedAt without upiUtr is allowed", true, "buyer started the claim, has not typed the reference");
+  await prisma.$executeRaw`
+    UPDATE "Order" SET "upiUtr" = '112233445566', "paymentClaimedAt" = now() WHERE id = ${order.id}`;
+
+  // 10d. THE GUARD: one bank reference must not settle two orders. Enforced by a partial
+  //      unique index rather than a read-then-write, because the accident to prevent is two
+  //      verifiers working the same queue who both read "unseen" and both mint.
+  const secondOrder = {
+    orgId: org.id,
+    eventId: event.id,
+    reference: `EF-${tag}-2`,
+    buyerName: "Constraint Verification",
+    buyerEmail: "constraint-verify@example.invalid",
+    subtotalPaise: 50000,
+    totalPaise: 50000,
+  };
+  try {
+    await prisma.order.create({
+      data: { ...secondOrder, upiUtr: "112233445566", paymentClaimedAt: new Date() },
+    });
+    check("duplicate upiUtr within an org is rejected", false, "second insert succeeded — one payment could settle two orders");
+  } catch (e) {
+    check("duplicate upiUtr within an org is rejected", e.code === "P2002", `${e.code ?? "?"}: ${e.message.split("\n")[0]}`);
+  }
+
+  // 10e. NULLs must still coexist — every unclaimed order has a NULL upiUtr, and a unique
+  //      index that collided on them would make the table insertable exactly once.
+  await prisma.order.create({ data: { ...secondOrder, reference: `EF-${tag}-3` } });
+  await prisma.order.create({ data: { ...secondOrder, reference: `EF-${tag}-4` } });
+  check("two Orders with a NULL upiUtr coexist", true, "NULLs do not collide in the partial unique index");
+
+  // 10f. the index is scoped to the org on purpose: a UTR is only unique within the bank
+  //      account that received it, and two orgs collecting to different VPAs can legitimately
+  //      report the same reference. A global index would refuse the second one for no reason.
+  const otherOrg = await prisma.organization.create({ data: { name: `${tag}-b`, slug: `${tag}-b` } });
+  const otherEvent = await prisma.event.create({
+    data: {
+      orgId: otherOrg.id,
+      slug: `${tag}-b`,
+      title: "Constraint verification (second org)",
+      startsAt: new Date(Date.now() + 86_400_000),
+      endsAt: new Date(Date.now() + 90_000_000),
+    },
+  });
+  await prisma.order.create({
+    data: {
+      ...secondOrder,
+      orgId: otherOrg.id,
+      eventId: otherEvent.id,
+      reference: `EF-${tag}-b1`,
+      upiUtr: "112233445566",
+      paymentClaimedAt: new Date(),
+    },
+  });
+  check("the same upiUtr in a different org is allowed", true, "uniqueness is scoped to orgId, not global");
+
+  // 10g. the snapshot default is the BACKFILL value. Every row written before the migration
+  //      was a Razorpay order, so an order created without an explicit mode must read GATEWAY
+  //      — flipping this to UPI_VPA would relabel all of history.
+  const backfilled = await prisma.order.findUnique({
+    where: { reference: `EF-${tag}-3` },
+    select: { paymentModeSnapshot: true },
+  });
+  check("Order.paymentModeSnapshot defaults to GATEWAY", backfilled?.paymentModeSnapshot === "GATEWAY",
+    `got ${backfilled?.paymentModeSnapshot} (UPI_VPA here would relabel every historical gateway order)`);
+
   // 11. the indexes the crons actually query on. Adding an index is cheap; discovering a
   //     missing one from a sequential scan on a 500k-row table at 3am is not.
   const wanted = [
@@ -150,6 +248,8 @@ try {
     ["Order_status_createdAt_idx", "cron/reconcile-orders"],
     ["Refund_status_createdAt_idx", "cron/drain-refunds"],
     ["Refund_requestKey_key", "refund idempotency"],
+    ["Order_org_utr_unique", "one UTR cannot settle two orders"],
+    ["Order_orgId_status_paymentClaimedAt_idx", "the UPI verification queue"],
   ];
   const rows = await prisma.$queryRaw`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()`;
   const have = new Set(rows.map((r) => r.indexname));
@@ -241,7 +341,9 @@ try {
   check("deleting an org cascades orders and refunds", orphanOrders === 0 && orphanRefunds === 0,
     `orders left: ${orphanOrders}, refunds left: ${orphanRefunds}`);
 } finally {
-  await prisma.organization.deleteMany({ where: { slug: tag } });
+  // startsWith, not equals: the UTR org-scoping check creates a second organization at
+  // `${tag}-b`, and an exact-match cleanup would leave it behind on every run.
+  await prisma.organization.deleteMany({ where: { slug: { startsWith: tag } } });
   await prisma.$disconnect();
 }
 
