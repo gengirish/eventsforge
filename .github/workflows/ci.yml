@@ -140,6 +140,35 @@ jobs:
       - name: Install
         run: npm ci
 
+      # ── Raise max_connections before anything connects ──────────────────────
+      #
+      # The unit suite is a concurrency suite: its DB-gated files each hold their
+      # own pool (checkout 25 + inventory 25 + promo 25 + refunds 60 = ~135) and
+      # deliberately burst to prove that Postgres, not application code, is what
+      # serializes concurrent buyers. Stock postgres:17 allows 100, so the suite
+      # over-subscribes it and the surplus arrives as
+      # `FATAL: sorry, too many clients already` — which surfaces as a failure in
+      # whichever file happened to ask last, not in the one that exhausted the
+      # pool. A connection-exhaustion bug wearing another test's name is the
+      # worst possible shape for this to fail in.
+      #
+      # Done as a step rather than in `services:` because a GitHub Actions
+      # service container takes no command override — image, env, ports, volumes
+      # and docker-create options only — so `-c max_connections=300` has nowhere
+      # to go. ALTER SYSTEM writes postgresql.auto.conf, and max_connections
+      # needs a restart to take effect, hence the bounce and the re-wait.
+      - name: Raise Postgres connection limit
+        run: |
+          cid=$(docker ps --filter "ancestor=postgres:17" --format "{{.ID}}" | head -1)
+          if [ -z "$cid" ]; then echo "no postgres:17 service container found"; exit 1; fi
+          docker exec "$cid" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300;"
+          docker restart "$cid"
+          for i in $(seq 1 30); do
+            if docker exec "$cid" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker exec "$cid" psql -U postgres -c "SHOW max_connections;"
+
       # migrate deploy, never db push — the migrations are the schema of record,
       # and running them here is also a standing check that they still apply
       # cleanly to an empty database.

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { PaymentMode, PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -341,10 +341,45 @@ describe("razorpay signature verification", () => {
 
 type TierSpec = { quantityTotal: number; pricePaise?: number; maxPerOrder?: number };
 
+/**
+ * A collection VPA for the direct-UPI fixtures. Shaped to pass `isValidVpa` and belonging to
+ * nobody — `@okhdfcbank` is a real handle suffix but this local part is not a real account, and
+ * nothing in the suite ever builds a payment from it beyond a string.
+ */
+const FIXTURE_VPA = "eventsforge.test@okhdfcbank";
+
+/**
+ * **Every fixture states its rail; none inherits one.**
+ *
+ * `Event.paymentMode` and `Organization.defaultPaymentMode` both default to `UPI_VPA` in the
+ * schema, while `Order.paymentModeSnapshot` defaults to `GATEWAY` — the disagreement is
+ * deliberate (it backfills existing history in one pass) but it means a fixture event created
+ * without an explicit `paymentMode` is born on the direct-UPI rail. Every gateway test in this
+ * file was written before that column existed, so all 28 of them silently moved onto a rail
+ * they never meant to exercise and `createPendingOrder()` refused each one with
+ * `UPI_NOT_CONFIGURED` — correctly, since the fixture org has no `collectionVpa`.
+ *
+ * So the rail is written explicitly on both sides here: the event always gets a `paymentMode`,
+ * and a `UPI_VPA` fixture always gets an org that can actually collect. Depending on a column
+ * default is what broke this, and defaulting the *helper* silently would only move the same
+ * trap one file further away.
+ */
 async function makeEvent(
   tiers: TierSpec[],
   opts: {
     fees?: Partial<FeeSettings>;
+    /**
+     * Which rail. `GATEWAY` is the default because it is what the overwhelming majority of
+     * this file exercises, but it is written to the row as a real value — never left to the
+     * schema default.
+     */
+    paymentMode?: PaymentMode;
+    /**
+     * The org's collection VPA. Defaults to a usable one for `UPI_VPA` fixtures and to `null`
+     * for gateway ones; pass `null` explicitly to build the "organizer has not set up UPI yet"
+     * case that `UPI_NOT_CONFIGURED` exists for.
+     */
+    collectionVpa?: string | null;
     fields?: {
       label: string;
       type: "TEXT" | "SELECT";
@@ -354,6 +389,13 @@ async function makeEvent(
     }[];
   } = {}
 ) {
+  const paymentMode: PaymentMode = opts.paymentMode ?? "GATEWAY";
+  const collectionVpa =
+    opts.collectionVpa !== undefined
+      ? opts.collectionVpa
+      : paymentMode === "UPI_VPA"
+        ? FIXTURE_VPA
+        : null;
   const slug = `${TAG}-${Math.random().toString(36).slice(2, 10)}`;
 
   // A dedicated org per event, so a fee-settings change in one test cannot reach another.
@@ -364,6 +406,9 @@ async function makeEvent(
       platformFeeBps: opts.fees?.platformFeeBps ?? 300,
       platformFeeFlatPaise: opts.fees?.platformFeeFlatPaise ?? 300,
       feeBearer: opts.fees?.feeBearer ?? "BUYER",
+      collectionVpa,
+      collectionVpaName: collectionVpa ? "Fixture Events" : null,
+      defaultPaymentMode: paymentMode,
     },
     select: { id: true },
   });
@@ -377,6 +422,7 @@ async function makeEvent(
       publishedAt: new Date(),
       startsAt: new Date(Date.now() + 7 * 86_400_000),
       endsAt: new Date(Date.now() + 8 * 86_400_000),
+      paymentMode,
     },
     select: { id: true },
   });
@@ -414,7 +460,7 @@ async function makeEvent(
     fieldIds.push(created.id);
   }
 
-  return { orgId: org.id, eventId: event.id, tierIds, fieldIds };
+  return { orgId: org.id, eventId: event.id, tierIds, fieldIds, paymentMode, collectionVpa };
 }
 
 /** Track every org this file creates so `afterAll` is one cascade delete per org. */

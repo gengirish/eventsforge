@@ -1054,6 +1054,31 @@ export type MarkOrderPaidInput = {
    * do not know who" is a better record than "this never happened".
    */
   manual?: { adminId?: string | null; note?: string | null };
+  /**
+   * Require that the order still carries a payment *claim* at the moment the status is
+   * claimed. Off by default, so no existing caller changes behaviour.
+   *
+   * When set, the conditional claim UPDATE gains `AND "paymentClaimedAt" IS NOT NULL` — the
+   * predicate itself, not a read above it. Only `verifyUpiPayment()` sets it, and the reason is
+   * a reproducible double-spend on the direct-UPI rail:
+   *
+   *     verify reads the claim → rejectUpiClaim() commits, NULLing upiUtr and paymentClaimedAt
+   *                            → verify's claim UPDATE latches on status='PENDING' alone and wins
+   *
+   * Both applied. The order ended PAID with a ticket batch while its own record said the claim
+   * had been rejected and held no payment reference at all — and because `Order_org_utr_unique`
+   * is **partial** (`WHERE "upiUtr" IS NOT NULL`), NULLing the reference *released* it, so a
+   * second order could claim the same twelve digits and also be verified. One bank credit, two
+   * admissions, on the rail that has no gateway to notice. Observed 12/12.
+   *
+   * It is a named flag rather than an inference from `reason === "MANUAL"` or from
+   * `payment.method === "upi"` because both are wrong: genuinely offline money — cash, a
+   * payment link, a bank transfer an organizer settles by hand — is `MANUAL` with a legitimately
+   * NULL `paymentClaimedAt` and must still mint, and `method` is free text that Razorpay also
+   * emits for gateway-routed UPI. Only the caller that is verifying a claim knows that a claim
+   * is what it is verifying.
+   */
+  requirePaymentClaim?: boolean;
   /** Best-effort delivery after the commit. Off for tests and for bulk backfills. */
   fulfill?: boolean;
   now?: Date;
@@ -1108,6 +1133,22 @@ export type MarkOrderPaidResult =
       message: string;
       orderId?: string;
       escalation?: PaymentEscalation;
+      /**
+       * The claim UPDATE matched nothing because the payment claim it was verifying had been
+       * withdrawn underneath it (`requirePaymentClaim`, above). Nothing was minted and nothing
+       * moved; the order is still PENDING and still claimable.
+       *
+       * Deliberately an **optional field on the failure, not a new member of
+       * `MarkOrderPaidFailureReason`**. That union is mapped exhaustively to HTTP statuses by
+       * `api/checkout/confirm/route.ts` and `api/orders/[id]/verify-payment/route.ts`, both
+       * owned by another agent; widening it would break their `Record<…, number>` maps for a
+       * distinction neither needs to route on — `ORDER_NOT_PAYABLE` → 409 is already the right
+       * status for "somebody else resolved this first". This is the same call
+       * `verifyUpiPayment()` already documents for its own two refusals. An additive optional
+       * property leaves every exhaustive map valid while giving a dashboard something better
+       * than a string match on `message` to branch on.
+       */
+      claimWithdrawn?: boolean;
     };
 
 const ORDER_SELECT = {
@@ -1123,6 +1164,7 @@ const ORDER_SELECT = {
   formSnapshot: true,
   razorpayPaymentId: true,
   deliveryError: true,
+  paymentClaimedAt: true,
   items: {
     select: { ticketTypeId: true, quantity: true },
     orderBy: { ticketTypeId: "asc" },
@@ -1291,6 +1333,18 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
 
   const holdId = order.hold.id;
 
+  /**
+   * The extra conjunct that makes a withdrawn claim lose, composed here so the transaction body
+   * stays exactly four statements. It is one more predicate on the claim that is already there —
+   * not a second read, not a second UPDATE, not a lock — so it costs the lock window nothing.
+   *
+   * `Prisma.empty` when the caller did not opt in, which leaves the statement byte-identical to
+   * what every other rail has always issued.
+   */
+  const claimGuard = input.requirePaymentClaim
+    ? Prisma.sql`AND "paymentClaimedAt" IS NOT NULL`
+    : Prisma.empty;
+
   // ── The transaction. Four statements, no I/O, hold conversion last. ─────────
   try {
     const claimed = await prisma.$transaction(async (tx) => {
@@ -1313,6 +1367,7 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
             "updatedAt" = now()
         WHERE "id" = ${order.id}
           AND "status" = 'PENDING'::"OrderStatus"
+          ${claimGuard}
         RETURNING "id"
       `);
       if (rows.length === 0) throw new ClaimLost();
@@ -1350,6 +1405,32 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
       // Another path won the race and is minting, or already did. Re-read and report theirs.
       const fresh = await loadOrder({ orderId: order.id });
       if (fresh && fresh.status === "PAID") return alreadyPaidResult(fresh);
+
+      /**
+       * Still PENDING, and we asked for a claim. Then the only conjunct that can have failed is
+       * `"paymentClaimedAt" IS NOT NULL`: nothing moves an order *back* to PENDING, so a
+       * PENDING row here cannot mean the status conjunct missed. The claim was withdrawn
+       * between this call's read and its UPDATE — a colleague pressed Reject.
+       *
+       * Decided from the status alone rather than by re-reading `paymentClaimedAt`, because the
+       * buyer may already have submitted a corrected reference in the meantime. That would make
+       * the column non-NULL again and turn the accurate refusal into the misleading generic one,
+       * at exactly the moment the organizer most needs to be told what happened.
+       *
+       * Nothing was minted, no counter moved, and the order is still claimable — so this says
+       * "reload and look again", not "this order is finished".
+       */
+      if (input.requirePaymentClaim && fresh?.status === "PENDING") {
+        return {
+          ok: false,
+          reason: "ORDER_NOT_PAYABLE",
+          orderId: order.id,
+          claimWithdrawn: true,
+          message:
+            "The payment claim on this order was withdrawn while you were verifying it, so nothing was confirmed. Reload the order to see the current claim.",
+        };
+      }
+
       return {
         ok: false,
         reason: "ORDER_NOT_PAYABLE",
@@ -1439,16 +1520,30 @@ export function isGatewayRefundable(razorpayPaymentId: string | null | undefined
  * delivered by exactly the code path a Razorpay webhook uses, so nothing downstream can tell
  * them apart. Only the payment reference differs — a synthesized `manual_…` id, the shape
  * `intelliforge-bootcamp/src/lib/sprint-payment.ts` already uses in production.
+ *
+ * **`requirePaymentClaim` defaults to false, and that default is the point.** This is the path
+ * for money that arrived with no claim attached to it at all — cash at the door, a bank transfer,
+ * a payment link settled outside EventsForge. Those orders have a NULL `paymentClaimedAt` and
+ * must still mint. Only a caller that is verifying a buyer's *claim* — `verifyUpiPayment()`, and
+ * so far nothing else — turns it on.
  */
 export async function markOrderPaidManually(
   orderId: string,
-  opts: { adminId?: string | null; note?: string | null; method?: string | null; now?: Date } = {}
+  opts: {
+    adminId?: string | null;
+    note?: string | null;
+    method?: string | null;
+    now?: Date;
+    /** See `MarkOrderPaidInput.requirePaymentClaim`. Off unless a caller asks for it. */
+    requirePaymentClaim?: boolean;
+  } = {}
 ): Promise<MarkOrderPaidResult> {
   return markOrderPaid({
     orderId,
     reason: "MANUAL",
     payment: { method: opts.method ?? "offline" },
     manual: { adminId: opts.adminId ?? null, note: opts.note ?? null },
+    requirePaymentClaim: opts.requirePaymentClaim ?? false,
     now: opts.now,
   });
 }
@@ -1796,6 +1891,12 @@ function isUtrConflict(err: unknown): boolean {
  * therefore exactly the webhook-versus-client-fallback race that has always been handled here —
  * one wins the claim, the other gets `alreadyPaid: true`, and one ticket batch exists.
  *
+ * It adds exactly one thing, and it adds it *to the claim* rather than around it:
+ * `requirePaymentClaim: true`, which appends `AND "paymentClaimedAt" IS NOT NULL` to that same
+ * conditional UPDATE. Approve racing Reject is not the same shape as Approve racing Approve —
+ * a rejection leaves the order PENDING on purpose — so the status conjunct alone let both
+ * apply. See the flag's own doc block for what that cost.
+ *
  * `adminId` and `note` land on `verifiedByAdminId` / `verifiedAt` / `verificationNote`, written
  * by that same claim UPDATE. Until this rail existed they were accepted and discarded.
  *
@@ -1808,6 +1909,12 @@ function isUtrConflict(err: unknown): boolean {
  *     evidence at all, which is what an organizer's mis-click on the wrong row would otherwise
  *     do. An organizer who genuinely settled offline uses `markOrderPaidManually()` directly,
  *     where the absence of a claim is explicit rather than implied by a queue screen.
+ *
+ *     **That check is a message, not a guard**, and reading it as one is what caused the
+ *     double-spend this rail shipped with. It runs in its own snapshot, well before the write,
+ *     and a rejection landing after it is invisible to it. It survives because it produces a
+ *     far better refusal than a lost claim does for the ordinary, un-raced mis-click; the thing
+ *     that actually makes the race safe is `requirePaymentClaim` on the claim UPDATE below.
  *
  * Both are reported as `ORDER_NOT_PAYABLE` with a message that says which. They are deliberately
  * not new members of `MarkOrderPaidFailureReason`: `src/app/api/checkout/confirm/route.ts` maps
@@ -1854,6 +1961,22 @@ export async function verifyUpiPayment(input: {
   return markOrderPaidManually(order.id, {
     adminId: input.adminId,
     note: input.note ?? null,
+    /**
+     * **The guard, and the read above is not it.** This adds `AND "paymentClaimedAt" IS NOT
+     * NULL` to the conditional claim UPDATE, so a `rejectUpiClaim()` that commits between that
+     * read and this write makes the claim match zero rows instead of minting against a claim
+     * that no longer exists.
+     *
+     * `rejectUpiClaim()` deliberately leaves the order PENDING — the buyer must be able to
+     * correct a mistyped digit without losing their seats — so `status = 'PENDING'` alone does
+     * not exclude a concurrent rejection. Without this conjunct both operations applied: a PAID
+     * order with tickets whose own record read `UPI_CLAIM_REJECTED` and held no payment
+     * reference, and a released UTR that let a second order be paid by the same twelve digits.
+     *
+     * The loser gets `claimWithdrawn: true` and is told to reload; nothing is minted and no
+     * counter moves.
+     */
+    requirePaymentClaim: true,
     // Diagnostic only. `paymentModeSnapshot` is the authoritative discriminator; this column is
     // free text and Razorpay also reports "upi" for gateway-routed UPI payments, so nothing may
     // branch on it. The payment *reference* stays the synthesized `manual_…` id, which is what
@@ -1904,6 +2027,21 @@ export type RejectUpiResult =
  *
  * One conditional UPDATE, latched on `status = 'PENDING'` and on there being a claim to clear,
  * so two organizers rejecting the same claim produce one rejection and one `NOT_CLAIMED`.
+ *
+ * ── The reverse interleave, and why this function needs no change ────────────
+ *
+ * A rejection landing *after* a verification has already committed must not strip the payment
+ * reference off a paid order: an order that is PAID, admits someone, and no longer records what
+ * paid for it is unauditable, and `Order_org_utr_unique` being partial means clearing it also
+ * frees the reference for a second order. The `status = 'PENDING'` conjunct below already
+ * decides that in Postgres — the verification's claim flipped the row to PAID, so this UPDATE
+ * matches zero rows and returns `NOT_CLAIMED` ("already resolved by someone else"). The read
+ * above it would have caught the un-raced case anyway; the conjunct is what catches the raced
+ * one.
+ *
+ * The forward interleave — reject committing while a verification is in flight — is *not*
+ * symmetrical, precisely because this function leaves the status alone. That one is closed on
+ * the other side, by `requirePaymentClaim` on the claim UPDATE in `markOrderPaid()`.
  */
 export async function rejectUpiClaim(input: {
   orderId: string;

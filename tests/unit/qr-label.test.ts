@@ -17,7 +17,8 @@
  * No DB and no network — `zxing_reader.wasm` is read off disk out of `node_modules`, because
  * the package's default `locateFile` points at jsDelivr and aborts in Node.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 
 import QRCode from "qrcode";
 import sharp from "sharp";
@@ -106,12 +107,38 @@ async function decode(png: Buffer): Promise<string[]> {
   return results.map((r) => r.text);
 }
 
+/**
+ * Locate the zxing reader binary by walking up for the real `node_modules`.
+ *
+ * It was a bare relative path resolved against `process.cwd()`, which is right only when the
+ * install sits in the directory the suite is run from. From a `git worktree` there is no local
+ * `node_modules` — Node resolves upward to the parent checkout's — so the read threw ENOENT
+ * inside `beforeAll` and took the *whole file* down as a failed suite, reporting zero of its
+ * 32 assertions rather than skipping. Mirrors `resolveServerOnlyStub()` in `vitest.config.ts`,
+ * which had the same defect for the same reason.
+ */
+function resolveZXingWasm(): string | null {
+  let dir = __dirname;
+  for (;;) {
+    const candidate = path.join(
+      dir,
+      "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm"
+    );
+    if (existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 beforeAll(async () => {
+  const wasmPath = resolveZXingWasm();
+  // Skipped, not failed, when the dependency is genuinely absent — the house convention for
+  // every test that needs something the environment may not have (CLAUDE.md "Testing").
+  if (!wasmPath) return;
   await prepareZXingModule({
     overrides: {
-      wasmBinary: new Uint8Array(
-        readFileSync("node_modules/zxing-wasm/dist/reader/zxing_reader.wasm")
-      ).buffer,
+      wasmBinary: new Uint8Array(readFileSync(wasmPath)).buffer,
     },
     fireImmediately: true,
   });

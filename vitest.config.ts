@@ -1,5 +1,33 @@
+import fs from "fs";
 import path from "path";
 import { defineConfig } from "vitest/config";
+
+/**
+ * Locate the installed `server-only` stub by walking up from this config.
+ *
+ * It used to be a flat `path.resolve(__dirname, "./node_modules/…")`, which is correct only
+ * when the config sits in the same directory as the install. It does not in a `git worktree`
+ * (and would not under a pnpm/npm workspace either): the worktree has no `node_modules` of
+ * its own and Node resolves upward to the parent checkout's. The flat path then points at a
+ * file that does not exist, the alias silently fails to apply, and every module carrying
+ * `import "server-only"` — `src/lib/qr-label/font-data.ts`, and so everything downstream of
+ * it — dies at import with "Cannot find module 'server-only'". That is 24 tests failing for a
+ * reason that has nothing to do with the code under test.
+ *
+ * Walking up reproduces Node's own resolution, so this finds the same file in a normal
+ * checkout (depth 0) as it does from a worktree (wherever the real install lives).
+ */
+function resolveServerOnlyStub(): string {
+  const flat = path.resolve(__dirname, "./node_modules/server-only/empty.js");
+  let dir = __dirname;
+  for (;;) {
+    const candidate = path.join(dir, "node_modules", "server-only", "empty.js");
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) return flat;
+    dir = parent;
+  }
+}
 
 export default defineConfig({
   test: {
@@ -27,7 +55,7 @@ export default defineConfig({
        * weaken the guard it exists for: the guard fires in `next build`, which is where a
        * client component importing server-only code is actually a problem.
        */
-      "server-only": path.resolve(__dirname, "./node_modules/server-only/empty.js"),
+      "server-only": resolveServerOnlyStub(),
     },
   },
 });
