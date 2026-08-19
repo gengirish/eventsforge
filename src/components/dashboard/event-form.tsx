@@ -353,6 +353,7 @@ export function EventForm({
           <Field
             id="event-payment-mode"
             label="How buyers pay"
+            helpTo="organizers/choosing-how-buyers-pay"
             error={fieldErrors.paymentMode}
           >
             <SelectInput

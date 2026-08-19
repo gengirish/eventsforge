@@ -4,6 +4,8 @@ import type { ReactNode } from "react";
 import { CircleAlert, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { HelpLink } from "@/components/help/help-link";
+import type { HelpArticleId } from "@/lib/help/registry";
 import { cn } from "@/lib/utils";
 
 /**
@@ -24,6 +26,7 @@ export function Field({
   id,
   label,
   hint,
+  helpTo,
   error,
   required,
   children,
@@ -32,12 +35,18 @@ export function Field({
   id: string;
   label: string;
   hint?: string;
+  /**
+   * A help article this field explains itself in. Rendered *inside* the hint paragraph, so the
+   * existing `aria-describedby` wiring picks it up with no change to `fieldA11y` — and so form
+   * help stays one idiom rather than growing a second one beside the hints.
+   */
+  helpTo?: HelpArticleId;
   error?: string;
   required?: boolean;
   children: ReactNode;
   className?: string;
 }) {
-  const hintId = hint ? `${id}-hint` : undefined;
+  const hintId = hint || helpTo ? `${id}-hint` : undefined;
   const errorId = error ? `${id}-error` : undefined;
 
   return (
@@ -56,9 +65,15 @@ export function Field({
         ) : null}
       </Label>
       {children}
-      {hint ? (
+      {hint || helpTo ? (
         <p id={hintId} className="text-xs text-muted-foreground">
           {hint}
+          {helpTo ? (
+            <>
+              {hint ? " " : null}
+              <HelpLink to={helpTo} />
+            </>
+          ) : null}
         </p>
       ) : null}
       {error ? (

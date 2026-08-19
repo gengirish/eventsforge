@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, fieldA11y } from "@/components/dashboard/form-parts";
+import type { HelpArticleId } from "@/lib/help/registry";
 import { api } from "@/components/api-client";
 import type { UploadedImageDto } from "@/app/api/_dto";
 import {
@@ -35,6 +36,8 @@ type Props = {
   id: string;
   label: string;
   hint?: string;
+  /** Passed straight through to `Field`, so upload help reads like every other field hint. */
+  helpTo?: HelpArticleId;
   /** The current URL. Free text — it may be a blob URL, an organizer's CDN, or nonsense. */
   value: string;
   onChange: (url: string) => void;
@@ -51,6 +54,7 @@ export function ImageUploadField({
   id,
   label,
   hint,
+  helpTo,
   value,
   onChange,
   endpoint,
@@ -114,10 +118,10 @@ export function ImageUploadField({
   }
 
   return (
-    <Field id={id} label={label} hint={hint} error={shownError}>
+    <Field id={id} label={label} hint={hint} helpTo={helpTo} error={shownError}>
       <div className="space-y-2">
         <Input
-          {...fieldA11y(id, Boolean(hint), shownError)}
+          {...fieldA11y(id, Boolean(hint || helpTo), shownError)}
           type="url"
           value={value}
           onChange={(e) => {

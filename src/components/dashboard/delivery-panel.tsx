@@ -14,6 +14,7 @@ import type { OrderDetail } from "@/components/dashboard/data";
 import { WhatsappButton } from "@/components/dashboard/whatsapp-button";
 import { WhatsappForwardButton } from "@/components/dashboard/whatsapp-forward-button";
 import { groupByCurrentHolder } from "@/lib/delivery-recipients";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * Ticket delivery for one order, and the button that re-sends it.
@@ -80,7 +81,8 @@ export function DeliveryPanel({ order }: { order: OrderDetail }) {
         <CardTitle>Ticket delivery</CardTitle>
         <CardDescription>
           Re-sends the email for the tickets on this order. It does not issue a new ticket, take
-          another seat, or change what was paid.
+          another seat, or change what was paid.{" "}
+          <HelpLink to="organizers/sending-and-resending-tickets" />
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

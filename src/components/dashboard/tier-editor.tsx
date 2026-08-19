@@ -446,6 +446,7 @@ export function TierEditor({ event }: { event: EventDto }) {
           <EmptyState
             title="No ticket types yet"
             description="Add the first tier — a name, a price in rupees, and how many seats it holds."
+            helpTo="organizers/ticket-types-and-capacity"
             action={
               <Button type="button" onClick={() => setAdding(true)}>
                 <Plus aria-hidden="true" className="size-4" />

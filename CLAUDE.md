@@ -37,6 +37,8 @@ under `src/`:
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
+| Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
+| Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
 
 Both halves are proven in production, not merely built:
 
@@ -1012,7 +1014,28 @@ bug passed every unit test it had.
   and never the path. `no-referrer` would break the key restriction; the default is right today
   but is a default.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
-  `src/lib/constants.ts`, not inlined in components.
+  `src/lib/constants.ts`, not inlined in components. **`/help` is the documented exception**
+  (BLUEPRINT §7): its 23 articles are MDX under `src/content/help/`, and they are the only prose
+  in the repo, styled by the only `prose` class in the repo (DESIGN.md §10).
+- **`src/lib/help/registry.ts` is the single source of truth for the help centre** — the sidebar,
+  `generateMetadata`, the sitemap, the breadcrumb, prev/next and every in-product `HelpLink` read
+  it, and nothing hand-writes a `/help/…` URL. `src/lib/help/links.ts` is the client-safe half
+  (hrefs plus titles, ~350 B gzipped) so `HelpLink` can render inside the door scanner and the
+  UPI checkout panel without pulling 23 descriptions into those bundles; `tests/unit/help-registry.test.ts`
+  asserts the two agree in both directions, which is the only reason the duplication is safe.
+- **An article that describes a user-visible behaviour must be updated in the same PR that
+  changes it.** Each `.mdx` opens with a comment naming the files it documents, so
+  `grep -rl "src/lib/upi.ts" src/content/help/` answers "what did I just invalidate". A unit test
+  asserts every article declares its sources.
+- **Help content must not describe anything on the "Not built at all" list above** — no
+  `/api/admin/*`, no PDF tickets, no `/[city]` discovery, no registration-field *builder* (the
+  engine and API exist; there is no screen, and `create-and-publish-an-event.mdx` says so), and no
+  specific platform-fee rate while it is 0 bps under the launch promo. WhatsApp articles describe
+  the manual `wa.me` forward only, because hub sends still answer `NOT_CONFIGURED`.
+  `tests/unit/help-registry.test.ts` greps the bodies for each of those claims.
+- **`/help` is not in the service worker's precache** (`public/sw.js` holds `/scan` and
+  `/offline`). `src/app/offline/page.tsx` therefore carries no help link — it would be guaranteed
+  dead for the one visitor who is certainly offline — and the e2e spec asserts the absence.
 - **Five things have exactly one definition, and each was extracted because a second copy
   would drift silently.** Do not reimplement any of them locally:
   - `siteUrl()` / `unusableBaseUrl()` (`src/lib/site-url.ts`) — the guard that refuses to mail

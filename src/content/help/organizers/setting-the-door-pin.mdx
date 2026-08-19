@@ -1,0 +1,42 @@
+{/* Sources: src/components/dashboard/scanner-pin-card.tsx, src/app/api/events/[id]/scanner-pin/route.ts, src/app/api/scan/[eventId]/auth/route.ts */}
+
+Door staff do not get EventsForge accounts. They open the scanner with two things: your event's
+id, and a PIN you set.
+
+## Setting it
+
+On the event page, find the **Door PIN** card and press **Set a PIN**. Four to eight digits.
+
+<Callout tone="warning" title="The PIN is shown exactly once">
+When you save it, the card echoes the PIN back once, with the scanner URL, in a "write this down
+now" box. Navigate away and it is gone — we store only a hash of it, so nobody, including us,
+can read it back. If you lose it, replace it.
+</Callout>
+
+Write down both halves. Your staff need:
+
+- the scanner URL — `/scan/your-event-id`
+- the PIN
+
+## Replacing and clearing
+
+**Replace the PIN** sets a new one and invalidates the old. Anyone already signed in on a phone
+stays signed in until their session expires; the old PIN stops working for new sign-ins
+immediately.
+
+**Clear PIN** turns the door off entirely. Without a PIN, the event page shows *"No PIN set. Door
+staff cannot open the scanner for this event yet."* — which is also the warning you will see if
+you forget this step before event day.
+
+## What a PIN actually grants
+
+Signing in with the PIN lets a phone download the attendee list for **that one event** and record
+check-ins against it. It does not grant a dashboard login, it cannot see orders or money, and it
+cannot reach any other event.
+
+<Callout tone="note" title="The scanner cannot create a ticket">
+A scanner phone never holds the signing key. It can only recognise tickets the server already
+issued — so a lost or stolen phone can admit nobody who does not already hold a real ticket.
+</Callout>
+
+Give your staff <HelpLink to="door/install-the-scanner-and-sign-in" label="Install the scanner and sign in" />.

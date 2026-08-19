@@ -1,0 +1,66 @@
+{/* Sources: src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/app/dashboard/events/[id]/page.tsx, src/app/api/events/route.ts */}
+
+An event starts as a draft. It is invisible to the public until you publish it, and it cannot be
+published until it has something to sell.
+
+## Create the draft
+
+From **Events**, press **New event**. The fields worth pausing on:
+
+<Steps>
+<Step>
+**Summary** — one line, and it is what appears in listings and search results. Write it for
+someone who has never heard of the event.
+</Step>
+<Step>
+**Timezone** — the *venue's* own timezone. Every time you enter below is read in it, and every
+time an attendee sees is displayed in it. Get this right before you type the start time.
+</Step>
+<Step>
+**Starts and ends** — entered in the timezone you just picked. The end time matters more than it
+looks: tickets stay on sale until the event *ends*, not until it starts.
+</Step>
+<Step>
+**How buyers pay** — the payment rail for this event. It is seeded from your organization
+default and can differ per event. See
+<HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" />.
+</Step>
+<Step>
+**Banner image** — upload a file or paste a URL. This is also the picture that appears when
+someone shares the event link. See
+<HelpLink to="organizers/branding-and-organization-settings" label="Branding and organization settings" />.
+</Step>
+</Steps>
+
+Saving creates a **draft**. Nothing is public yet.
+
+## Add at least one ticket type
+
+Open the event and use the ticket types panel. An event with no ticket types cannot be published
+— there would be nothing for a visitor to buy. Full detail in
+<HelpLink to="organizers/ticket-types-and-capacity" label="Ticket types and capacity" />.
+
+<Callout tone="note" title="Some events ask extra questions at checkout">
+Beyond name, email and phone, an event can collect extra details from buyers — a t-shirt size, a
+dietary note, an emergency contact. There is **no screen to set these up yourself yet**. If your
+event needs them, get in touch and we will configure them for you.
+</Callout>
+
+## Publish
+
+Press **Publish event** in the top right of the event page. Two things can stop it, and the page
+tells you which:
+
+- **"Add at least one ticket type before publishing."** — exactly what it says.
+- **A missing collection UPI id** — only on the direct-UPI rail. An event cannot sell to a UPI
+  address that has not been set. See
+  <HelpLink to="organizers/getting-paid-to-your-upi-id" label="Getting paid to your own UPI id" />.
+
+Once published, the status card shows the public URL — `/e/your-event-slug`. That is the link to
+share.
+
+## Unpublishing
+
+The same button unpublishes. The public page disappears; **orders and tickets already sold stay
+valid**, and anyone holding a ticket link keeps it. Unpublishing stops new sales, it does not
+undo old ones.

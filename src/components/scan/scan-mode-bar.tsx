@@ -2,6 +2,7 @@
 
 import { DoorOpen, UtensilsCrossed } from "lucide-react";
 import { SCAN_MODE_COPY, type ScanMode } from "@/components/scan/scan-mode";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The mode, stated so plainly it cannot be got wrong from arm's length.
@@ -87,6 +88,9 @@ export function ScanModeBar({
             ? `Collecting meal coupons · ${mealCount} on this device's list · nobody is checked in by these scans`
             : "Collecting meal coupons · no coupons on this device's list yet"
           : "Checking people in · no meal coupon is used by these scans"}
+      </p>
+      <p className="px-3 pb-2 text-center">
+        <HelpLink to="door/entry-vs-food-mode" label="About these two modes" />
       </p>
     </div>
   );

@@ -223,3 +223,71 @@ export function eventJsonLd(
       : {}),
   };
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The help centre graph
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `BreadcrumbList` for a help page.
+ *
+ * Emitted alongside the *visible* breadcrumb, never instead of it — Google requires structured
+ * breadcrumbs to reflect navigation the user can actually see, and markup describing a trail
+ * that is not on the page is the kind of mismatch that earns a manual action rather than a
+ * rich result.
+ */
+export function breadcrumbJsonLd(
+  items: readonly { name: string; url: string }[]
+): Record<string, unknown> {
+  return {
+    "@context": SCHEMA,
+    "@type": "BreadcrumbList",
+    itemListElement: items.map((item, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: item.name,
+      item: item.url,
+    })),
+  };
+}
+
+/**
+ * `TechArticle` for one help article.
+ *
+ * **No `datePublished`.** The registry records only when an article was last touched, and a
+ * fabricated publication date is worse than an absent one — it is a claim a crawler will act on
+ * and nobody can verify.
+ *
+ * Deliberately **not** `FAQPage`: Google retired FAQ rich results for non-government and
+ * non-health sites in 2023, so it earns nothing and invites a Search Console warning the first
+ * time the markup and the visible copy diverge.
+ */
+export function helpArticleJsonLd(article: {
+  title: string;
+  description: string;
+  url: string;
+  updatedAt: string;
+  sectionName: string;
+  sectionUrl: string;
+  siteUrl: string;
+}): Record<string, unknown> {
+  return {
+    "@context": SCHEMA,
+    "@type": "TechArticle",
+    headline: article.title,
+    description: article.description,
+    url: article.url,
+    inLanguage: "en-IN",
+    dateModified: article.updatedAt,
+    isPartOf: {
+      "@type": "CollectionPage",
+      name: article.sectionName,
+      url: article.sectionUrl,
+    },
+    publisher: {
+      "@type": "Organization",
+      name: "EventsForge",
+      url: article.siteUrl,
+    },
+  };
+}

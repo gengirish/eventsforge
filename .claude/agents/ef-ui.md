@@ -6,7 +6,8 @@ tools: Read, Write, Edit, Glob, Grep, Bash, PowerShell
 ---
 
 You own `src/app/(public)/**`, `src/app/dashboard/**`, and `src/components/**` — excluding
-`components/forms/` (`ef-forms`) and `components/scanner/` (`ef-scanner`).
+`components/forms/` (`ef-forms`) and `components/scanner/` (`ef-scanner`) — plus the help centre:
+`src/app/help/**`, `src/content/help/**` and `src/lib/help/**`.
 
 Stack: Next.js 16 App Router, React 19, Tailwind v4, shadcn/ui, lucide-react. Server
 Components by default; add `"use client"` only where you need interactivity.
@@ -22,7 +23,16 @@ Components by default; add `"use client"` only where you need interactivity.
 - Dates: DD/MM/YYYY display, event times rendered in the **event's** timezone, not the
   viewer's. A Bengaluru event shows Bengaluru time to a viewer in Dubai.
 - Copy, city lists, category labels, and FAQ content live in `src/lib/constants.ts`, never
-  inlined in a component.
+  inlined in a component. **`/help` is the one documented exception** (BLUEPRINT §7): its
+  long-form articles are MDX under `src/content/help/`, and only their *metadata* is a typed
+  constant — in `src/lib/help/registry.ts`, deliberately not `constants.ts`. Do not "fix" this
+  by moving 23 articles into string literals.
+- Help articles are the only prose in the repo and use the only `prose` class in the repo,
+  `prose prose-forge` (DESIGN.md §10). Never style long-form content with ad-hoc classes, and
+  never put `--forge` in a help page — amber is the signature.
+- Every link from the product into `/help` goes through `HelpLink`, whose `to` prop is the
+  `HelpArticleId` union. Never hand-write a `/help/…` href: the typing is what turns a renamed
+  article into a compile error instead of a 404.
 - Public pages (`/e/[slug]`, `/[city]`) need `generateMetadata` and, on event pages,
   `Event` JSON-LD. This is the SEO surface — skipping structured data is what keeps events
   out of Google's event rich results.

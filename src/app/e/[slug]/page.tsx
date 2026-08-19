@@ -21,6 +21,7 @@ import {
   OG_DEFAULT_ALT,
   OG_DEFAULT_IMAGE,
 } from "@/lib/constants";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * `/e/[slug]` — the public event page. Top of the purchase funnel and the SEO surface.
@@ -356,6 +357,9 @@ export default async function EventPage({ params }: Props) {
                   unsupportedFields={hasUnsupportedField(fields)}
                   paymentMode={event.paymentMode}
                 />
+                <p className="mt-4 text-center">
+                  <HelpLink to="attendees/buying-a-ticket" label="How buying works" />
+                </p>
               </>
             )}
           </aside>

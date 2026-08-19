@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
 /**
  * Header and footer for the public surface — DESIGN.md §4, §8.
@@ -42,18 +43,72 @@ export function PublicHeader() {
   );
 }
 
+/**
+ * The footer's link list — the first one it has ever carried.
+ *
+ * It stays short on purpose. The footer's job here is to make `/help` reachable from every
+ * public page without turning into the link farm DESIGN.md §7 rules out; the three section
+ * entries are there because an attendee and a door operator arrive with completely different
+ * questions and neither should have to read past the other's track to find theirs.
+ */
+const FOOTER_LINKS = [
+  { href: HELP_ROOT, label: "Help centre" },
+  ...HELP_SECTIONS.map((s) => ({
+    href: helpSectionHref(s.id),
+    label: s.label,
+  })),
+] as const;
+
 export function PublicFooter() {
   return (
     <footer className="mt-24 border-t border-[var(--line)] bg-[var(--canvas)]">
-      <div className="mx-auto flex max-w-[1200px] flex-col gap-3 px-5 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-        <p className="font-[family-name:var(--font-display)] text-lg font-extrabold tracking-[-0.02em] text-[var(--ink)]">
-          Events<span className="text-[var(--forge)]">Forge</span>
-        </p>
-        <p className="text-sm text-[var(--ink-muted)]">
-          Ticketing and registrations for events in India.
-        </p>
+      <div className="mx-auto flex max-w-[1200px] flex-col gap-6 px-5 py-8 sm:px-8">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="font-[family-name:var(--font-display)] text-lg font-extrabold tracking-[-0.02em] text-[var(--ink)]">
+            Events<span className="text-[var(--forge)]">Forge</span>
+          </p>
+          <p className="text-sm text-[var(--ink-muted)]">
+            Ticketing and registrations for events in India.
+          </p>
+        </div>
+
+        <nav aria-label="Help" className="flex flex-wrap gap-x-6 gap-y-2">
+          {FOOTER_LINKS.map((link) => (
+            <Link
+              key={link.href}
+              href={link.href}
+              className="rounded-[var(--radius-tight)] text-sm text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+            >
+              {link.label}
+            </Link>
+          ))}
+        </nav>
       </div>
     </footer>
+  );
+}
+
+/**
+ * Header + footer with the skip link, but **without** `<main>`.
+ *
+ * `/help` needs its sidebar `<nav>` to be a sibling of `<main>` rather than a child of it —
+ * a documentation sidebar nested inside the main landmark is the wrong document outline, and
+ * screen-reader users navigating by landmark end up inside the content to reach the
+ * navigation. Every other public page keeps using `PublicShell` below, unchanged.
+ */
+export function PublicChrome({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex min-h-dvh flex-col bg-[var(--canvas)]">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border focus:border-[var(--line-strong)] focus:bg-[var(--violet-glow)] focus:px-4 focus:py-2 focus:font-semibold focus:text-[var(--ink)]"
+      >
+        Skip to content
+      </a>
+      <PublicHeader />
+      {children}
+      <PublicFooter />
+    </div>
   );
 }
 
@@ -66,18 +121,10 @@ export function PublicShell({
   width?: string;
 }) {
   return (
-    <div className="flex min-h-dvh flex-col bg-[var(--canvas)]">
-      <a
-        href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border focus:border-[var(--line-strong)] focus:bg-[var(--violet-glow)] focus:px-4 focus:py-2 focus:font-semibold focus:text-[var(--ink)]"
-      >
-        Skip to content
-      </a>
-      <PublicHeader />
+    <PublicChrome>
       <main id="main" className={`mx-auto w-full flex-1 px-5 py-10 sm:px-8 sm:py-16 ${width}`}>
         {children}
       </main>
-      <PublicFooter />
-    </div>
+    </PublicChrome>
   );
 }

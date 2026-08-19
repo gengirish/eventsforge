@@ -55,6 +55,7 @@ export default async function DashboardPage() {
         <EmptyState
           title="No events yet"
           description="Create a draft, add its ticket types, then publish it. Nothing is visible to the public until you do."
+          helpTo="organizers/create-and-publish-an-event"
           action={
             <Button asChild variant="default">
               <Link href="/dashboard/events/new">

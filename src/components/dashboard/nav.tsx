@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarDays, Receipt, Settings, Wallet } from "lucide-react";
+import { CalendarDays, CircleHelp, Receipt, Settings, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -28,6 +28,12 @@ const ITEMS: readonly NavItem[] = [
   { href: "/dashboard/orders", label: "Orders", icon: Receipt },
   { href: "/dashboard/billing", label: "Billing", icon: Wallet, ownerOnly: true },
   { href: "/dashboard/settings", label: "Settings", icon: Settings, ownerOnly: true },
+  /*
+   * Not `ownerOnly` — a scanner-role account reading how the door works is exactly who this is
+   * for. It points at the organizer track's index rather than the hub, because anyone reaching
+   * it from in here is already an organizer.
+   */
+  { href: "/help/organizers", label: "Help", icon: CircleHelp },
 ];
 
 export function DashboardNav({

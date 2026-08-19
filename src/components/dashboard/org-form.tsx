@@ -299,6 +299,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               id="org-form-logo"
               label="Logo"
               hint="Upload a PNG, JPEG or WebP — or paste a URL if you host it yourself."
+              helpTo="organizers/branding-and-organization-settings"
               value={draft.logoUrl}
               onChange={(url) => set("logoUrl", url)}
               endpoint="/api/org/logo"
@@ -424,6 +425,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               id="org-form-fee-bps"
               label="Percentage fee (basis points)"
               hint="300 = 3%. Applies per order."
+              helpTo="organizers/getting-paid-through-razorpay"
               error={fieldErrors.platformFeeBps}
             >
               <Input
@@ -513,6 +515,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
             id="org-form-payout-vpa"
             label="UPI id (VPA)"
             hint="Either this or the bank details above is enough to be paid."
+            helpTo="organizers/getting-paid-through-razorpay"
             error={fieldErrors.payoutVpa}
           >
             <Input
@@ -564,6 +567,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               id="org-form-collection-vpa"
               label="Collection UPI id (VPA)"
               hint="Shown to every buyer at checkout. Required before any event can sell on the direct-UPI rail."
+              helpTo="organizers/getting-paid-to-your-upi-id"
               error={fieldErrors.collectionVpa}
             >
               <Input
@@ -602,6 +606,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
             id="org-form-default-payment-mode"
             label="Default payment rail for new events"
             hint="Only seeds new events — changing this never moves an event that already exists."
+            helpTo="organizers/choosing-how-buyers-pay"
             error={fieldErrors.defaultPaymentMode}
           >
             <SelectInput

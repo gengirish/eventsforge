@@ -1,0 +1,58 @@
+{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/app/api/orders/export/route.ts */}
+
+The orders page is the money view. Most of it is self-explanatory; three parts are not.
+
+## Leads versus paid
+
+<Card>
+<CardHeader>
+<CardTitle>The stats tiles</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **Leads** — orders that were started but never paid. Someone reached checkout and stopped.
+- **Paid** — orders that completed.
+- **Refunded** — money returned, in part or in full.
+- **Revenue** — what came in.
+- **Conversion** — paid ÷ (leads + paid).
+
+</CardContent>
+</Card>
+
+Leads are not failures to chase away — they are the most useful list on the page. Everyone in it
+gave you an email address and wanted a ticket, and both CSV exports at the bottom of the panel are
+there so you can do something about it.
+
+Two warning tiles appear only when they apply: **Awaiting UPI verification**, and **Paid but no
+ticket issued** — the second is rare and worth opening immediately.
+
+## The filters are the URL
+
+Search, status, ticket-email state and event are all query parameters, so a filtered view is a
+link you can bookmark or send to a colleague.
+
+Search covers the order reference, the buyer's name and their email.
+
+<Callout tone="note" title="Filtering happens in the database, not in your browser">
+The table is capped at <Num>100</Num> rows and says so — *"showing the newest 100 of N
+matching"*. That line is there because a capped list that stays silent implies completeness. If
+what you want is not in view, narrow the search rather than scrolling.
+</Callout>
+
+A delivery filter implies **Paid**, since an unpaid order has no ticket email. Where an order has
+both a failure and a success, "failed" wins — matching what the table shows.
+
+## The ticket email column
+
+Per row, this cell is both a state and an action: <Badge variant="destructive">Failed</Badge>, a
+delivered timestamp, or <Badge variant="secondary">Never sent</Badge>, with **Resend** and
+**WhatsApp** buttons beside it. You can work a delivery backlog from this page without opening a
+single order.
+
+Detail: <HelpLink to="organizers/sending-and-resending-tickets" label="Sending and resending tickets" />.
+
+## Exports
+
+Two CSVs at the bottom of the stats panel: **leads** and **paid orders**. Both render from the
+form as it was at the time of the order, not from your current settings — so an export of a
+six-month-old event still shows the questions that event actually asked.

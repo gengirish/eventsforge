@@ -1,0 +1,85 @@
+{/* Sources: src/lib/refunds.ts (requestBuyerVpa, submitBuyerVpa, recordOfflinePayout), src/app/api/refunds/[id]/request-vpa/route.ts, src/app/api/refunds/[id]/payout/route.ts, src/app/refund/[token]/page.tsx, src/components/dashboard/refund-panel.tsx */}
+
+Money that never passed through us cannot be sent back by us. On the direct-UPI rail, **you make
+the transfer** — this screen keeps the paper trail around it.
+
+<Diagram
+  label="Offline refund flow. You send the buyer a link. The buyer opens it and enters their own UPI id. You see the address, make the transfer yourself from your own banking app, then record that you did it with a reference number."
+  caption="Three steps, and none of them moves money. The transfer itself happens in your banking app."
+>
+<svg viewBox="0 0 620 160" className="w-full min-w-[500px]" fill="none">
+  <defs>
+    <marker id="rf-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L8 4 L0 8 z" fill="var(--violet-glow)" />
+    </marker>
+  </defs>
+  <g stroke="var(--line-strong)" strokeWidth="1" fill="var(--surface)">
+    <rect x="8" y="42" width="160" height="54" rx="10" />
+    <rect x="230" y="42" width="160" height="54" rx="10" />
+    <rect x="452" y="42" width="160" height="54" rx="10" />
+  </g>
+  <g stroke="var(--violet-glow)" strokeWidth="1.5" markerEnd="url(#rf-arrow)">
+    <line x1="168" y1="69" x2="226" y2="69" />
+    <line x1="390" y1="69" x2="448" y2="69" />
+  </g>
+  <g fill="var(--ink)" fontSize="11" fontFamily="var(--font-sans)" textAnchor="middle">
+    <text x="88" y="66">You send a link</text>
+    <text x="310" y="66">They give their UPI id</text>
+    <text x="532" y="66">You pay, then record it</text>
+  </g>
+  <g fill="var(--ink-muted)" fontSize="10" fontFamily="var(--font-sans)" textAnchor="middle">
+    <text x="88" y="83">nothing is paid</text>
+    <text x="310" y="83">once, and only them</text>
+    <text x="532" y="83">from your own bank app</text>
+  </g>
+</svg>
+</Diagram>
+
+## Step one — ask the buyer where to send it
+
+On a refund that cannot go through the gateway, press **Send the buyer a refund link**. That mints
+a link to a page asking for their UPI id.
+
+<Callout tone="critical" title="The link is shown exactly once">
+It is not stored anywhere you can read it back. Copy it before you leave the screen. If you lose
+it, **Send another link** mints a fresh one — but that also clears any address the buyer has
+already given, so you would be starting the whole exchange again.
+</Callout>
+
+**Nothing emails this link for you yet.** Sending it — WhatsApp, email, however you already talk to
+this buyer — is your job.
+
+## Step two — the buyer answers
+
+They open the link and enter their own UPI id. That is deliberate and not negotiable:
+
+<Callout tone="warning" title="Never type a UPI id on a buyer's behalf">
+An address the payer never confirmed is precisely the dispute this paper trail exists to settle.
+The buyer is the only one who can record where their money should go.
+</Callout>
+
+The link is **submit-once** — a leaked link cannot overwrite an address already given — and expires
+after 14 days. If they typo it, **This UPI id is wrong — send a new link** issues a fresh one and
+kills the old.
+
+## Step three — pay it, then record it
+
+You will see their UPI id with a copy button. Make the transfer from your own banking app, then
+press **Record the transfer I made** and enter a reference.
+
+<Callout tone="note" title="Recording is bookkeeping, not payment">
+Nothing on this panel moves money at any point. The buttons record what you asked, what they
+answered, and what you did — so that in three months there is an answer to "when did they tell us
+this, and when was it paid".
+</Callout>
+
+The reference does not have to be a UPI UTR. Offline refunds are often paid by IMPS or NEFT, whose
+references look nothing like twelve digits, and a rule strict enough to reject those would just
+push you into inventing a number to get past the form.
+
+## Why the refund row stays "Failed"
+
+Because the gateway refund genuinely did fail — there was no gateway payment to reverse. The row
+is a permanent record that this one was settled outside Razorpay, and the panel says so in place
+of a retry button. Once you have recorded the payout, the trail is complete even though the status
+never turns green.

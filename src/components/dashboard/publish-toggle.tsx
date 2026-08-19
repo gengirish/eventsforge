@@ -8,6 +8,7 @@ import { api } from "@/components/api-client";
 import { FormError } from "@/components/dashboard/form-parts";
 import { Button } from "@/components/ui/button";
 import type { EventDto } from "@/app/api/_dto";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * Publish and unpublish. `PATCH /api/events/[id] { status }` — publishing is a status
@@ -69,6 +70,17 @@ export function PublishToggle({ event }: { event: EventDto }) {
         )}
       </Button>
       <FormError message={error} />
+      {/*
+        Shown only alongside a refusal. The two things that block a publish — no ticket type, and
+        no collection UPI id on the direct rail — are each a whole article, and this is the exact
+        moment somebody wants one.
+      */}
+      {error ? (
+        <p className="flex flex-wrap gap-3">
+          <HelpLink to="organizers/create-and-publish-an-event" label="How publishing works" />
+          <HelpLink to="organizers/getting-paid-to-your-upi-id" label="Direct UPI setup" />
+        </p>
+      ) : null}
     </div>
   );
 }

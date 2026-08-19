@@ -169,7 +169,10 @@ will disappear.
 7. **Do** keep 44×44px touch targets on the tier stepper and every scanner control.
 8. **Don't** let a glow become decoration. One lit surface per screen; more and none of them
    read as focal.
-9. **Do** respect `prefers-reduced-motion` — the lift-and-glow is the only motion and must be
+9. **Don't** style long-form content with ad-hoc classes. `/help` is the only prose surface in
+   the product, it uses `.prose prose-forge`, and nothing else uses `prose` at all — see §10.
+
+10. **Do** respect `prefers-reduced-motion` — the lift-and-glow is the only motion and must be
    removable.
 
 ## 8. Responsive Behaviour
@@ -221,6 +224,46 @@ motion: 180ms cubic-bezier(.2,0,0,1), transform + box-shadow only
    pill badge with 1px border in its own colour over a 12% fill; sold/capacity right-aligned
    JetBrains Mono 500."
 ```
+
+---
+
+## 10. Long-form prose
+
+`/help` is the only surface in this product with running prose, and it is the only surface
+allowed to use `.prose`. The class pair is `prose prose-forge`; `prose-forge` is defined once in
+`src/app/globals.css` and maps every `--tw-prose-*` variable onto the tokens in §2. There is no
+`prose-invert` and no `dark:` variant — this product is dark-only and there is no second theme
+to invert into.
+
+It lives in **`@layer utilities`, after the components block**, and that is load-bearing: the
+typography plugin emits `.prose` into `utilities`, and a companion class in `components` loses
+every tie at equal specificity. Placed in the wrong layer the overrides are inert, with no error
+and slate-grey body text as the only symptom.
+
+| Prose role | Token |
+|---|---|
+| Body, headings, bold, quotes | `--ink` |
+| Lead paragraph, captions | `--ink-muted` / `--ink-faint` |
+| Links | `--violet-text` — never `--forge` |
+| Bullets, counters | `--ink-faint` |
+| Rules, quote borders, table borders | `--line` / `--line-strong` |
+| Inline code, `<pre>`, `<kbd>` | `--font-mono` on `--surface-sunk`, 1px `--line`, radius `sm` |
+
+- Measure is capped at **68ch** on `.prose-forge` itself, per §5. Nothing widens it, and the cap
+  sits on the class rather than the grid column so no layout change can move it.
+- Body is 15px → 16px at 768px, leading 1.65 — the §3 body scale, not the plugin's 1.75. Base
+  `prose`, **never `prose-lg`**: an 18px body would make help the only surface in the product
+  with a body scale of its own.
+- Headings h1–h4 are `--font-display`, sized per §3. h4 is restated explicitly because `@layer
+  base` only covers h1–h3 and the plugin resets weights.
+- **No amber in prose.** `--forge` appears zero times in `.prose-forge` and zero times in
+  `src/components/help/**`. The only amber on a help page is the wordmark's "Forge".
+- Callouts carry the semantic tones — `--positive`, `--warning`, `--critical`, and a neutral note
+  on `--line-strong` / `--surface-raised`. **At most one `warning` callout per article**, and
+  never on the same screen as anything else amber: `--warning` `#f99c00` sits close enough to
+  `--forge` `#f59e0b` that two of them read as competing signatures.
+- Numbers in prose are marked `<Num>` (which sets `.numeric`), per §7 rule 3. Nothing automatic —
+  a rule matching digits would set dates and version numbers in mono mid-sentence.
 
 ---
 

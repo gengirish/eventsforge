@@ -21,6 +21,7 @@ import { VenueMap } from "@/components/public/venue-map";
 import { getCity } from "@/lib/constants";
 import { renderLabelledQrDataUri } from "@/lib/qr-label";
 import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * `/t/[token]` — the attendee's ticket. BLUEPRINT.md §2, §4.3.
@@ -263,7 +264,13 @@ export default async function TicketPage({ params }: Props) {
         />
 
         <p className="text-center text-xs text-[var(--ink-muted)]">
-          Keep this link private — it is the ticket.
+          Keep this link private — it is the ticket.{" "}
+          {/*
+            Same-origin `next/link`, and `HelpLink` sets `prefetch={false}` — nothing about this
+            sends the token in the path anywhere. The wallet page is the one surface where that
+            deserves saying out loud.
+          */}
+          <HelpLink to="attendees/where-your-ticket-is" label="Keeping your ticket" />
           {ticket.org.supportEmail ? (
             <>
               {" "}

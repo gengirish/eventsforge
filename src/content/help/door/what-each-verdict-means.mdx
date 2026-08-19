@@ -1,0 +1,65 @@
+{/* Sources: src/lib/scanner-store.ts (ScanRefusal), src/lib/help/verdicts.ts, src/components/scan/scanner-screen.tsx, src/app/api/tickets/[id]/checkin/route.ts */}
+
+The verdict is the biggest thing on the screen, and the colour is the summary. What follows is what
+each one is actually telling you.
+
+## Green — let them in
+
+Name, ticket type and code, and they go through.
+
+If you are offline you will also see *"Saved on this phone · not yet synced"*. That is fine. The
+check-in is recorded and will be sent when there is signal.
+
+## Amber — already used
+
+The code is real, and it has been used before. The screen shows **when** and **by whom** — *"Used
+at 19:04 by Gate 2"*.
+
+That detail is the whole point of the amber state. A generic error invites an argument you cannot
+settle; a time and an operator name usually ends it. Common innocent explanations: a ticket already
+scanned at another gate, a double-tap, or a group where one person's screenshot got shown twice.
+
+## Red and violet — refused
+
+Each refusal means something different and asks for something different from you.
+
+<VerdictList />
+
+<Callout tone="warning" title="Two of these look similar and are not">
+**Re-download the list** is the phone being out of date and is nobody's fault — fix it and admit
+them. **This ticket has been tampered with** is a real problem. Do not treat one as the other; the
+first turns a working ticket into a turned-away attendee, and the second lets somebody in on a
+code that was made up.
+</Callout>
+
+## When the camera will not read it
+
+Cracked screens, low brightness and bright sunlight all defeat a camera. Use the manual form under
+the viewfinder.
+
+<Steps>
+<Step>
+Ask them for the **ticket code** — printed under the QR on their ticket, and it looks like
+`EF-XXXXXX-01`. In FOOD mode ask for the coupon code instead.
+</Step>
+<Step>
+Type it into **Check in by ticket code** and submit.
+</Step>
+<Step>
+You get the same verdicts as a scan.
+</Step>
+</Steps>
+
+If you are offline, a code that is not on this phone's list is refused as not on the list — the
+scanner cannot check it against anything else. With signal, it is checked against the server.
+
+## The name shown may be out of date
+
+If someone transferred their ticket after your list was downloaded, the screen may show the
+previous holder's name. The ticket is still valid and scans green — refresh the list to pick up the
+change.
+
+## After syncing
+
+If a banner appears saying somebody was admitted on a ticket the server refused, read it. It names
+who, why and when, and it is the only place that information appears. Tell the organizer.

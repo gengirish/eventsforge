@@ -103,11 +103,13 @@ export default async function OrdersPage({ searchParams }: Props) {
           <EmptyState
             title="No orders match those filters"
             description="Try a different search term, or clear the filters to see every order."
+            helpTo="organizers/reading-the-orders-list"
           />
         ) : (
           <EmptyState
             title="No orders yet"
             description="Orders appear here once a buyer completes checkout on one of your published events."
+            helpTo="organizers/reading-the-orders-list"
           />
         )
       ) : (

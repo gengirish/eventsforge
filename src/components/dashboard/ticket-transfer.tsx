@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import type { OrderTicketRow } from "@/components/dashboard/data";
 import type { TransferCreateDto } from "@/app/api/transfers/route";
 import type { TransferCancelDto } from "@/app/api/tickets/[id]/transfer/route";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The organizer half of ticket hand-over, on `/dashboard/orders/[id]`.
@@ -143,7 +144,8 @@ export function TicketTransfer({
                 <p className="text-[var(--ink-muted)]">
                   <strong className="text-[var(--ink)]">Nothing changes yet.</strong>{" "}
                   {ticket.attendeeName}&rsquo;s ticket keeps working until the new holder claims
-                  it, and their answers are replaced rather than carried over.
+                  it, and their answers are replaced rather than carried over.{" "}
+                  <HelpLink to="organizers/transferring-a-ticket" />
                 </p>
               </div>
             </DialogDescription>
