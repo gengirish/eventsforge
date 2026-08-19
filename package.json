@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack",
-    "build": "prisma generate && node scripts/sync-zxing-wasm.mjs && next build",
+    "build": "prisma generate && node scripts/sync-zxing-wasm.mjs && node scripts/verify-sharp.mjs && next build",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
