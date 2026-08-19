@@ -99,6 +99,21 @@ if (localEnv.AGENTMAIL_API_KEY) {
   console.warn("[e2e] AgentMail credentials withheld from the dev server. No real email is sent.");
 }
 
+/**
+ * The same control, for Vercel Blob — and **set to empty, not deleted**, for the reason spelled
+ * out above the Razorpay block: `next dev` loads `.env.local` off disk itself, so a merely-absent
+ * key is read straight back.
+ *
+ * There is no test-mode token for Blob. A live one writes real, billed objects, and nothing in
+ * this codebase ever deletes a blob — so an accidental upload from an e2e run persists for ever.
+ * Withheld, the upload routes answer 503 and the specs assert the degradation instead, which is
+ * the behaviour that actually needs pinning.
+ */
+if (localEnv.BLOB_READ_WRITE_TOKEN) {
+  localEnv.BLOB_READ_WRITE_TOKEN = "";
+  console.warn("[e2e] Vercel Blob credentials withheld from the dev server. No real blob is written.");
+}
+
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: true,

@@ -55,6 +55,7 @@ boundary.
 | Refunds | Full, partial and money-only from `/dashboard/orders/<id>`; a refunded ticket must read red at the door |
 | Ticket transfer | Hand a ticket on from `/t/<token>` or the order page; claim it, then check the **old link is dead** and the new QR scans |
 | Delivery resend | The Ticket delivery card on an order, and the per-row button on `/dashboard/orders` |
+| WhatsApp forward | **Send to my WhatsApp** on `/t/<token>`, and **Forward myself** on the order's Ticket delivery card — does the message arrive with the link intact, and does the link work from the chat? |
 | Order search | Search by reference / name / email; filter by status, event and ticket-email state |
 
 ### Not built — do not file bugs
@@ -62,7 +63,9 @@ boundary.
 - **City / category browse pages.** The city chips on the landing page are intentionally not
   links.
 - **PDF tickets.** Only the web ticket page exists.
-- **WhatsApp messages.** Email only for now.
+- **WhatsApp messages sent *by us*.** Nothing is delivered automatically over WhatsApp — that
+  needs a hub key and a per-number opt-in, and neither is configured. The **forward buttons are
+  live** and do work: they open *your* WhatsApp with the message written, and you press send.
 - **Attendee accounts.** By design — attendees never sign up. The link *is* the account.
 - **Attendee-requested refunds.** An organizer can issue one; there is no "request a refund"
   button for the buyer.
@@ -124,6 +127,12 @@ With a ticket open:
   readable. This matters because venue wifi is usually bad.
 - Try a made-up token, e.g. `/t/aaaaaaaa`. **Expect:** a "could not find that ticket" page,
   not an error.
+- Tap **Send to my WhatsApp** and send it to yourself. **Expect:** WhatsApp opens with the event,
+  the date, your name and tier, and the ticket link already written — then the link opens the same
+  ticket from the chat. Please say which phone and WhatsApp version, since this is a real client
+  parsing a real link and no test here can prove it works.
+- Open a ticket that has been **refunded or cancelled**. **Expect:** no forward button at all — a
+  dead link should not end up in somebody's chat.
 
 ### F. Organizer console
 1. Sign in at `/dashboard` and create an organization.

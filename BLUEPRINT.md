@@ -64,6 +64,7 @@ attendees.
 | Ticket issuance | One `Ticket` row per admission, signed QR payload, emailed + WhatsApp |
 | Door check-in | Scanner PWA at `/scan/[eventId]`, single-use scan, works on flaky venue wifi |
 | Attendee self-service | `/t/[ticketToken]` — view/download ticket, no login |
+| Ticket sharing | One tap from `/t/[ticketToken]` forwards the ticket into the holder's own WhatsApp; an organizer can forward from theirs |
 | Organizer dashboard | Sales, revenue, check-in rate, attendee list + form answers, CSV export |
 | Fees + payout ledger | Platform fee and gateway fee recorded per order; payouts settled manually |
 | Refunds | Organizer-initiated, full or partial, restores inventory |
@@ -108,6 +109,7 @@ Matching `intelliforge-bootcamp` (the newest and cleanest of the existing repos)
 | Payments | Razorpay orders + webhook | INR-native, UPI; bootcamp already has the verified webhook code |
 | Email | AgentMail | Existing IntelliForge transactional sender |
 | WhatsApp | Central hub on Fly, tenant `events` | Reuse `whatsapp-hub.ts` verbatim; app holds no Meta secrets |
+| WhatsApp (manual) | `wa.me` click-to-chat URL | Keyless. The person clicking sends it from their own account, so it needs no hub, no opt-in and no template |
 | Rate limit | Upstash Redis, in-memory fallback | Lift `hrms-intelliforge/src/lib/rate-limit.ts` as-is |
 | Files | Vercel Blob | Event banners, ticket PDFs |
 | Errors | Sentry | `@sentry/nextjs`, as in HRMS/citeforge |
@@ -387,6 +389,17 @@ they cannot disagree.
 `FILE` fields upload to Vercel Blob and store the URL. Cap at 5 MB and a fixed extension
 allowlist; an unbounded upload field on a public checkout endpoint is a liability.
 
+**Built, but only for organizer branding.** `src/lib/blob.ts` and the two authenticated routes
+above it (`POST /api/org/logo`, `POST /api/org/event-banner`) implement that cap and allowlist —
+and enforce the type from magic bytes rather than the extension, because a filename is chosen by
+the uploader. `FILE` registration fields are still refused at checkout
+(`hasUnsupportedField()` in `src/components/public/checkout-data.ts`) and this did not change
+that: those routes take an `orgId` from an authenticated session, and checkout is public with no
+session at all. A public upload needs its own route with per-IP limits, an order-scoped pathname,
+and an answer to "what stops this being free file hosting" — none of which exists. The reusable
+seam is the layer below (`sniffImageFormat()`, the size cap, the re-encode), so that route would
+be a caller rather than a rewrite.
+
 ### 4.6 Fees and the payout ledger
 
 Every paid order records four money columns, all in paise:
@@ -485,6 +498,27 @@ its delivery reporting is trustworthy.
 
 MVP notification types: `ORDER_CONFIRMED`, `TICKET_ISSUED`, `EVENT_REMINDER_24H`,
 `EVENT_CANCELLED`, `REFUND_ISSUED`, `ORGANIZER_DAILY_SALES`.
+
+**Amended 2026-08-19 — a second WhatsApp rail, which `notify()` does not own.**
+
+Everything above is about *us* sending, and on WhatsApp that is expensive: a hub key, an opt-in
+row per contact, and an approved Meta template, because outside Meta's 24h customer-initiated
+window a template is all the hub can deliver. None of it is configured, so as shipped the WhatsApp
+channel reaches nobody.
+
+The manual rail is a **link**, not a send. `src/lib/whatsapp-share.ts` builds a
+`https://wa.me/?text=…` click-to-chat URL; the holder taps it on `/t/[token]` and their own
+WhatsApp opens with the message written, or an organizer fetches one link per current holder from
+`GET /api/orders/[id]/whatsapp-forward` and sends it from theirs. It is keyless, works on a clone
+with every integration unset, and is deliberately **outside** `notify()`: nothing is delivered by
+us, so there is no `NotificationLog` row to write and no consent of ours to check — the sender is a
+human choosing a chat in their own app.
+
+That boundary is the rule to keep. A `wa.me` link must never become a way for the *platform* to
+message someone who has not opted in; the moment code sends on its own initiative it belongs
+behind `notify()` and the hub. And because such a link carries `/t/<token>` — a bearer credential —
+the split of which links go in which message is `buildOrderForwards()`, so a ticket handed on
+never travels in the buyer's chat.
 
 ---
 
@@ -612,7 +646,7 @@ TICKET_SIGNING_SECRET                         HMAC for QR payloads — rotating 
 AGENTMAIL_API_KEY / AGENTMAIL_INBOX
 WHATSAPP_HUB_URL / WHATSAPP_HUB_API_KEY / WHATSAPP_TENANT_ID=events
 UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN
-BLOB_READ_WRITE_TOKEN
+BLOB_READ_WRITE_TOKEN                         Branding uploads — optional, see below
 SENTRY_DSN / NEXT_PUBLIC_SENTRY_DSN
 CRON_SECRET / ADMIN_SECRET
 NEXT_PUBLIC_APP_URL
@@ -624,6 +658,13 @@ it travels in the map iframe's `src`, so there is no variant of this that hides 
 control is an HTTP-referrer restriction on the key itself — restrict it to the production
 host and `localhost` in the Cloud console, and a copied key is useless elsewhere. Unset,
 event pages render the address and a keyless "Get directions" link and nothing breaks.
+
+`BLOB_READ_WRITE_TOKEN` is optional in the same way. Unset, the branding and event forms render
+their upload control disabled with a message saying so, and the paste-a-URL field beside it keeps
+working exactly as it did before uploads existed — `isBlobConfigured()` is the guard and the two
+routes answer 503. It is server-side only and must never be prefixed `NEXT_PUBLIC_`: it grants
+write access to the store, and `src/lib/blob.ts` carries `import "server-only"` so a client
+component importing it is a build error rather than a shipped token.
 
 `TICKET_SIGNING_SECRET` is the one that needs a rotation plan before launch: rotating it
 invalidates every issued QR. Add a `keyVersion` byte to the payload prefix now so a future

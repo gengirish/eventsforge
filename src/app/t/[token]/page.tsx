@@ -15,6 +15,8 @@ import { OrgMark } from "@/components/public/org-mark";
 import { TransferPanel } from "@/components/public/transfer-panel";
 import { pendingTransferForTicket } from "@/lib/transfers";
 import { PublicShell } from "@/components/public/site-chrome";
+import { WhatsappShareLink } from "@/components/whatsapp-share-link";
+import { shareVenueLine } from "@/lib/whatsapp-share";
 import { VenueMap } from "@/components/public/venue-map";
 import { getCity } from "@/lib/constants";
 import { renderLabelledQrDataUri } from "@/lib/qr-label";
@@ -187,6 +189,46 @@ export default async function TicketPage({ params }: Props) {
                   : "Entry codes are not configured for this event yet."}
               </p>
             )}
+
+            {/*
+              Forwarding your own ticket to your own chat, in one tap — the manual WhatsApp rail
+              (`src/lib/whatsapp-share.ts`). Deliberately here, under the QR and its "screenshot
+              it" line, because it answers the same worry: this page is the whole of an attendee's
+              relationship with the product and its URL is easy to lose in a mail app on the day.
+              A chat message is where people already look.
+
+              Only while the ticket is `valid`. A refunded, voided or cancelled ticket still
+              renders — the holder needs to see what happened to it — but pushing a copy of a dead
+              link into a chat, where it will outlive this page's explanation of why it is dead,
+              helps nobody.
+            */}
+            {valid ? (
+              <div className="flex flex-col items-center gap-2">
+                <WhatsappShareLink
+                  eventTitle={ticket.event.title}
+                  when={formatEventWindow(
+                    ticket.event.startsAt,
+                    ticket.event.endsAt,
+                    ticket.event.timezone
+                  )}
+                  place={shareVenueLine(ticket.event)}
+                  tickets={[
+                    {
+                      attendeeName: ticket.attendeeName,
+                      tierName: ticket.tierName,
+                      code: ticket.code,
+                      path: `/t/${token}`,
+                    },
+                  ]}
+                  label="Send to my WhatsApp"
+                  ariaLabel={`Forward this ticket for ${ticket.event.title} to WhatsApp`}
+                  size="sm"
+                />
+                <p className="text-center text-xs text-[var(--ink-muted)]">
+                  Opens WhatsApp with the message written. Pick yourself to keep it in your chats.
+                </p>
+              </div>
+            ) : null}
           </div>
 
           <dl className="grid gap-px bg-[var(--line)] sm:grid-cols-2">

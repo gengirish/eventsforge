@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import type { OrderResendDto } from "@/app/api/_dto";
 import type { OrderDetail } from "@/components/dashboard/data";
 import { WhatsappButton } from "@/components/dashboard/whatsapp-button";
+import { WhatsappForwardButton } from "@/components/dashboard/whatsapp-forward-button";
 import { groupByCurrentHolder } from "@/lib/delivery-recipients";
 
 /**
@@ -147,6 +148,14 @@ export function DeliveryPanel({ order }: { order: OrderDetail }) {
             {sending ? "Sending…" : delivered ? "Resend ticket email" : "Send ticket email"}
           </Button>
           <WhatsappButton orderId={order.id} buyerName={order.buyerName} />
+          {/*
+            The manual rail beside the hub one. `WhatsappButton` sends from the platform's number
+            and needs a hub key, an opt-in row and an approved template; this one composes the
+            message and lets the organizer send it from their own WhatsApp, which works today with
+            none of that configured. It reveals one link per current holder rather than jumping
+            straight out — see the component for both reasons.
+          */}
+          <WhatsappForwardButton orderId={order.id} />
           <p className="text-xs text-[var(--ink-muted)]">
             The tickets stay valid whether or not the email arrives — every one of them is already
             live on its own link.

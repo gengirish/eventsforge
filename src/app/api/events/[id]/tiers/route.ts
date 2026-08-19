@@ -61,6 +61,7 @@ export const POST = withApiErrors(
         salesStartAt: input.salesStartAt ? new Date(input.salesStartAt) : null,
         salesEndAt: input.salesEndAt ? new Date(input.salesEndAt) : null,
         hidden: input.hidden ?? false,
+        includesMeal: input.includesMeal ?? false,
         // quantityHeld / quantitySold are left at their schema defaults of 0. This route
         // never names them.
       },
@@ -122,6 +123,9 @@ export const PATCH = withApiErrors(
         salesStartAt: input.salesStartAt ? new Date(input.salesStartAt) : nullable(input.salesStartAt),
         salesEndAt: input.salesEndAt ? new Date(input.salesEndAt) : nullable(input.salesEndAt),
         hidden: input.hidden,
+        // Undefined leaves it untouched. Flipping it off does NOT retract coupons already
+        // minted — `markOrderPaid()` read it at payment time and the rows exist.
+        includesMeal: input.includesMeal,
         archivedAt:
           input.archived === undefined ? undefined : input.archived ? new Date() : null,
         // quantityTotal was handled by the conditional UPDATE above; quantityHeld and

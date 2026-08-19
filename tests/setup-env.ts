@@ -56,3 +56,24 @@ if (process.env.AGENTMAIL_API_KEY) {
     "[tests] AgentMail credentials stripped for this run. Tests never send real email."
   );
 }
+
+/**
+ * The same control, for Vercel Blob.
+ *
+ * `uploadBrandImage()` reaches `put()` from `@vercel/blob`, and unlike the gateway there is no
+ * "test mode" token — a live token writes a real object to real, billed storage. Worse, nothing
+ * in this codebase ever deletes a blob (PRODUCTION-HARDENING §5 records orphans as accepted), so
+ * every accidental upload from a test run would persist for ever with no cleanup path. That is
+ * the orphan problem industrialized.
+ *
+ * With the token removed, `isBlobConfigured()` reads false and the assertion that a missing
+ * integration degrades to a typed `NOT_CONFIGURED` — rather than throwing, or reaching the
+ * network — becomes testable rather than theoretical. It is also exactly the state CI's *bare*
+ * job runs the whole suite in.
+ */
+if (process.env.BLOB_READ_WRITE_TOKEN) {
+  delete process.env.BLOB_READ_WRITE_TOKEN;
+  console.warn(
+    "[tests] Vercel Blob credentials stripped for this run. Tests never write a real blob."
+  );
+}

@@ -53,6 +53,20 @@ The filters on `/dashboard/orders` are the interim detector — `?delivery=NEVER
 `?delivery=FAILED` are bookmarkable — but they are a screen somebody has to remember to open,
 not an alert. Until §3.1 is done, that is the whole of it.
 
+**Second channel, added 2026-08-19: the organizer can hand the link over on WhatsApp instead.**
+`GET /api/orders/[id]/whatsapp-forward` composes one `wa.me` link per current holder and the
+Ticket delivery card reveals them; the organizer sends from their own account. This matters here
+because it shares *nothing* with the path that failed — no AgentMail, no sending domain, no
+`Idempotency-Key`, and not the WhatsApp hub either (which is unconfigured, so every `notify()`
+WhatsApp send returns `NOT_CONFIGURED`). When the email stack is the broken part, this is the way
+a paid attendee gets their ticket today.
+
+It does not touch detection, and it must not be mistaken for delivery. Nothing is written when
+those links are built: `deliveredAt` stays null, `deliveryError` stays as it was, and the standing
+query below still reports the order as undelivered — correctly, because we still have no evidence
+anyone received anything. Whether the organizer actually pressed send in WhatsApp is outside this
+system's knowledge, which is the honest state and is why the row is not touched.
+
 Standing check —
 
 ```sql
@@ -348,6 +362,16 @@ Each writes `console.error` and nothing else. Once Sentry is on, these deserve a
 - **`orgId` is never taken from a request.** Every scoped query carries an explicit
   `where: { orgId: session.orgId }`. Verify with
   `grep -rn "requireRole\|requireSession\|requireScannerAccess" src/app/api/`.
+- **Image uploads trust the bytes, never the filename.** `src/lib/blob.ts` matches PNG/JPEG/WebP
+  signatures and refuses SVG; the uploader's filename is never read, so the stored path cannot
+  carry a traversal sequence or a second extension. Both routes are role-gated to the floor of
+  the route that persists the URL — OWNER for a logo, MANAGER for a banner — so nobody can spend
+  storage producing a URL they cannot save.
+- **The upload routes are the only endpoints that check `Origin`.** They accept
+  `multipart/form-data`, the one content type here that a cross-origin HTML form can POST without
+  a CORS preflight. Clerk's `SameSite=Lax` cookie also blocks it, but that is a default we do not
+  control; the explicit check is in `src/app/api/org/_upload.ts`. Every other mutation is
+  protected by being JSON.
 
 ### 4.2 `NEXT_PUBLIC_APP_URL` is load-bearing for correctness, not just links
 
@@ -385,7 +409,38 @@ forged local manifest changes what is *displayed*, never what is *recorded*.
 - **Delete the organization, never just the orders.** `Hold.orderId` is `ON DELETE SET NULL`,
   so an order-only cleanup leaves a `CONSUMED` orphan hold propping up `quantitySold` on a tier
   with no matching order — a permanently oversold event.
+- **A forwarded ticket puts a bearer credential in somebody's chat history — by design.** The
+  "Send to my WhatsApp" button on `/t/[token]` and the organizer's `whatsapp-forward` links both
+  carry `/t/<token>`, which is the ticket. This grants nothing the product did not already hand
+  out: the page tells people to screenshot the QR, and the QR alone checks that person in. What is
+  worth knowing is the *shape* of the exposure — a chat message is forwardable, searchable and
+  outlives the event, and the token does not expire. Revocation is regenerating `Ticket.token`,
+  which there is still no UI for; single-use check-in is the actual defence (§1.7). Organizer-side
+  links are `no-store, private` and fetched only when the button is pressed, so they are not sitting
+  in the HTML of an open dashboard tab.
 - **Confirm Neon backups / PITR retention** covers at least one full event cycle.
+- **Uploaded branding images are orphaned on purpose, and never reclaimed.** An upload writes the
+  blob the moment a file is picked; the URL only reaches the database on Save. Abandoning the
+  form, or picking three files in a row, leaves objects nothing references. This is accepted:
+  Blob storage is roughly $0.023/GB-month, so a thousand orphaned 5 MB images is about
+  $0.12/month, and both alternatives are worse. A cleanup cron would be a fourth entry in
+  `vercel.json` with no handler (§1.1 records what the first three cost); delete-on-replace needs
+  the client to track which URLs it uploaded *this unsaved session*, and getting that wrong
+  deletes an image off a live public page. The `org/{orgId}/` pathname prefix is the seam: a
+  future reconciliation, or a tenant deletion, can find every asset of one organization with
+  `list({ prefix })` and no schema column.
+- **A deleted organization's uploaded images persist.** `Organization` cascades across every
+  tenant-scoped table, but nothing cascades into Blob. Relevant if a DPDP/GDPR erasure request
+  ever arrives; the prefix above is how it would be answered.
+- **EXIF is stripped only when `sharp` loads.** The re-encode is deliberately opportunistic
+  (CLAUDE.md, "Branding uploads"), so on a deploy where the native binary is missing the upload
+  still succeeds and the original bytes are stored — GPS coordinates from a phone camera
+  included. The degradation is silent by design; `width`/`height` coming back as `0` is the only
+  signal, and nothing alerts on it.
+- **An uploaded blob is public the instant it exists, before the form is saved.** A DRAFT event's
+  banner is therefore reachable at a URL while the event itself is unpublished. Harmless for a
+  poster, and worth saying out loud because the same module is the obvious place to serve `FILE`
+  registration answers later, where it would not be.
 
 ---
 
@@ -429,8 +484,11 @@ If you do nothing else, do these three — they are the ones that cost money or 
 
 ## 8. E2E coverage debt
 
-Four surfaces shipped with unit tests only and no Playwright spec: **ticket transfer**,
-**delivery resend**, **order search/filters**, and the **`GATEWAY_UNREFUNDABLE`** refund guard.
+Five surfaces shipped with unit tests only and no Playwright spec: **ticket transfer**,
+**delivery resend**, **order search/filters**, the **`GATEWAY_UNREFUNDABLE`** refund guard, and the
+**manual WhatsApp forward** (23 unit tests across `whatsapp-share` and `whatsapp-forward`; no spec
+covers the button, and the part a spec could not reach anyway is whether a real WhatsApp client
+parses the `wa.me` link — the same gap the camera left in the scanner).
 
 Transfer is the one worth writing first. It is a four-hop flow — offer → claim page → submit →
 the old `/t/[token]` dies while a new one renders — and no unit test crosses a page boundary.

@@ -31,9 +31,11 @@ under `src/`:
 | Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
 | Ticket transfer | `src/lib/transfers.ts`, `api/transfers/*`, `api/tickets/[id]/transfer`, `/transfer/[claimToken]`, `transfer-panel.tsx`, `ticket-transfer.tsx` |
 | Delivery resend | `api/orders/[id]/resend`, `delivery-panel.tsx`, `resend-button.tsx` |
+| Manual WhatsApp forward | `src/lib/{whatsapp-share,whatsapp-forward}.ts`, `api/orders/[id]/whatsapp-forward`, `whatsapp-share-link.tsx`, `whatsapp-forward-button.tsx` |
 | Order search | `/dashboard/orders?q=&status=&delivery=&eventId=`, `order-filters.tsx` |
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
+| Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
 
 Both halves are proven in production, not merely built:
@@ -55,8 +57,13 @@ Both halves are proven in production, not merely built:
 
 **Not built at all — do not assume these exist when a doc comment names them:**
 every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints
-`src/lib/checkout.ts` refers to by name; `src/lib/whatsapp-hub.ts`; PDF rendering;
-`/[city]` and `/[city]/[category]` discovery pages.
+`src/lib/checkout.ts` refers to by name; PDF rendering; `/[city]` and `/[city]/[category]`
+discovery pages.
+
+`src/lib/whatsapp-hub.ts` was on that list until 2026-08-18 and is not any more — the client
+exists and `deliverWhatsApp()` sends through it. **Built is not the same as reaching anyone:**
+no `WHATSAPP_HUB_*` variable is set, so every hub send still answers `NOT_CONFIGURED`. The
+manual rail below is the WhatsApp path that works today.
 
 `retry-delivery` deserves a footnote: the *organizer-facing* half of it now exists as
 `POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
@@ -514,6 +521,73 @@ identity credential.
 forwarded PNG leaks the attendee's name where it used to leak an opaque id. That is the
 feature, and it grants no capability the symbol did not already carry.
 
+### Branding uploads — the filename is not evidence
+
+An organizer sets `Organization.logoUrl` and `Event.bannerUrl` either by pasting a URL or by
+uploading a file. **Both paths write the same free-text column**, and the paste path is retained
+deliberately: an organizer already serving their logo from their own CDN must keep working, and
+`optionalUrl` therefore stays permissive rather than being narrowed to our blob host. The
+consequence to keep in mind is the converse — **a stored `logoUrl` / `bannerUrl` is not evidence
+that the image went through our pipeline**, so no later code may reason "it is a blob URL, so it
+is safe" and skip a check on that basis.
+
+`src/lib/blob.ts` is the only writer. It follows the `isXConfigured()` convention exactly, and
+`uploadBrandImage()` returns a typed failure rather than throwing — a branding upload must not be
+able to 500 the settings page.
+
+**Magic bytes decide the format; the filename and the browser's `content-type` decide nothing.**
+Both are chosen by the uploader, and a `.zip` renamed `logo.png` arrives with a perfectly
+plausible `image/png` on the part header. The allowlist is PNG, JPEG and WebP, each matched on
+its signature. Two details are load-bearing and each has a test:
+
+- **WebP needs `WEBP` at offset 8, not just `RIFF` at 0.** WAV, AVI and ANI are RIFF containers
+  too, so the short check accepts all of them.
+- **The PNG signature is all eight bytes.** A four-byte check passes on anything beginning
+  `PNG`, which is trivially stapled to the front of an arbitrary payload.
+
+**SVG is refused**, for three independent reasons: it is XML text with no magic number, so it
+defeats the control above; it can carry `<script>` that runs when the stored URL is opened
+directly; and WhatsApp, Slack and iMessage do not render it in a share card, so an SVG logo would
+silently produce a blank preview on both fields that feed OpenGraph. The free-text field still
+accepts an SVG *URL* — that is the existing posture and this did not change it.
+
+**`sharp` re-encodes, and that is a privacy control as much as a validation one.** A banner
+photographed on a phone carries GPS coordinates, and the stored object is world-readable at a
+stable URL for ever. Three rules:
+
+- **`.rotate()` with no argument, before the resize.** Orientation lives in EXIF, so stripping
+  EXIF without auto-orienting first ships every portrait phone photo sideways — silently, because
+  the file is otherwise valid. `tests/unit/blob.test.ts` builds its fixture with
+  `withMetadata({ orientation })`; `withExif({ IFD0: { Orientation } })` writes a tag sharp reads
+  back as `1`, so that fixture would pass against an implementation with no `.rotate()` at all.
+- **Contain, never crop.** DESIGN.md's 16:7 is a *display* contract that `EventBanner`'s CSS
+  already keeps. Cropping server-side destroys the part of a poster the organizer cared about,
+  unrecoverably and with nothing in the form to say it happened.
+- **The re-encode is opportunistic.** `sharp` is dynamically imported inside a try/catch for the
+  same reason `qr-label` does it — a native addon throws at *module evaluation*, outside any
+  catch around the call. When it will not load, the upload proceeds on the magic-byte verdict and
+  the original bytes are stored, with `width`/`height` reported as `0`. **EXIF is not stripped on
+  that path** (PRODUCTION-HARDENING §5). A degraded upload beats one packaging accident taking
+  the whole feature down.
+
+**The upload commits a blob; only Save writes the URL.** Abandoning the form therefore leaves an
+orphan, and orphans are *accepted* — see PRODUCTION-HARDENING §5 for the arithmetic. Do not add a
+cleanup cron (`vercel.json` already carries three phantom entries) and do not delete on replace:
+the URL being replaced may already be live on a public page and an OpenGraph card.
+
+**Two routes, not one switching on a body field** — `POST /api/org/logo` (OWNER, matching
+`PUT /api/org`) and `POST /api/org/event-banner` (MANAGER, matching the event routes). Each floor
+is a literal first statement, so `grep -rn "requireRole" src/app/api/` still enumerates the
+authorization boundary. The banner route lives under `/api/org` rather than `/api/events/[id]`
+because **`event-form.tsx` is one component for create and edit**: on create the banner is chosen
+before the event row exists, so an id-scoped route is unusable in half the flow.
+
+**Multipart is the first thing here that gets no CORS preflight.** Every other mutation sends
+`content-type: application/json`, which is a non-simple type a cross-origin page cannot post at
+all. `multipart/form-data` is simple, so `_upload.ts` checks `Origin` against `siteUrl()`. Clerk's
+`SameSite=Lax` cookie already blocks the attack, but that is somebody else's default defending an
+endpoint we own.
+
 ### The PWA and the door scanner
 
 The app installs as a PWA, and `manifest.webmanifest` sets `start_url: "/scan"` on purpose:
@@ -628,9 +702,79 @@ The log row is written `PENDING` *before* the send and finalised `SENT`/`FAILED`
 crash then leaves a visible "we may have sent this", which beats the opposite ordering's "a
 real email reached a real person and there is no record of it".
 
-WhatsApp is modelled but unimplemented: `deliverWhatsApp()` logs and returns `NOT_CONFIGURED`
-because `src/lib/whatsapp-hub.ts` does not exist. The app holds no Meta secrets — it is
-tenant `events` of the central hub on Fly, and the hub requires opt-in before it will send.
+WhatsApp goes through `src/lib/whatsapp-hub.ts`, which exists (2026-08-18) and which only
+`notify()` may import. The app holds no Meta secrets — it is tenant `events` of the central hub
+on Fly, and the hub requires an opt-in row before it will send. **Nothing is configured, so
+`deliverWhatsApp()` returns `NOT_CONFIGURED` on every call**; and even configured, only approved
+templates go out, because outside Meta's 24h customer-initiated window a template is the one
+thing the hub can deliver. That is why there is no `sendWhatsAppText()` to reach for.
+
+**The manual WhatsApp rail is a link, and shares nothing with the hub but the app it lands in.**
+`src/lib/whatsapp-share.ts` builds a `https://wa.me/?text=…` click-to-chat URL — Meta's
+documented scheme — and the "Send to my WhatsApp" button on `/t/[token]` is an `<a>` pointing at
+it. Nothing is sent by us: the holder's own WhatsApp opens with the message composed and *they*
+pick the chat (its first entry being their own, which is the whole point — a ticket link is easy
+to lose in a mail app and easy to find in a chat). So it needs no hub key, no opt-in row, no
+approved template and no `NotificationLog`, and it therefore works on a bare clone with every
+integration unset, which is the one thing `notify()`'s WhatsApp channel cannot do today.
+
+Three properties are load-bearing, and `tests/unit/whatsapp-share.test.ts` pins each:
+
+- **The body is percent-encoded whole.** An event title containing `&` would otherwise close the
+  `text` parameter and drop the *tail* of the message — the ticket link, i.e. all of the payload —
+  while still producing a URL that opens WhatsApp and looks like it worked. Same failure shape as
+  an unencoded `&` in `buildUpiIntentUri()`, minus the money.
+- **A phone is stripped, never normalized.** `wa.me` wants digits with no `+`, so an E.164 string
+  loses its plus and *anything else yields no recipient at all* — the picker opens instead.
+  Guessing `+91` onto a bare 10-digit number would open a chat with a real stranger and paste
+  somebody's bearer token into it; a picker is an inconvenience, the wrong chat is unrecoverable.
+- **The cap is stated in the message.** A large order lists `SHARE_TICKET_LIMIT` tickets and then
+  says how many it left out, rather than trusting a URL length nobody agrees on. Same posture as
+  the order list's "showing the newest 100 of N".
+
+The link is resolved against `window.location.origin` (falling back to `siteUrl()` for the server
+render), which is **not** a relaxation of `unusableBaseUrl()`: that guard exists because a link
+*mailed* to a third party is dead on arrival with no way for them to tell, whereas here the sender
+reads the message first, on the device that just loaded the origin being pasted.
+
+**The organizer half is `GET /api/orders/[id]/whatsapp-forward`, and it is a read.** MANAGER+,
+org-scoped, no rate limit and nothing written, because nothing is sent — it returns one finished
+`wa.me` URL per current holder and `whatsapp-forward-button.tsx` reveals them for the organizer to
+open in their own WhatsApp. That is the button that works while the hub is unconfigured, which is
+every contact today.
+
+Four decisions in it are load-bearing:
+
+- **A transferred ticket's link never travels in the buyer's message.** `buildOrderForwards()`
+  splits an order by `groupByCurrentHolderPhone()`, so a four-seat order with one seat handed on
+  produces two links. `claimTransfer()` rotates `Ticket.token` precisely to kill the old holder's
+  link, so the buyer's copy of a rotated token is the credential-return failure the email side
+  already had — and a *manual* forward has no `NotificationLog` to notice it afterwards. The tests
+  assert the absence of the other holder's token, not just the presence of the right one.
+- **A holder with no number gets their own picker link, never a shared one.** `phone: null` yields
+  `https://wa.me/?text=…`, so WhatsApp asks which chat — useful, since an organizer often has a
+  contact the row does not. One merged "unknown numbers" message would be the same leak by another
+  route, so every addressless holder is a separate target.
+- **There is a route at all because `OrderTicketRow` carries no `Ticket.token`.** Server-rendering
+  the links would put a bearer credential for every ticket into the HTML of a page an organizer
+  leaves open, on every visit, whether or not anyone forwards anything. Fetching on click narrows
+  that to when it is asked for — it cannot close it, since a link *is* the message, which is why
+  the response is `no-store, private`.
+- **`unusableBaseUrl()` applies here in full**, unlike on the wallet page: the recipient is somebody
+  else and cannot tell a `localhost` link from a live one. So this endpoint 502s in local
+  development, exactly like `.../resend` and `.../whatsapp` do.
+
+**Grouping by phone now has one definition too.** `groupByCurrentHolderPhone()` joined
+`groupByCurrentHolder()` in `src/lib/delivery-recipients.ts` — both thin wrappers over one private
+`groupHolders()`, because the rule is about who holds a ticket and no channel changes that.
+`POST /api/orders/[id]/whatsapp` had reimplemented it inline and now calls the shared one; a third
+copy for the forward link is the drift the one-definition list exists to stop.
+
+The button **reveals links rather than opening WhatsApp directly**, for a mechanical reason worth
+keeping: `window.open()` after an `await` has lost its user gesture and is blocked by Safari and
+Firefox. The revealed anchors put the gesture back on the click that actually leaves the page, and
+they also let the panel say who each message is for before one is sent — which is the same
+state-before-action posture `DeliveryPanel` already takes for email.
 
 ### Ticket delivery — three rules learned the hard way
 
@@ -833,6 +977,8 @@ Four surfaces shipped with unit tests only and **no Playwright spec at all**:
 | Order search / filters | none | none |
 | `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |
 | Direct UPI rail | `upi.test.ts` (139), `upi-hold-ttl.test.ts` (15) | none |
+| Manual WhatsApp forward | `whatsapp-share.test.ts` (13), `whatsapp-forward.test.ts` (10) | none |
+| Branding image upload | `blob.test.ts` (25) | none |
 
 Transfer is the one that matters most, because no unit test crosses a page boundary and the
 whole feature is a four-hop flow: offer → claim page → submit → the old `/t/[token]` dies while

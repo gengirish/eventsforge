@@ -102,13 +102,21 @@ accurate should be deleted rather than left to rot.
 | `ef-schema` | `prisma/**` | everything |
 | `ef-core` | `src/lib/inventory.ts`, `src/lib/checkout.ts`, `src/lib/orders.ts`, `src/lib/promo.ts` | schema, blueprint |
 | `ef-api` | `src/app/api/**` (except webhooks), `src/lib/api-response.ts`, `src/lib/validations.ts` | `src/lib/**` |
-| `ef-integrations` | `src/lib/notifications.ts`, `agentmail.ts`, `whatsapp-hub.ts`, `razorpay.ts`, `blob.ts`, `src/app/api/webhooks/**` | schema |
+| `ef-integrations` | `src/lib/notifications.ts`, `agentmail.ts`, `whatsapp-hub.ts`, `whatsapp-share.ts`, `whatsapp-forward.ts`, `razorpay.ts`, `blob.ts`, `src/app/api/webhooks/**` | schema |
 | `ef-tickets` | `src/lib/tickets.ts`, `qr.ts`, `pdf.tsx`, `src/app/api/tickets/**` | schema, `checkout.ts` |
 | `ef-ui` | `src/app/(public)/**`, `src/app/dashboard/**`, `src/components/**` | `src/lib/**` types |
 | `ef-scanner` | `src/app/scan/**`, `src/components/scanner/**`, `public/sw.js` | `src/lib/qr.ts` |
 | `ef-forms` | `src/lib/registration-forms.ts`, `src/components/forms/**` | schema |
 | `ef-test` | `tests/**`, `vitest.config.ts`, `playwright.config.ts` | everything |
 | `ef-review` | nothing — read-only | everything |
+
+One exception to `ef-integrations`' usual posture, added 2026-08-19: **`whatsapp-share.ts` must
+stay importable from a client component.** Every other file that agent owns is server-only — it
+holds keys, calls out over HTTP, or touches Prisma — but this one is a pure `wa.me` URL builder and
+`src/components/whatsapp-share-link.tsx` imports it directly. So no `process.env`, no `server-only`,
+no Prisma and no hub client may appear in it. `whatsapp-forward.ts` is server-side but likewise
+prisma-free, so it can be unit tested without a database; its route does the query and hands rows
+over.
 
 `src/lib/constants.ts` and `src/lib/prisma.ts` are **shared**. They are written once in phase
 0 and touched thereafter only by the phase-owning agent, serially. If a parallel dispatch

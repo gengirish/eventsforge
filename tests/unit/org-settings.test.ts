@@ -60,3 +60,51 @@ describe("orgUpdateSchema — payoutVpa", () => {
     expect(parseVpa("astranger@okhdfcbank").success).toBe(true);
   });
 });
+
+/**
+ * `optionalUrl` — the shared shape behind `logoUrl`, `website`, and (in the event schemas)
+ * `bannerUrl` and `onlineUrl`.
+ */
+describe("optional URL fields", () => {
+  const parseLogo = (logoUrl: string) => orgUpdateSchema.safeParse({ logoUrl });
+
+  /**
+   * `z.url()` on its own validates parseability, not scheme, and happily accepts these. Both
+   * are inert in an `<img src>`, which is where these values go today — but `optionalUrl` is
+   * shared with `onlineUrl`, the meeting link shown to ticket holders, and the day one of these
+   * reaches an `<a href>` is the day it stops being inert.
+   */
+  it("refuses a javascript: or data: URL, which z.url() alone accepts", () => {
+    expect(parseLogo("javascript:alert(1)").success).toBe(false);
+    expect(parseLogo("data:text/html,<script>alert(1)</script>").success).toBe(false);
+  });
+
+  it("refuses schemes that cannot render an image", () => {
+    expect(parseLogo("ftp://example.com/logo.png").success).toBe(false);
+    expect(parseLogo("mailto:someone@example.com").success).toBe(false);
+  });
+
+  /**
+   * The other half, and the more important one. The paste-a-URL path is retained by design, so
+   * an organizer hosting their own logo must keep working — including on a save that only
+   * touched an unrelated field, because `orgUpdateSchema` revalidates the whole object.
+   */
+  it("still accepts an organizer's own https URL, and a plain http one", () => {
+    expect(parseLogo("https://cdn.example.com/logo.png").success).toBe(true);
+    expect(parseLogo("http://cdn.example.com/logo.png").success).toBe(true);
+  });
+
+  it("still accepts a Vercel Blob URL, which is what the upload route returns", () => {
+    expect(
+      parseLogo("https://abc.public.blob.vercel-storage.com/org/org_1/org-logo-x1y2.png").success
+    ).toBe(true);
+  });
+
+  it("treats empty as 'not set', so a logo stays removable", () => {
+    expect(parseLogo("").success).toBe(true);
+  });
+
+  it("refuses a URL long enough to be a payload rather than an address", () => {
+    expect(parseLogo(`https://example.com/${"a".repeat(2100)}`).success).toBe(false);
+  });
+});

@@ -10,6 +10,7 @@ import type {
   RefundStatus,
   TicketType,
 } from "@prisma/client";
+import type { ForwardTarget } from "@/lib/whatsapp-forward";
 import type {
   OrderRefundSummary,
   ProcessRefundResult,
@@ -156,6 +157,8 @@ export type TierDto = {
   quantityAvailable: number;
   minPerOrder: number;
   maxPerOrder: number;
+  /** A ticket on this tier mints a meal coupon at payment time. */
+  includesMeal: boolean;
   salesStartAt: string | null;
   salesEndAt: string | null;
   hidden: boolean;
@@ -179,6 +182,7 @@ export function toTierDto(tier: TicketType): TierDto {
     ),
     minPerOrder: tier.minPerOrder,
     maxPerOrder: tier.maxPerOrder,
+    includesMeal: tier.includesMeal,
     salesStartAt: isoOrNull(tier.salesStartAt),
     salesEndAt: isoOrNull(tier.salesEndAt),
     hidden: tier.hidden,
@@ -719,6 +723,23 @@ export type OrderWhatsappDto = {
   resentAt: string;
 };
 
+/**
+ * `GET /api/orders/[id]/whatsapp-forward` success body — the *manual* rail, and not a send.
+ *
+ * One entry per current holder, each carrying a finished `wa.me` URL for the organizer's own
+ * WhatsApp to open. Nothing has been delivered when this returns, which is why there is no
+ * `resentAt` to report: `OrderWhatsappDto` describes what a send reached, this describes what a
+ * send *would* say.
+ *
+ * A list for the same reason as `toEmails`/`toPhones` — a transferred ticket belongs to its new
+ * holder — and the split is `buildOrderForwards()`, so the panel and the message cannot disagree
+ * about which links are in which chat. `phone: null` on a target is ordinary: WhatsApp opens its
+ * contact picker instead of a chat.
+ */
+export type OrderWhatsappForwardDto = {
+  targets: ForwardTarget[];
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Meal coupon redemption
 // ─────────────────────────────────────────────────────────────────────────────
@@ -741,3 +762,27 @@ export type MealCouponRedeemDto = {
  * `scanner-screen.tsx`) depends on the two routes never inventing their own reason strings.
  */
 export type MealCouponRedeemForbiddenReason = "REFUNDED" | "WRONG_EVENT" | "BAD_SIGNATURE";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Branding image uploads
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `POST /api/org/logo` and `POST /api/org/event-banner` success body.
+ *
+ * The client only strictly needs `url` — it writes that into the field the organizer was
+ * already editing. `width`/`height` let the control show what was actually stored, which is not
+ * always what was picked: the server contains a large image within a ceiling, so an organizer
+ * who uploads a 4000 px poster should be able to see it landed at 1600.
+ *
+ * **Both are `0` when `sharp` could not be loaded** (`src/lib/blob.ts` degrades to storing the
+ * original bytes on the magic-byte verdict alone). Zero is the honest answer there — the server
+ * genuinely does not know the dimensions — and the control must print nothing rather than
+ * render "0 × 0".
+ */
+export type UploadedImageDto = {
+  url: string;
+  contentType: string;
+  width: number;
+  height: number;
+};
