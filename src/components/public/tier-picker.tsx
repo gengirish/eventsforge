@@ -1,10 +1,35 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { Minus, Plus } from "lucide-react";
 import { formatDateTime } from "@/components/format";
 import type { PaymentMode } from "@prisma/client";
-import { CheckoutForm } from "@/components/public/checkout-form";
+/**
+ * Loaded on demand, not with the page.
+ *
+ * `CheckoutForm` drags in the registration-field renderer, the UPI panel and the checkbox
+ * primitive, and it renders only after somebody clicks through to checkout — which most visitors
+ * to `/e/[slug]` never do. Importing it statically put all of that in the bundle every visitor
+ * downloads, parses and hydrates before the page can respond to anything.
+ *
+ * This is the same rule `razorpay-checkout.ts` already applies to the third-party script, finally
+ * applied to our own code. The download is warmed the moment a tier is picked (`warmCheckout`
+ * below), so by the time anyone presses the button the chunk is normally already there.
+ *
+ * `ssr: false` because it never renders on the server anyway — it is behind an interaction.
+ */
+const CheckoutForm = dynamic(
+  () => import("@/components/public/checkout-form").then((m) => m.CheckoutForm),
+  {
+    ssr: false,
+    loading: () => (
+      <p role="status" className="py-6 text-center text-sm text-[var(--ink-muted)]">
+        Opening checkout&hellip;
+      </p>
+    ),
+  }
+);
 import { priceLabel, quantityRange, type PublicTier } from "@/components/public/model";
 import type { FormFieldDef } from "@/lib/registration-forms";
 import { Button } from "@/components/ui/button";
@@ -93,7 +118,23 @@ export function TierPicker({
     buyable.length > 0 ? quantityRange(buyable[0]).min : 1
   );
 
+  /**
+   * Pull the checkout chunk down as soon as somebody shows intent, without waiting for them to
+   * press the button.
+   *
+   * Picking a tier, or touching the quantity stepper, is the earliest honest signal that this
+   * visitor might actually buy — and it is typically several seconds before they commit. Warming
+   * here turns the dynamic import above from a delay into a no-op at the moment it matters.
+   *
+   * Failure is ignored on purpose: `dynamic()` will request it again when the component renders,
+   * and this must never surface anything to the buyer.
+   */
+  const warmCheckout = useCallback(() => {
+    void import("@/components/public/checkout-form").catch(() => {});
+  }, []);
+
   function selectTier(tier: PublicTier) {
+    warmCheckout();
     setSelectedId(tier.id);
     // Re-clamp: a tier with minPerOrder 2 must not inherit a quantity of 1 from the last one.
     const next = quantityRange(tier);
@@ -266,6 +307,12 @@ export function TierPicker({
             variant="default"
             size="lg"
             className="w-full"
+            // Belt and braces on top of the tier-select warm: a pointer landing on this button
+            // is the last moment before the chunk is actually needed, and on desktop it buys the
+            // whole hover-to-click interval. Both paths are idempotent — the module cache means
+            // the second call costs nothing.
+            onPointerEnter={warmCheckout}
+            onFocus={warmCheckout}
             onClick={() => setCheckingOut(true)}
           >
             Get tickets
