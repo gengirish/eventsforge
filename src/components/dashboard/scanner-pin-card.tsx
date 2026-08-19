@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { KeyRound, Loader2, ScanLine } from "lucide-react";
+import { Check, Copy, KeyRound, Loader2, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/components/api-client";
 import { formatDateTime } from "@/components/format";
@@ -46,6 +46,29 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
   const [justSet, setJustSet] = useState<string | null>(null);
 
   const scanUrl = `/scan/${event.id}`;
+  const [copied, setCopied] = useState(false);
+
+  /**
+   * Copy the ABSOLUTE url, not the path shown on screen.
+   *
+   * The thing an organizer does with this is paste it into a message to door staff, and
+   * `/scan/<id>` is not openable from a phone. `window.location.origin` rather than
+   * NEXT_PUBLIC_APP_URL because the organizer is *on* the origin that works for them — which a
+   * preview deployment or a second domain would not match.
+   */
+  async function copyScanUrl() {
+    const absolute = `${window.location.origin}${scanUrl}`;
+    try {
+      await navigator.clipboard.writeText(absolute);
+      setCopied(true);
+      toast.success("Scanner link copied");
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard access can be refused (insecure origin, permissions). Say so rather than
+      // showing a success state for something that did not happen.
+      toast.error("Could not copy — select the link and copy it by hand");
+    }
+  }
 
   async function save(next: string | null) {
     if (pending) return;
@@ -113,6 +136,49 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
           )}
         </p>
 
+        {/*
+          The scanner address, shown ALWAYS — not only in the one-shot panel below.
+          
+          It used to live solely inside `justSet`, which renders once, immediately after a PIN is
+          saved, and is gone on the next navigation. So an organizer who set the PIN yesterday had
+          no way to find the scanner today: the event id appears nowhere else in the dashboard,
+          and `/scan` cannot be browsed to without one. The PIN is unrecoverable by design; the
+          *address* never needed to be, and treating them as one secret hid the half that is not.
+        */}
+        <div className="space-y-2 rounded-[var(--radius-base)] border border-[var(--line)] p-3">
+          <p className="flex items-center gap-2 text-sm font-medium">
+            <ScanLine className="size-4" aria-hidden />
+            Scanner address
+          </p>
+          <p className="text-sm text-ink-muted">
+            Open this on the door phone, then enter the PIN. Same link every time — it is the
+            event id, not a secret, and it admits nobody on its own.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="min-w-0 flex-1 truncate rounded-[var(--radius-base)] bg-[var(--surface-sunk)] px-2 py-1 font-mono text-sm">
+              {scanUrl}
+            </code>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void copyScanUrl()}
+            >
+              {copied ? (
+                <Check className="size-4" aria-hidden />
+              ) : (
+                <Copy className="size-4" aria-hidden />
+              )}
+              {copied ? "Copied" : "Copy link"}
+            </Button>
+            <Button asChild variant="ghost" size="sm">
+              <a href={scanUrl} target="_blank" rel="noopener noreferrer">
+                Open
+              </a>
+            </Button>
+          </div>
+        </div>
+
         {justSet ? (
           // The one place this value will ever be visible. See the module comment.
           <div className="border-2 border-positive bg-surface p-4">
@@ -122,10 +188,6 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
               have to set a new one.
             </p>
             <p className="mt-3 font-mono text-3xl tracking-[0.3em]">{justSet}</p>
-            <p className="mt-3 flex items-center gap-2 text-sm text-ink-muted">
-              <ScanLine className="size-4" aria-hidden />
-              Scanner: <span className="font-mono">{scanUrl}</span>
-            </p>
           </div>
         ) : null}
 

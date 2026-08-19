@@ -94,3 +94,99 @@ export function mapsDirectionsUrl(place: MapPlace): string | null {
   if (!q) return null;
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(q)}`;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Reading a dropped pin
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Coordinates pulled out of whatever an organizer pasted.
+ *
+ * **Why this exists.** `venueQuery()` above already prefers `latitude,longitude` over the address
+ * text, because a typed venue name is a search string and Google resolves it to whatever it
+ * thinks you meant — which for "Artillery Centre" is not necessarily the gate your attendees
+ * should walk to. The accurate path was reachable from the database and the API and from nowhere
+ * a human could touch: the event form had no coordinate inputs at all. This is the parser that
+ * closes that, so pasting a pin is as easy as typing a name and strictly more precise.
+ *
+ * Deliberately pure and offline. Resolving an address to coordinates is a billed Geocoding call
+ * and a network dependency on a form submit; reading numbers that are *already in the URL* is
+ * neither, and it keeps the "directions link is keyless and always renders" property this module
+ * is built around.
+ */
+export type ParsedPin =
+  | { ok: true; latitude: number; longitude: number }
+  /** A short link. It carries no coordinates — only the server it redirects to knows them. */
+  | { ok: false; reason: "SHORTLINK" }
+  | { ok: false; reason: "NO_COORDINATES" };
+
+/** `maps.app.goo.gl/…` and `goo.gl/maps/…` — what the Share button on a phone produces. */
+const SHORT_LINK = /(?:maps\.app\.goo\.gl|goo\.gl\/maps)\//i;
+
+/**
+ * Latitude then longitude, the order every Google URL uses. Bounded here rather than only in Zod
+ * so an impossible pair is refused at the point of paste, where the organizer can still see what
+ * they pasted.
+ *
+ * **A transposed pair is NOT detectable this way, and pretending otherwise would be worse than
+ * saying so.** Swapping an Indian venue's coordinates gives `78.4867, 17.385` — a latitude in
+ * Svalbard and a longitude in the Indian Ocean. Both are inside the valid ranges. What guards
+ * against it is the form echoing the parsed numbers back before they are saved; a plausibility
+ * check against the event's own city is the honest fix if that ever proves insufficient.
+ */
+function coords(lat: number, lng: number): ParsedPin {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { ok: false, reason: "NO_COORDINATES" };
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return { ok: false, reason: "NO_COORDINATES" };
+  }
+  // Six decimals is ~11cm. More is noise, and it makes the stored value look more precise than
+  // the pin ever was.
+  return { ok: true, latitude: round6(lat), longitude: round6(lng) };
+}
+
+function round6(n: number): number {
+  return Math.round(n * 1e6) / 1e6;
+}
+
+/**
+ * Pull coordinates out of a Google Maps link, or accept a bare `lat, lng`.
+ *
+ * The forms below are the ones Google actually emits, in the order they are worth trying:
+ *
+ *   1. `!3d<lat>!4d<lng>`   — the place record inside a full desktop URL. The most trustworthy,
+ *                             because it is the *place's* location rather than the map's centre.
+ *   2. `@<lat>,<lng>,17z`   — the viewport centre. Present on nearly every desktop URL, and close
+ *                             enough, but it moves when the user pans before copying.
+ *   3. `?q=` / `?query=` / `?destination=` — set when a link was built for a specific point.
+ *   4. a bare `17.385, 78.486` typed or pasted by hand.
+ *
+ * A short link is reported as its own case rather than as a failure, because the fix an organizer
+ * needs ("open it, then copy the address bar") is completely different from "that is not a map
+ * link". Following the redirect ourselves would work and is deliberately not done here: it puts
+ * an outbound request to Google on a form submit, and this module's whole posture is that the
+ * map is optional and the directions link must never depend on a network call of ours.
+ */
+export function parseMapsLocation(input: string): ParsedPin {
+  const raw = input.trim();
+  if (!raw) return { ok: false, reason: "NO_COORDINATES" };
+
+  if (SHORT_LINK.test(raw)) return { ok: false, reason: "SHORTLINK" };
+
+  // 1. The place record.
+  const place = raw.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+  if (place) return coords(Number(place[1]), Number(place[2]));
+
+  // 2. The viewport centre.
+  const at = raw.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+  if (at) return coords(Number(at[1]), Number(at[2]));
+
+  // 3. An explicit query point. `loc:` is a legacy prefix Google still accepts.
+  const query = raw.match(/[?&](?:q|query|destination|ll)=(?:loc:)?(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/i);
+  if (query) return coords(Number(query[1]), Number(query[2]));
+
+  // 4. Typed by hand. Anchored, so a stray number inside prose is not mistaken for a location.
+  const bare = raw.match(/^(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (bare) return coords(Number(bare[1]), Number(bare[2]));
+
+  return { ok: false, reason: "NO_COORDINATES" };
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { parseMapsLocation } from "@/lib/maps";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { EventCategory, PaymentMode } from "@prisma/client";
@@ -48,6 +49,8 @@ type Draft = {
   city: string;
   venueName: string;
   venueAddress: string;
+  /** What the organizer pasted. Kept as typed so the field does not rewrite itself under them. */
+  mapPin: string;
   timezone: string;
   startsAt: string;
   endsAt: string;
@@ -65,6 +68,10 @@ function draftFrom(event: EventWithPaymentMode | undefined, orgDefaultPaymentMod
     city: event?.city ?? "",
     venueName: event?.venueName ?? "",
     venueAddress: event?.venueAddress ?? "",
+    mapPin:
+      event?.latitude != null && event?.longitude != null
+        ? `${event.latitude}, ${event.longitude}`
+        : "",
     timezone,
     startsAt: event ? isoToZonedInput(event.startsAt, timezone) : "",
     endsAt: event ? isoToZonedInput(event.endsAt, timezone) : "",
@@ -102,6 +109,43 @@ export function EventForm({
 
   // Straight from the runtime's own tz database, which is exactly what `timezoneSchema`
   // validates against — so anything offered here is something the API will accept.
+  /**
+   * The pasted pin, parsed on every keystroke.
+   *
+   * `null` when the field is empty, which is the ordinary case and not an error — the address
+   * text still works, it is just less precise.
+   */
+  const pin = useMemo(
+    () => (draft.mapPin.trim() ? parseMapsLocation(draft.mapPin) : null),
+    [draft.mapPin]
+  );
+
+  /**
+   * What to say about it. A short link gets its own sentence on purpose: the fix an organizer
+   * needs there ("open it, then copy the address bar") has nothing in common with "that is not a
+   * map link", and one generic error would send them round the same loop twice.
+   */
+  const pinFeedback = useMemo((): { tone: "ok" | "warn"; message: string } | null => {
+    if (!pin) return null;
+    if (pin.ok) {
+      return {
+        tone: "ok",
+        message: `Pin read: ${pin.latitude}, ${pin.longitude} — attendees get directions to this exact point.`,
+      };
+    }
+    if (pin.reason === "SHORTLINK") {
+      return {
+        tone: "warn",
+        message:
+          "That is a short link, and it does not carry the location. Open it once, then copy the full address from the browser bar.",
+      };
+    }
+    return {
+      tone: "warn",
+      message: "No coordinates in that. Paste a Google Maps link, or type latitude, longitude.",
+    };
+  }, [pin]);
+
   const zones = useMemo(() => {
     try {
       return Intl.supportedValuesOf("timeZone");
@@ -141,6 +185,10 @@ export function EventForm({
       city: draft.city,
       venueName: draft.venueName.trim(),
       venueAddress: draft.venueAddress.trim(),
+      // Null when the field is empty, so clearing the pin genuinely clears it rather than
+      // leaving whichever coordinates were saved last.
+      latitude: pin?.ok ? pin.latitude : null,
+      longitude: pin?.ok ? pin.longitude : null,
       timezone: draft.timezone,
       startsAt: startsAt!,
       endsAt: endsAt!,
@@ -294,6 +342,44 @@ export function EventForm({
               />
             </Field>
           </div>
+
+          {/*
+            A dropped pin, which beats a typed venue name.
+            
+            `venueQuery()` already prefers coordinates over the address text — a name is a search
+            string, and Google resolves "Artillery Centre" to whatever it decides that means,
+            which need not be the gate attendees should walk to. Until now the preference was
+            unreachable: the API and the schema took latitude/longitude and no form offered them.
+            
+            Parsed as you type, offline. Geocoding an address would be a billed call and a network
+            dependency on submit; reading numbers already present in a pasted URL is neither.
+          */}
+          <Field
+            id="event-map-pin"
+            label="Google Maps pin"
+            hint="Paste a Google Maps link, or type 17.385, 78.486. Optional — the address is used when this is empty."
+            error={fieldErrors.mapPin}
+          >
+            <Input
+              {...fieldA11y("event-map-pin", false, fieldErrors.mapPin)}
+              value={draft.mapPin}
+              onChange={(e) => set("mapPin", e.target.value)}
+              placeholder="https://www.google.com/maps/place/..."
+              disabled={pending}
+            />
+          </Field>
+          {pinFeedback ? (
+            <p
+              className={
+                pinFeedback.tone === "ok"
+                  ? "text-sm text-[var(--positive)]"
+                  : "text-sm text-[var(--warning)]"
+              }
+              role="status"
+            >
+              {pinFeedback.message}
+            </p>
+          ) : null}
 
           <Field
             id="event-timezone"
