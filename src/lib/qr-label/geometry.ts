@@ -27,12 +27,12 @@
  */
 
 /** Bump when any number below moves. Part of the cache key at the call sites. */
-export const LAYOUT_VERSION = "qr-label-1";
+export const LAYOUT_VERSION = "qr-label-2";
 
 /** Light margin either side of the symbol, in modules. ISO/IEC 18004. Not negotiable. */
 export const QUIET = 4;
 
-/** Pixels per module. 12 → 540×660 for the wallet page, 8 → 360×440 for email. */
+/** Pixels per module. 12 → 540×684 for the wallet page, 8 → 360×456 for email. */
 export type LabelScale = 8 | 12;
 
 /**
@@ -43,12 +43,21 @@ const RULE_Y = 5; // BASE + 5 — a hairline, the first ink under the symbol
 const TITLE_BASELINE = 7.6; // BASE + 7.6
 const STAMP_BASELINE = 10.0; // BASE + 10.0
 const IDENT_BASELINE = 12.1; // BASE + 12.1
-const CANVAS_BOTTOM = 14; // BASE + 14 — descender room plus a matching outer margin
+const BRAND_BASELINE = 14.1; // BASE + 14.1 — the platform credit, one clear line below the data
+const CANVAS_BOTTOM = 16; // BASE + 16 — descender room plus a matching outer margin
 
-/** Type sizes in modules. Ratios chosen so line 1 reads as a title and 2/3 as data. */
+/**
+ * Type sizes in modules. Ratios chosen so line 1 reads as a title and 2/3 as data.
+ *
+ * `BRAND_SIZE` is the smallest on the plate and drawn in grey, deliberately: the credit is the
+ * only line here that is not about *this ticket*, and it must never compete with the code a
+ * door operator retypes. It is still real ink at U=8 (9.2 px) rather than a hairline nobody can
+ * read on the email attachment.
+ */
 const TITLE_SIZE = 2.1;
 const STAMP_SIZE = 1.6;
 const IDENT_SIZE = 1.5;
+const BRAND_SIZE = 1.15;
 
 /** Left/right inset for the rule and the caption, in modules. Aligns with the quiet zone. */
 const INSET = 4;
@@ -81,6 +90,8 @@ export type LabelGeometry = {
   title: CaptionLine;
   stamp: CaptionLine;
   ident: CaptionLine;
+  /** The platform credit. Constant text, so nothing about it varies per ticket. */
+  brand: CaptionLine;
 };
 
 /**
@@ -113,5 +124,6 @@ export function layoutFor(modules: number, unit: LabelScale): LabelGeometry {
     title: { font: "title", baseline: (base + TITLE_BASELINE) * unit, size: TITLE_SIZE * unit },
     stamp: { font: "mono", baseline: (base + STAMP_BASELINE) * unit, size: STAMP_SIZE * unit },
     ident: { font: "mono", baseline: (base + IDENT_BASELINE) * unit, size: IDENT_SIZE * unit },
+    brand: { font: "title", baseline: (base + BRAND_BASELINE) * unit, size: BRAND_SIZE * unit },
   };
 }

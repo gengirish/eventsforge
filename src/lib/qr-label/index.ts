@@ -5,7 +5,7 @@ import { composeTicketQrSvg, type TicketLabel } from "./svg";
 
 export { LAYOUT_VERSION, QUIET, layoutFor } from "./geometry";
 export type { LabelScale, LabelGeometry } from "./geometry";
-export { composeTicketQrSvg, coverableSubset, fitToWidth, coversText } from "./svg";
+export { composeTicketQrSvg, coverableSubset, fitToWidth, coversText, PLATFORM_CREDIT } from "./svg";
 export type { TicketLabel, ComposedSvg } from "./svg";
 export { loadLabelFonts } from "./fonts";
 export { clearQrLabelCache, qrLabelCacheSize } from "./cache";
@@ -38,9 +38,9 @@ export { clearQrLabelCache, qrLabelCacheSize } from "./cache";
  * invisible — it looks identical to the feature never having shipped.
  */
 
-/** Wallet page: 12 px per module → 540×660 for a 37-module symbol. */
+/** Wallet page: 12 px per module → 540×684 for a 37-module symbol. */
 const WEB_SCALE: LabelScale = 12;
-/** Email attachment: 8 px per module → 360×440. Every byte is multiplied by ticket count. */
+/** Email attachment: 8 px per module → 360×456. Every byte is multiplied by ticket count. */
 const EMAIL_SCALE: LabelScale = 8;
 
 export type RenderedPng = LabelledPng;

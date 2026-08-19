@@ -5,11 +5,15 @@ import { layoutFor, type CaptionLine, type LabelGeometry, type LabelScale } from
 import { loadLabelFonts, type LabelFonts } from "./fonts";
 
 /**
- * The three lines under the symbol.
+ * The three *ticket* lines under the symbol.
  *
  * This is the *single definition of the caption*: the wallet page and the ticket email build
  * one of these and hand it to the same renderer, so the two surfaces cannot drift into
  * saying different things about the same ticket.
+ *
+ * A fourth line — the platform credit — is drawn under these and is deliberately **not** a
+ * field here: it is constant ink, identical on every plate, and nothing a caller supplies may
+ * change it. See `PLATFORM_CREDIT`.
  */
 export type TicketLabel = {
   /** Line 1 — the event title. */
@@ -226,6 +230,44 @@ export function coverableSubset(font: Font, text: string): string {
  */
 const IDENT_SEPARATOR = " · ";
 
+/* ────────────────────────────── the platform credit ───────────────────────── */
+
+/**
+ * Line 4: who made the thing you are holding.
+ *
+ * **Baked into the pixels, like everything else on this plate, and for the same reason.** The
+ * product tells people to screenshot the QR and keep it, so the image spends most of its life
+ * away from the page and the email that carried it. Branding placed *beside* the image — a
+ * caption on `/t/[token]`, a footer in the mail — is exactly the ink that does not survive that
+ * trip, which is the argument `src/lib/qr-label/` already makes about the attendee's own name.
+ *
+ * Three properties, each chosen against something specific:
+ *
+ * **It is not a `TicketLabel` field.** An organizer-supplied string in this slot would be a
+ * free-text line rendered onto a credential, and the plate has no room for the question of who
+ * is allowed to write there. It is a module constant; callers cannot reach it.
+ *
+ * **It is the smallest type on the plate and it is grey.** DESIGN.md §7.1 gives the QR plate to
+ * the scanner rather than to the brand, and the rule survives here: this line must never take
+ * attention from `Ticket.code`, which is what a door operator retypes when a camera will not
+ * focus. Grey ink at 1.15 modules is legible and subordinate.
+ *
+ * **It still goes through the coverage gate.** ASCII in a Latin-1 subset cannot fail today, but
+ * the check costs nothing and the alternative is our own name being the one string on the plate
+ * that could reach a PNG as `.notdef` — the exact failure `truncationMark()` exists to prevent
+ * for the ellipsis.
+ */
+export const PLATFORM_CREDIT = "Powered by IntelliForge";
+
+/**
+ * The credit's ink. Grey, not black: subordinate to every line above it.
+ *
+ * Light enough to read as a footer, dark enough to survive the 16-colour palette quantization
+ * in `index.ts` — a lighter value gets collapsed toward the white plate and the line disappears
+ * on the email attachment, where it is drawn at 9.2 px.
+ */
+const BRAND_INK = "#7a7a7a";
+
 /**
  * Line 3, filtered **per segment** rather than per line.
  *
@@ -342,6 +384,7 @@ export function composeTicketQrSvg(
   const { width, height, unit } = geometry;
 
   const lines = captionLines(label, geometry, fonts);
+  const brand = brandLine(geometry, fonts);
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
@@ -357,9 +400,31 @@ export function composeTicketQrSvg(
     `<rect x="${n(geometry.rule.x)}" y="${n(geometry.rule.y)}" width="${n(geometry.rule.width)}" ` +
     `height="${n(geometry.rule.height)}" fill="#c9c9c9"/>` +
     `<g fill="#000000">${lines}</g>` +
+    // Its own group, and the only *type* on the plate that is not black: the credit is a
+    // different class of statement from the three lines above it, and the fill says so
+    // without needing a second rule or a box.
+    `<g fill="${BRAND_INK}">${brand}</g>` +
     `</svg>`;
 
   return { svg, width, height };
+}
+
+/**
+ * The credit, measured and fitted like any other line.
+ *
+ * `fitToWidth` rather than a trusted constant: the canvas is `(N + 8)` modules wide and `N` is
+ * whatever the payload encodes to, so a short payload at the email scale gives a narrower plate
+ * than the one this string was eyeballed against. It fits at every version we render today; the
+ * fit call is what keeps that true rather than assumed.
+ */
+function brandLine(geometry: LabelGeometry, fonts: LabelFonts): string {
+  const text = coverableSubset(fonts.title, PLATFORM_CREDIT);
+  return textGroup(
+    fonts.title,
+    fitToWidth(fonts.title, text, geometry.brand.size, geometry.textMaxWidth),
+    geometry.brand,
+    geometry.textX
+  );
 }
 
 function captionLines(label: TicketLabel, geometry: LabelGeometry, fonts: LabelFonts): string {

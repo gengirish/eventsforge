@@ -37,6 +37,12 @@ opacity, because it is scanned at a venue door in daylight by a cheap camera, an
 dark translucent surface is a QR that fails when it matters most. Brand yields to the scanner
 exactly once, and this is where.
 
+The plate does carry one piece of brand: `Powered by IntelliForge`, baked into the PNG under the
+three ticket lines (`src/lib/qr-label/`). That is not a walk-back of the rule — it is set in the
+smallest type on the plate and in grey (`#7a7a7a`), it never touches the symbol or its quiet
+zone, and it exists because the image is meant to be screenshotted and forwarded, where a page
+footer cannot follow it. Anything louder than that here is wrong.
+
 ## 2. Colour Palette and Roles
 
 | Token | Value | Role |
