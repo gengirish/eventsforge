@@ -456,11 +456,22 @@ QRs → drop. `signTicketQr()` returns `null` rather than throwing when no key i
 
 ### The labelled QR — the caption is in the pixels, not the page
 
-`src/lib/qr-label/` renders the QR with three lines under it — event title, `SAT 05 SEPT ·
-09:30 IST`, `attendee · tier · code` — **baked into the PNG bytes**. Both surfaces use it:
-`/t/[token]` (U=12 → 540×660) and the ticket email (U=8 → 360×440). The reason it is in the
-image rather than beside it is that the page already tells people to screenshot the QR, and a
-bare square that has left its page identifies nothing.
+`src/lib/qr-label/` renders the QR with four lines under it — event title, `SAT 05 SEPT ·
+09:30 IST`, `attendee · tier · code`, and `Powered by IntelliForge` — **baked into the PNG
+bytes**. Both surfaces use it: `/t/[token]` (U=12 → 540×684) and the ticket email
+(U=8 → 360×456). The reason it is in the image rather than beside it is that the page already
+tells people to screenshot the QR, and a bare square that has left its page identifies nothing.
+
+**The credit is constant ink, not a `TicketLabel` field.** `PLATFORM_CREDIT` is a module
+constant in `svg.ts`, so no caller — organizer input included — can write a free-text line onto
+a credential. It is the smallest type on the plate and the only non-black ink on it (`#7a7a7a`),
+because DESIGN.md §7.1 gives this plate to the scanner: the credit must never compete with
+`Ticket.code`, which is what a door operator retypes when a camera will not focus. Branding
+placed *beside* the image — a line on `/t/[token]`, a footer in the mail — is exactly the ink
+that does not survive the screenshot, which is the same argument the attendee's own name is
+baked in for. Adding a line moved `CANVAS_BOTTOM` from 14 to 16 modules, hence the new heights
+above and `LAYOUT_VERSION = "qr-label-2"` (it is in the render cache key, so old pixels are
+never served against a new layout).
 
 **The SVG contains only `<rect>` and `<path>` — never `<text>`.** An SVG with `<text>` sends
 librsvg through pango/fontconfig, whose family matching is fuzzy: an unresolvable font renders
@@ -486,7 +497,7 @@ Three numbers are load-bearing, and all three have a test that fails if they mov
   pixels inside the symbol band — a decode test is far too tolerant to catch this. **The plain-QR
   fallbacks use `scale:` (px per module), never `width:`** — a pixel width is integer-clean only
   at one symbol version, and `width: 540` silently becomes 11.02 px/module at N=41.
-- **The email `<img>` is 232×284, derived from the returned dimensions, not hardcoded.** The
+- **The email `<img>` is 232×294, derived from the returned dimensions, not hardcoded.** The
   canvas grew from 39 to 45 modules, so leaving it at `width="200"` would shrink the symbol from
   190 to 164 CSS px — a 14% scannability regression in the surface that matters most.
 

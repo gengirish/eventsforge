@@ -192,7 +192,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
           url: `${base}/t/${t.token}`,
           label: `${t.attendeeName} · ${t.ticketType.name} · ${t.code}`,
           cid: qr?.contentId ?? null,
-          // The rendered PNG's own dimensions — labelled (360×440) or the square fallback
+          // The rendered PNG's own dimensions — labelled (360×456) or the square fallback
           // (315×315 at today's module count) — so `renderHtml` can scale the `<img>`
           // correctly instead of assuming one fixed shape for both branches.
           qrWidth: qr?.width ?? null,
@@ -487,8 +487,8 @@ async function renderQrPart(
  * an email carrying an unverifiable code would be worse than one carrying none.
  *
  * The label lives one level up — `renderLabelledQrPng()` bakes a three-line caption (title,
- * date, `{attendee} · {tier} · {code}`) into the PNG bytes, so a forwarded or saved image still
- * identifies itself. This module builds the `TicketLabel` from data the caller already has (no
+ * date, `{attendee} · {tier} · {code}`) plus the platform credit into the PNG bytes, so a
+ * forwarded or saved image still identifies itself and still says who issued it. This module builds the `TicketLabel` from data the caller already has (no
  * Prisma select widening needed) and never sees `TICKET_SIGNING_SECRET` itself — it hands the
  * already-signed payload to `qr-label`, which only ever sees the finished string.
  *
@@ -656,7 +656,7 @@ function renderHtml(v: {
     .map((l) => {
       /*
        * The `<img>` box, scaled from the PNG's *actual* rendered dimensions rather than
-       * hardcoded — the labelled renderer's canvas (360×440 at email scale) is not square, and
+       * hardcoded — the labelled renderer's canvas (360×456 at email scale) is not square, and
        * the plain-QR fallback (315×315 at today's module count) is. A fixed
        * `width="200" height="200")` would either
        * squash the labelled image's caption band or, left at the old 200px square, shrink the

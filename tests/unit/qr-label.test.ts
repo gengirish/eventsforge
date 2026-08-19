@@ -36,6 +36,7 @@ import {
   loadLabelFonts,
   renderLabelledQrDataUri,
   renderLabelledQrPng,
+  PLATFORM_CREDIT,
   type TicketLabel,
 } from "@/lib/qr-label";
 
@@ -485,13 +486,81 @@ describe("truncation", () => {
   });
 });
 
+describe("the platform credit", () => {
+  /**
+   * The band below the ticket lines: everything under line 3's descenders. Measured from the
+   * geometry rather than guessed, so it moves with the layout instead of pinning it.
+   */
+  const brandBandTop = (geometry: ReturnType<typeof layoutFor>) =>
+    Math.ceil(geometry.ident.baseline + geometry.ident.size * 0.35);
+
+  async function bandInk(png: Buffer, top: number): Promise<{ pixels: number; darkest: number }> {
+    const { data, info } = await sharp(png).greyscale().raw().toBuffer({ resolveWithObject: true });
+    let pixels = 0;
+    let darkest = 255;
+    for (let y = top; y < info.height; y++) {
+      for (let x = 0; x < info.width; x++) {
+        const v = data[y * info.width * info.channels + x * info.channels];
+        if (v < 250) {
+          pixels++;
+          darkest = Math.min(darkest, v);
+        }
+      }
+    }
+    return { pixels, darkest };
+  }
+
+  it("draws the credit as its own line, in the geometry's brand slot", () => {
+    const { svg } = composeTicketQrSvg(PAYLOAD, label(), 12);
+    const ink = captionGlyphs(svg, GEOMETRY.brand.baseline);
+    expect(ink).not.toBeNull();
+    // One path per glyph with an outline — spaces have none, so this is a floor, not a count.
+    expect(ink!.length).toBeGreaterThan(15);
+  });
+
+  it("is constant ink: the same credit whatever the ticket says", () => {
+    const a = captionGlyphs(composeTicketQrSvg(PAYLOAD, label(), 12).svg, GEOMETRY.brand.baseline);
+    const b = captionGlyphs(
+      composeTicketQrSvg(PAYLOAD, label({ title: "अमित का उत्सव", ident: "", stamp: "" }), 12).svg,
+      GEOMETRY.brand.baseline
+    );
+    // Not a `TicketLabel` field, so no caller — organizer input included — can move it.
+    expect(a).toEqual(b);
+    expect(a!.length).toBeGreaterThan(0);
+  });
+
+  it("reaches real pixels at both scales, and stays grey rather than black", async () => {
+    for (const scale of [12, 8] as const) {
+      const geometry = layoutFor(MODULES, scale);
+      const rendered = await renderLabelledQrPng(PAYLOAD, label(), scale);
+      const { pixels, darkest } = await bandInk(rendered!.png, brandBandTop(geometry));
+
+      // Real ink, not a hairline the 16-colour palette quantized away — the email scale
+      // (9.2 px type) is the one that would lose it first.
+      expect(pixels).toBeGreaterThan(scale === 12 ? 400 : 150);
+      // Grey, not black: DESIGN.md §7.1 gives this plate to the scanner, and the credit must
+      // not read as loudly as the ticket code above it.
+      expect(darkest).toBeGreaterThan(40);
+      expect(darkest).toBeLessThan(200);
+    }
+  });
+
+  it("says what it says, and the payload still says nothing about it", async () => {
+    expect(PLATFORM_CREDIT).toBe("Powered by IntelliForge");
+    const rendered = await renderLabelledQrPng(PAYLOAD, label(), 12);
+    // The credit is in the pixels, never in the symbol: what a scanner reads is unchanged.
+    await expect(decode(rendered!.png)).resolves.toEqual([PAYLOAD]);
+  });
+});
+
 describe("geometry and the public API", () => {
-  it("is 540×660 at U=12 and 360×440 at U=8 for a 37-module symbol", async () => {
+  it("is 540×684 at U=12 and 360×456 at U=8 for a 37-module symbol", async () => {
     expect(MODULES).toBe(37);
     const web = await renderLabelledQrPng(PAYLOAD, label(), 12);
     const email = await renderLabelledQrPng(PAYLOAD, label(), 8);
-    expect([web!.width, web!.height]).toEqual([540, 660]);
-    expect([email!.width, email!.height]).toEqual([360, 440]);
+    // The caption band is four lines deep: three about this ticket, then the platform credit.
+    expect([web!.width, web!.height]).toEqual([540, 684]);
+    expect([email!.width, email!.height]).toEqual([360, 456]);
     expect(web!.png.subarray(1, 4).toString("latin1")).toBe("PNG");
   });
 

@@ -45,7 +45,8 @@ import { HelpLink } from "@/components/help/help-link";
  * the replay defence catches — but not a URL that lets you keep re-showing their ticket.
  *
  * The *image* is a different question, and the answer changed. Its caption is baked into the
- * PNG bytes (`src/lib/qr-label/`) and names the attendee, the tier and the ticket code,
+ * PNG bytes (`src/lib/qr-label/`) and names the attendee, the tier, the ticket code and the
+ * platform that issued it,
  * because we tell people to screenshot this page and a bare square that has left it identifies
  * nothing. So forwarding the PNG leaks a name where it used to leak an opaque id. That is the
  * feature, not an oversight, and it hands over no capability the symbol did not already carry:
@@ -156,7 +157,7 @@ export default async function TicketPage({ params }: Props) {
                   No `p-3` any more: the quiet zone is inside the image now, so CSS padding
                   would only fatten the white plate — and padding does not travel with a
                   screenshot, which is where the image spends most of its life. Not square
-                  either. The caption band makes it 540×660, and a fixed `size-*` box would
+                  either. The caption band makes it 540×684, and a fixed `size-*` box would
                   squash it; the intrinsic dimensions come straight off the render so the
                   layout does not jump as it decodes.
 
