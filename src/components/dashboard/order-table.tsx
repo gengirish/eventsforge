@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { formatDate, formatDateTime, formatPaise } from "@/components/format";
 import { OrderStatusBadge } from "@/components/dashboard/states";
+import { OrderRowLink } from "@/components/dashboard/order-row-link";
 import { ResendButton } from "@/components/dashboard/resend-button";
 import { WhatsappButton } from "@/components/dashboard/whatsapp-button";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +21,10 @@ import type { OrderListItem } from "@/components/dashboard/data";
  * Dates render DD/MM/YYYY in `Asia/Kolkata` (CLAUDE.md conventions) — orders are an internal
  * ops surface, not an attendee-facing one, so there is no per-event timezone to honour here the
  * way `EventTable` honours each event's own zone.
+ *
+ * The whole row opens the order (`OrderRowLink`), and the reference in the first cell stays a
+ * real link — the row affordance is for the pointer, the link is what keyboard, right-click and
+ * "copy link address" use. See `OrderRowLink` for why the row is not itself the link.
  */
 
 const IST = "Asia/Kolkata";
@@ -50,7 +55,7 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
         </TableHeader>
         <TableBody>
           {orders.map((order) => (
-            <TableRow key={order.id}>
+            <OrderRowLink key={order.id} orderId={order.id}>
               <TableCell className="font-mono text-sm">
                 <Link
                   href={`/dashboard/orders/${order.id}`}
@@ -118,7 +123,7 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                   </div>
                 )}
               </TableCell>
-            </TableRow>
+            </OrderRowLink>
           ))}
         </TableBody>
       </Table>

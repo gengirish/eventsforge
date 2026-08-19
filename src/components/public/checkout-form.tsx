@@ -9,6 +9,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
+import { WhatsappShareLink } from "@/components/whatsapp-share-link";
+import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
 import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout-panel";
 
 /**
@@ -77,6 +79,8 @@ export function CheckoutForm({
   fields,
   unsupported,
   timezone,
+  eventWhen,
+  eventWhere,
   paymentMode,
   unitPricePaise,
   onCancel,
@@ -92,6 +96,11 @@ export function CheckoutForm({
   /** The event's own IANA zone — passed through to the UPI panel so the hold deadline reads in
    * the venue's clock, not the viewer's. */
   timezone: string;
+  /** Already formatted on the server, in the event's own timezone — a date assembled in a
+   *  browser reads in the viewer's clock, and this string goes into a message the buyer keeps. */
+  eventWhen: string;
+  /** Venue and city, or "Online". Null when there is genuinely nothing to say. */
+  eventWhere: string | null;
   /** The event's rail, and the price of what is in the cart. Used for exactly one thing: deciding
    *  whether it is worth fetching the Razorpay script before the buyer commits. */
   paymentMode: PaymentMode;
@@ -122,6 +131,9 @@ export function CheckoutForm({
   const [step, setStep] = useState<Step>("details");
   const [error, setError] = useState<string | null>(null);
   const [reference, setReference] = useState<string | null>(null);
+  /** The tickets the confirm response just handed back, so this screen can give the buyer their
+   *  ticket rather than only promising an email. */
+  const [issued, setIssued] = useState<ConfirmTicketDto[]>([]);
   const [buyerEmail, setBuyerEmail] = useState("");
   const [upiHold, setUpiHold] = useState<{ orderId: string; expiresAt: string; upi: UpiHold } | null>(
     null
@@ -202,9 +214,69 @@ export function CheckoutForm({
             Order reference <span className="numeric font-bold text-[var(--ink)]">{reference}</span>
           </p>
         ) : null}
+
+        {/*
+          The ticket itself, here, now — not only a promise that an email is coming.
+
+          `delivered` on the confirm response is best-effort by design: mail bounces, lands in
+          spam, or is simply slow, and a buyer who paid and got nothing has had no recourse but
+          the "check spam" line below. Handing over the link at the moment of purchase is the
+          fix, and forwarding it to their own WhatsApp is what makes it survive — a chat is
+          where people look for a thing they need at a gate, and a tab is not.
+
+          Rendered only when the confirm response carried tickets. An older response, or a rail
+          that mints nothing yet, degrades to exactly the panel that was here before.
+        */}
+        {issued.length > 0 ? (
+          <div className="space-y-3 border-t border-[color-mix(in_oklch,var(--positive),transparent_70%)] pt-3">
+            <ul className="space-y-1">
+              {issued.map((t) => (
+                <li key={t.code} className="text-sm">
+                  <a
+                    href={t.path}
+                    className="font-semibold text-[var(--ink)] underline underline-offset-4"
+                  >
+                    {issued.length === 1 ? "Open your ticket" : `Open ${t.attendeeName}'s ticket`}
+                  </a>{" "}
+                  <span className="numeric text-[var(--ink-muted)]">{t.code}</span>
+                </li>
+              ))}
+            </ul>
+
+            {/*
+              One message carrying every ticket on the order, built by `whatsappShareText()` —
+              the same single definition the wallet page and the organizer's forward button use,
+              so the three surfaces cannot describe one ticket three ways.
+            */}
+            <WhatsappShareLink
+              eventTitle={eventTitle}
+              when={eventWhen}
+              place={eventWhere}
+              tickets={issued.map((t) => ({
+                attendeeName: t.attendeeName,
+                tierName: t.tierName,
+                code: t.code,
+                path: t.path,
+              }))}
+              label={
+                issued.length === 1
+                  ? "Send my ticket to WhatsApp"
+                  : `Send all ${issued.length} tickets to WhatsApp`
+              }
+              ariaLabel={`Forward your ticket for ${eventTitle} to WhatsApp`}
+              size="sm"
+            />
+            <p className="text-xs text-[var(--ink-faint)]">
+              Opens WhatsApp with the message written. Pick yourself to keep it in your chats —
+              it is the easiest place to find at the gate.
+            </p>
+          </div>
+        ) : null}
+
         <p className="text-xs text-[var(--ink-faint)]">
-          No email after a few minutes? Check spam, then contact the organizer with the
-          reference above.
+          No email after a few minutes? Check spam
+          {issued.length > 0 ? " — your ticket link above works either way" : ""}, then contact
+          the organizer with the reference above.
         </p>
       </div>
     );
@@ -322,6 +394,10 @@ export function CheckoutForm({
         return;
       }
 
+      // Present on every success path, including the one where the webhook settled the order
+      // first. Defaulted rather than assumed: an older server, or a delivery-only response,
+      // must degrade to the email-only panel instead of throwing on the buyer's success screen.
+      setIssued(Array.isArray(confirmed.data?.tickets) ? confirmed.data.tickets : []);
       setStep("done");
     } catch {
       setError("Something went wrong. Check your connection and try again.");

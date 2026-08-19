@@ -47,6 +47,15 @@ export const dynamic = "force-dynamic";
 const CONFIRM_RATE_LIMIT = 20;
 const CONFIRM_RATE_WINDOW_MS = 60_000;
 
+/** One issued ticket, as the buyer's own browser needs it. */
+export type ConfirmTicketDto = {
+  /** Root-relative `/t/<token>`. */
+  path: string;
+  code: string;
+  attendeeName: string;
+  tierName: string;
+};
+
 type ConfirmDto = {
   orderId: string;
   reference: string;
@@ -56,7 +65,52 @@ type ConfirmDto = {
   alreadyPaid: boolean;
   /** Best-effort. A delivery failure never un-pays an order — it lands in Order.deliveryError. */
   delivered: boolean;
+  /**
+   * The tickets just issued, so the confirmation screen can hand the buyer their ticket instead
+   * of only promising an email.
+   *
+   * **These paths are bearer credentials, and returning them here is a deliberate widening.**
+   * Until now the only way to reach a ticket was the emailed link. The trade it buys is the
+   * failure this screen otherwise owns: `delivered` is best-effort, mail can bounce, land in
+   * spam or simply be slow, and a buyer standing at a venue with a paid order and no link has
+   * no recourse at all — the panel's own "no email after a few minutes?" line is an admission
+   * of it.
+   *
+   * The exposure is bounded by what a caller must already hold. `orderId` is a cuid returned
+   * only to the buyer at `/hold`, it is published nowhere, and on a ₹0 order it is *already*
+   * sufficient to settle the order — so a party holding it is a party this route already trusts
+   * with the outcome. The same links go to `buyerEmail` seconds later either way.
+   *
+   * What must NOT happen is this list widening to anything the buyer does not already own: no
+   * other order's tickets, no buyer contact details beyond what they typed themselves.
+   */
+  tickets: ConfirmTicketDto[];
 };
+
+/**
+ * The order's tickets, newest-order-independent and always scoped to one order id.
+ *
+ * Ordered by `code` so a multi-ticket order reads in the same sequence everywhere it is shown —
+ * the email, this panel, and the WhatsApp message built from it.
+ */
+async function ticketsForOrder(orderId: string): Promise<ConfirmTicketDto[]> {
+  const rows = await prisma.ticket.findMany({
+    where: { orderId, status: "ISSUED" },
+    select: {
+      token: true,
+      code: true,
+      attendeeName: true,
+      ticketType: { select: { name: true } },
+    },
+    orderBy: { code: "asc" },
+  });
+  return rows.map((t) => ({
+    path: `/t/${t.token}`,
+    code: t.code,
+    attendeeName: t.attendeeName,
+    tierName: t.ticketType?.name ?? "",
+  }));
+}
 
 /**
  * Failure → status.
@@ -106,6 +160,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   // Already settled by the webhook. Report success rather than an error: the buyer's browser
   // asking twice is the normal case this route exists to serve, not a fault.
   if (order.status === "PAID") {
+    const issued = await ticketsForOrder(order.id);
     const counted = await prisma.ticket.count({ where: { orderId: order.id } });
     const reference = await referenceFor(order.id);
     return apiOk<ConfirmDto>({
@@ -115,12 +170,13 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
       ticketCount: counted,
       alreadyPaid: true,
       delivered: false,
+      tickets: issued,
     });
   }
 
   // ── The free path. No gateway, no signature. ────────────────────────────────
   if (order.totalPaise === 0) {
-    return shape(await markOrderPaid({ orderId: order.id, reason: "FREE", fulfill: true }));
+    return await shape(await markOrderPaid({ orderId: order.id, reason: "FREE", fulfill: true }));
   }
 
   // ── The paid path. Establish that money actually moved. ─────────────────────
@@ -167,7 +223,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     return apiError("This payment could not be verified", 400);
   }
 
-  return shape(
+  return await shape(
     await markOrderPaid({
       orderId: order.id,
       reason: "CLIENT",
@@ -185,7 +241,7 @@ async function referenceFor(orderId: string): Promise<string> {
   return row?.reference ?? "";
 }
 
-function shape(result: Awaited<ReturnType<typeof markOrderPaid>>): Response {
+async function shape(result: Awaited<ReturnType<typeof markOrderPaid>>): Promise<Response> {
   if (!result.ok) {
     const status = STATUS_BY_REASON[result.reason] ?? 400;
     return Response.json(
@@ -211,6 +267,11 @@ function shape(result: Awaited<ReturnType<typeof markOrderPaid>>): Response {
         ticketCount: result.ticketCount,
         alreadyPaid: result.alreadyPaid,
         delivered: result.delivery?.delivered ?? false,
+        // Read after the commit, never assembled from `result.ticketIds`: the tokens are
+        // generated before the transaction opens and are not carried back out of it, and a
+        // second source for "what is this buyer's ticket link" is exactly the kind of duplicate
+        // that drifts. One query, one definition.
+        tickets: await ticketsForOrder(result.orderId),
       } satisfies ConfirmDto,
     },
     { status: 200 }

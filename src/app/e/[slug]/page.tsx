@@ -22,6 +22,7 @@ import {
   OG_DEFAULT_IMAGE,
 } from "@/lib/constants";
 import { HelpLink } from "@/components/help/help-link";
+import { shareVenueLine } from "@/lib/whatsapp-share";
 
 /**
  * `/e/[slug]` — the public event page. Top of the purchase funnel and the SEO surface.
@@ -355,6 +356,15 @@ export default async function EventPage({ params }: Props) {
                   eventTitle={event.title}
                   fields={fields}
                   unsupportedFields={hasUnsupportedField(fields)}
+                  // Formatted here, on the server, in the event's own timezone — the same
+                  // helpers the ticket email and `/t/[token]` use, so a buyer forwarding their
+                  // confirmation to WhatsApp gets the details the email would have given them.
+                  eventWhen={formatEventWindow(event.startsAt, event.endsAt, event.timezone)}
+                  eventWhere={shareVenueLine({
+                    isOnline: event.isOnline,
+                    venueName: event.venueName,
+                    city: event.city,
+                  })}
                   paymentMode={event.paymentMode}
                 />
                 <p className="mt-4 text-center">

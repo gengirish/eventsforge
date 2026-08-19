@@ -84,6 +84,8 @@ export function TierPicker({
   eventTitle,
   fields = [],
   unsupportedFields = false,
+  eventWhen,
+  eventWhere,
   paymentMode,
 }: {
   tiers: PublicTier[];
@@ -92,6 +94,10 @@ export function TierPicker({
   eventTitle: string;
   fields?: FormFieldDef[];
   unsupportedFields?: boolean;
+  /** Server-formatted event date and place, forwarded to the confirmation screen so the message
+   *  a buyer forwards to themselves carries the same details the email does. */
+  eventWhen: string;
+  eventWhere: string | null;
   /** Forwarded to the checkout form so it can decide whether the Razorpay script is worth
    *  fetching ahead of the buyer committing. Not used for any money decision here. */
   paymentMode: PaymentMode;
@@ -239,6 +245,8 @@ export function TierPicker({
             <span className="font-semibold text-[var(--ink)]">{selected.name}</span>
           </p>
           <CheckoutForm
+            eventWhen={eventWhen}
+            eventWhere={eventWhere}
             paymentMode={paymentMode}
             unitPricePaise={selected.pricePaise}
             eventId={eventId}

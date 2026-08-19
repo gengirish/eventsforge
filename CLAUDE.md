@@ -975,6 +975,7 @@ Four surfaces shipped with unit tests only and **no Playwright spec at all**:
 | Surface | Unit coverage | E2E |
 |---|---|---|
 | Ticket transfer | `transfers.test.ts` (22; 18 DB-gated) | **`transfer.spec.ts` (4)** |
+| Confirmation → WhatsApp | none | **`checkout-whatsapp.spec.ts` (2)** |
 | Delivery resend | `ticket-delivery.test.ts` (8) | none |
 | Order search / filters | none | none |
 | `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |
@@ -1004,6 +1005,11 @@ already-set `DATABASE_URL` now wins over `.env.local` (matching what `tests/e2e/
 did, so the spec process and the dev server can no longer point at *different* databases), and a
 remote host aborts the run with the docker command to use instead. `E2E_ALLOW_REMOTE_DB=1` opts
 out. CI is unaffected: its Postgres service container is `localhost`.
+
+**Run the e2e suite with `--workers=1` locally.** `workers` is CPU-derived off CI, and every
+worker shares one dev server whose routes compile on first hit — two specs racing a cold
+`/api/checkout/hold` both time out. Both specs added here passed alone, failed together, and
+passed again serialized; nothing about the code changed in between. CI already uses one worker.
 
 One trap the guard does **not** catch, found while writing it: `localhost` on a developer machine
 may be some *other* project's Postgres. A port collision on 55432 sent a run at an unrelated
