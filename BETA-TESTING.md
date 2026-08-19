@@ -57,6 +57,13 @@ boundary.
 | Delivery resend | The Ticket delivery card on an order, and the per-row button on `/dashboard/orders` |
 | WhatsApp forward | **Send to my WhatsApp** on `/t/<token>`, and **Forward myself** on the order's Ticket delivery card — does the message arrive with the link intact, and does the link work from the chat? |
 | Order search | Search by reference / name / email; filter by status, event and ticket-email state |
+| **Direct UPI rail** | An event selling to the organizer's own UPI id: pay from a real UPI app, type the 12-digit UTR, then have the organizer verify it from `/dashboard/orders/<id>`. **The ticket must not exist until a human approves.** |
+| **Refund by UPI** | On a UPI-rail order, request a refund → the app refuses a gateway refund → ask the buyer for their UPI id → they submit it at `/refund/<token>` → organizer records the transfer they made by hand |
+| **Meal coupons** | Tick **Includes a meal** on a tier, buy one, and collect the meal at `/scan/<eventId>` in **Food** mode. The entry QR must be refused at the counter and the meal QR refused at the door — each with its own wording, never "forged" |
+| **Branding** | Upload an organizer logo and an event banner; set a brand colour and check it never makes text unreadable |
+| **Marketing consent** | The unticked box at checkout. Ticking it must never be a condition of getting the ticket, and leaving it unticked must not affect delivery |
+| **Leads and paid** | The overview strip on `/dashboard/orders` — leads, paid, revenue, conversion — plus the CSV exports |
+| **Help centre** | The `?` links next to refunds, transfer, the door PIN and UPI verification: does the article answer the question you actually had? |
 
 ### Not built — do not file bugs
 
@@ -85,6 +92,14 @@ Report these only if the behaviour differs from what is written here.
 - **A transfer claimed after door staff downloaded the manifest shows the previous holder's
   name** until the scanner next has signal. The ticket still scans green. Not a bug — see
   PRODUCTION-HARDENING §1.7.
+- **A ticket can be handed on exactly once.** A → B is allowed; B → C is refused with "this
+  ticket has already been transferred once". Deliberate, and new — a cancelled or lapsed offer
+  does *not* burn the one transfer, so a mistyped address is recoverable.
+- **Offline, a meal collected at another counter shows *when* but not *by whom*.** The
+  manifest delta does not carry the operator name. Online it does.
+- **An offline refund stays at status FAILED even after it has been paid by hand.** FAILED
+  means "the gateway cannot do this", not "the buyer got nothing" — the payout is tracked
+  separately on the same row.
 
 ---
 
@@ -142,7 +157,49 @@ With a ticket open:
    numbers.
 5. Open the public page in a private window. **Expect:** it matches what you entered.
 
-### G. Try to break it
+### G. The direct UPI rail — the one with no safety net
+This rail has **no webhook, no signature and no API to ask**. The only evidence a payment
+happened is the reference the buyer types, and the only verifier is a human with a bank app open.
+Test it as adversarially as you can stand.
+
+1. On a `UPI_VPA` event, buy a ticket. **Expect:** the organizer's UPI id and a QR, not Razorpay.
+2. Pay from a real UPI app. **Expect:** your app pre-fills the right amount against the right
+   handle. Say which app — this is the one thing no test here can prove.
+3. Type the 12-digit UTR and submit. **Expect:** "recorded, not confirmed". **No ticket yet.**
+   A ticket appearing at this point is an S1 bug: it would mean twelve typed digits are worth a
+   free entry.
+4. As the organizer, verify it from `/dashboard/orders/<id>`. **Expect:** the ticket mints and
+   the email arrives.
+5. Now try to break it: submit the **same UTR** on a second order. **Expect:** refused. Submit a
+   reference that is not 12 digits. Reject a claim, then re-submit a corrected one — **expect the
+   second attempt to work**, because rejecting frees the reference again.
+
+### H. Meal coupons at a food counter
+Do this with a **printed** coupon and a **real phone**, not a screen showing another screen.
+
+1. Tick **Includes a meal** on a tier, then buy a ticket on it.
+2. **Expect:** the email carries two QRs, captioned so it is obvious which is which.
+3. At `/scan/<eventId>`, switch to **Food** mode and scan the meal QR. **Expect:** green.
+4. Scan it again. **Expect:** "already collected", with the **time and the operator's name** —
+   not a generic error.
+5. Now the pair that matters most: scan the **entry** QR in Food mode, and the **meal** QR in
+   Entry mode. **Expect:** both say wrong mode, in a way that is obviously an operator mistake.
+   If either says *bad signature* or *forged*, that is a bug — it accuses an attendee of
+   forgery for pressing the wrong button.
+6. Put the phone in airplane mode and repeat 3–5.
+
+### I. Getting money back on the UPI rail
+1. Refund a UPI-rail order from `/dashboard/orders/<id>`. **Expect:** a refusal saying the
+   gateway cannot return this money — that refusal is the feature.
+2. Accept it, then send the buyer the UPI-id link.
+3. As the buyer, open `/refund/<token>` and submit a UPI id. **Expect:** a confirmation that is
+   clear *nothing has been sent yet* — a person still has to pay it.
+4. Open the same link again and try a different id. **Expect:** refused. The link decides where
+   money goes; it must not be re-pointable by whoever ends up holding it.
+5. As the organizer, record the transfer reference. **Expect:** the order shows it was paid by
+   hand, even though the refund still reads FAILED.
+
+### J. Try to break it
 Genuinely useful, and where beta rounds earn their keep.
 - Very long event titles, emoji, right-to-left text, HTML like `<script>alert(1)</script>`.
 - Buy more tickets than a tier allows per order, or more than remain.
@@ -217,6 +274,17 @@ Beta rounds are most valuable where the team already suspects weakness. Extra at
 5. **The date an organizer types versus the date an attendee sees.** We have already had one
    event where these disagreed. Create an event, then check the public page, the email and the
    ticket all agree.
+6. **Everything shipped in the last week has never been seen in a browser by anyone.** The meal
+   toggle, the upload fields, the brand colour, the leads panel and the help links were built
+   and tested, then merged straight to production. Assume the *logic* is right and the *screen*
+   is not: a control that is invisible on a small phone, a colour that makes text vanish, a
+   button that is there twice.
+7. **No camera has ever scanned a meal coupon.** Every check ran in headless Chromium, which has
+   no camera. This is the exact gap that once let a bug reach a real door where the scanner
+   refused *every* genuine ticket while its unit test stayed green.
+8. **A brand colour is attacker-shaped input from us.** Pick the worst colour you can — pale
+   yellow, near-black, neon — and tell us if any text becomes unreadable. It is meant to be
+   confined to accents; if it ever sets a background behind words, that is a bug.
 
 ---
 
@@ -229,10 +297,32 @@ Beta rounds are most valuable where the team already suspects weakness. Extra at
 | **Mid-round check-in** | Day 3, 30 minutes, what is blocked |
 | **End of round** | Findings triaged and prioritised |
 
+### Before you invite anyone
+
+Four things are true of the live site right now and would each waste a tester's round.
+
+1. **The Soldierathon event is listed twice** (18 Aug and 27 Sept). Unpublish the stray one, or
+   half your reports will be about an event nobody meant to sell.
+2. **It has a free "Food Coupon" tier that does the opposite of what its name says.** That tier
+   mints an ordinary *entry* ticket — the door admits it, the food counter rejects it as unknown.
+   Archive it and tick **Includes a meal** on Early Bird instead. The flag applies only to
+   tickets minted *after* it is set, so do this before anyone buys.
+3. **WhatsApp messages sent by us still cannot send** — no approved Meta template. The *forward*
+   buttons work and need nothing. Say so in the invite or you will get the same report ten times.
+4. **Decide what a tester is allowed to buy.** Real events charge real money to real accounts.
+   Either point the round at a clearly-labelled `TEST —` event, or reimburse; do not leave it
+   implicit.
+
 **Test data is periodically wiped.** Anything with a `TEST —` title, and its orders and
 tickets, may be deleted between sessions. If a bug depends on a specific order, include the
 reference so it can be found before cleanup.
 
-**A closing note on scope.** This build sells tickets and delivers them. It does not yet scan
-them at a door or refund them in-product. Those are the next two pieces of work, and a beta
-round that proves the first half solid is exactly what makes it safe to build the second.
+**A closing note on scope.** This paragraph used to say the build "does not yet scan tickets at
+a door or refund them in-product". Both have shipped, and so has a second payment rail, meal
+coupons, branding, and a help centre — the table in §2 is the current boundary, not this note.
+
+What that changes about a beta round: the risk has moved from *does the software work* to *does
+it work in the room*. Nearly everything above has been proven by automated tests and almost none
+of it by a person holding a phone. The two things a test suite provably cannot do for us are a
+**camera scanning a printed code** and a **real payment moving between two real bank accounts**.
+Weight the round accordingly.
