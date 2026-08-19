@@ -42,6 +42,7 @@ import {
 import { ScanModeBar } from "@/components/scan/scan-mode-bar";
 import { useCheckinQueue } from "@/components/scan/use-checkin-queue";
 import { useQrCamera } from "@/components/scan/use-qr-camera";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The door.
@@ -1045,7 +1046,8 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
           <p className="text-xs text-[var(--ink-muted)]">
             {mode === "food"
               ? "A green badge means hand the meal over. Redemptions sync when there is signal — the counter above shows any still waiting."
-              : "A green badge means admitted. Check-ins sync when there is signal — the counter above shows any still waiting."}
+              : "A green badge means admitted. Check-ins sync when there is signal — the counter above shows any still waiting."}{" "}
+            <HelpLink to="door/what-each-verdict-means" label="What the verdicts mean" />
           </p>
         )}
       </section>

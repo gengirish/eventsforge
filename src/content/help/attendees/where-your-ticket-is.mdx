@@ -1,0 +1,67 @@
+{/* Sources: src/app/t/[token]/page.tsx, src/lib/qr-label/, src/lib/whatsapp-share.ts, src/components/public/whatsapp-share-link.tsx */}
+
+Your ticket is a web page, and its link is in the email you were sent. There is no app to install
+and no account to sign in to.
+
+## What is on the page
+
+A QR code, the event details, and — if the venue has an address — a map and a directions link.
+Under the QR are your name, the ticket type, and a **ticket code** that looks like `EF-XXXXXX-01`.
+
+The name, date and code are printed **into the QR image itself**, not just placed next to it. So a
+screenshot of the QR still identifies which event and which person it belongs to, which a bare
+square would not.
+
+## Keeping it
+
+<Card>
+<CardHeader>
+<CardTitle>Two things, and the first is the important one</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **Screenshot the QR.** Venues have bad signal and phones run out of battery at the worst moment.
+  A screenshot in your photos works with no connection at all.
+- **Save the link.** Bookmark it, or use **Send to my WhatsApp** — that opens your own WhatsApp
+  with the message already written, and you pick yourself as the recipient. A ticket link is easy
+  to lose in a mail app and easy to find in a chat.
+
+</CardContent>
+</Card>
+
+<Callout tone="warning" title="The link is the ticket — keep it private">
+Anyone who has the link can show the QR. There is no password on it, because there is no account
+either. Do not post it publicly, and if you are sending it to someone, send it to one person.
+</Callout>
+
+## At the door
+
+Show the QR. It admits **one person, once** — the second scan of the same code is refused and shows
+when and by whom it was first used. That is what makes a forwarded screenshot harmless to you: the
+person who arrives first gets in.
+
+If the camera will not focus, read out the **ticket code** — staff can enter it by hand.
+
+## Banners on the page
+
+<Card>
+<CardHeader>
+<CardTitle>What each one means</CardTitle>
+</CardHeader>
+<CardContent>
+
+- <Badge variant="positive">Checked in</Badge> — already scanned, with the time.
+- <Badge variant="destructive">Refunded</Badge> — the ticket has been refunded and will not admit
+  you.
+- <Badge variant="destructive">Cancelled</Badge> — the event or the order was cancelled.
+
+</CardContent>
+</Card>
+
+## If you cannot find the link
+
+Contact the organizer — their support email is at the bottom of the ticket page, and it is also in
+the confirmation you were sent. They can resend it. **We cannot look up a ticket for you**: there is
+no account to look it up against, which is also why nobody can take your ticket by guessing.
+
+Cannot make it? <HelpLink to="attendees/passing-your-ticket-on" label="Passing your ticket on" />.

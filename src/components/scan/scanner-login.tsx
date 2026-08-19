@@ -6,6 +6,7 @@ import { Loader2, ScanLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { clearSession, isExpired, loadSession, saveSession } from "@/components/scan/session";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * PIN entry for venue staff.
@@ -187,7 +188,8 @@ export function ScannerLogin() {
 
         <p className="text-center text-xs text-[var(--ink-muted)]">
           Sign in once with signal. After the attendee list downloads, scanning keeps working
-          with no connection.
+          with no connection.{" "}
+          <HelpLink to="door/install-the-scanner-and-sign-in" label="Scanner guide" />
         </p>
       </div>
     </main>

@@ -63,3 +63,5 @@ agentmail_api_key*
 
 # Attendee exports (PII) — never commit registration CSVs
 /*.csv
+
+.env*.local

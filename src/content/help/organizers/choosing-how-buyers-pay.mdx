@@ -1,0 +1,108 @@
+{/* Sources: src/lib/upi.ts, src/lib/checkout.ts, src/components/dashboard/event-form.tsx, src/components/dashboard/org-form.tsx, prisma/schema.prisma PaymentMode */}
+
+Every event sells on exactly one of two rails, chosen per event. They are genuinely different
+products, not a settings toggle, and the difference is where the money lands.
+
+<Diagram
+  label="Two payment rails. On the Razorpay rail the buyer pays Razorpay, Razorpay notifies EventsForge, and the ticket is issued automatically. On the direct UPI rail the buyer pays the organizer's UPI address, types the reference number into EventsForge, the organizer checks their own bank and approves, and only then is the ticket issued."
+  caption="The gateway rail confirms itself. The direct rail has no callback — a person confirms it."
+>
+<svg viewBox="0 0 640 250" className="w-full min-w-[520px]" fill="none">
+  <defs>
+    <marker id="hl-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L8 4 L0 8 z" fill="var(--violet-glow)" />
+    </marker>
+  </defs>
+  <g stroke="var(--line-strong)" strokeWidth="1" fill="var(--surface)">
+    <rect x="8" y="30" width="112" height="44" rx="10" />
+    <rect x="176" y="30" width="112" height="44" rx="10" />
+    <rect x="344" y="30" width="132" height="44" rx="10" />
+    <rect x="532" y="30" width="100" height="44" rx="10" />
+    <rect x="8" y="164" width="112" height="44" rx="10" />
+    <rect x="176" y="164" width="112" height="44" rx="10" />
+    <rect x="344" y="164" width="132" height="44" rx="10" />
+    <rect x="532" y="164" width="100" height="44" rx="10" />
+  </g>
+  <g stroke="var(--violet-glow)" strokeWidth="1.5" markerEnd="url(#hl-arrow)">
+    <line x1="120" y1="52" x2="172" y2="52" />
+    <line x1="288" y1="52" x2="340" y2="52" />
+    <line x1="476" y1="52" x2="528" y2="52" />
+    <line x1="120" y1="186" x2="172" y2="186" />
+    <line x1="288" y1="186" x2="340" y2="186" />
+    <line x1="476" y1="186" x2="528" y2="186" />
+  </g>
+  <g fill="var(--ink)" fontSize="11" fontFamily="var(--font-sans)" textAnchor="middle">
+    <text x="64" y="57">Buyer</text>
+    <text x="232" y="57">Razorpay</text>
+    <text x="410" y="57">EventsForge</text>
+    <text x="582" y="57">Ticket</text>
+    <text x="64" y="191">Buyer</text>
+    <text x="232" y="191">Your UPI id</text>
+    <text x="410" y="185">You check</text>
+    <text x="410" y="199">the bank</text>
+    <text x="582" y="191">Ticket</text>
+  </g>
+  <g fill="var(--ink-faint)" fontSize="10" fontFamily="var(--font-sans)" textAnchor="middle">
+    <text x="320" y="16">Razorpay gateway — automatic</text>
+    <text x="320" y="150">Direct UPI — you confirm each one by hand</text>
+    <text x="410" y="92">seconds, unattended</text>
+    <text x="410" y="226">as fast as you check your phone</text>
+  </g>
+</svg>
+</Diagram>
+
+## Razorpay gateway
+
+The buyer pays through Razorpay. Razorpay tells us the moment it succeeds, the ticket is issued
+and emailed within seconds, and the money settles into your Razorpay account on their schedule.
+
+Choose this when you want it to run without you.
+
+Detail: <HelpLink to="organizers/getting-paid-through-razorpay" label="Getting paid through Razorpay" />.
+
+## Direct UPI
+
+The buyer pays **your own UPI address**. The money goes buyer → you and never passes through us.
+There is no gateway account and no settlement wait.
+
+The cost is that **a UPI address has no webhook and no verification API**. Nothing tells us the
+payment happened. The buyer types in the 12-digit reference their payment app gave them, you read
+your own bank app, and you approve it. Until you do, they do not have a ticket.
+
+Choose this when you would rather have the money immediately and are willing to check each one.
+
+Detail: <HelpLink to="organizers/getting-paid-to-your-upi-id" label="Getting paid to your own UPI id" />
+and <HelpLink to="organizers/verifying-a-upi-payment" label="Verifying a UPI payment" />.
+
+## Picking, and changing
+
+The rail is a field on the event, set when you create it. Your organization also has a **default
+rail for new events** in Settings — it seeds new events only, and changing it never moves an
+event that already exists.
+
+<Callout tone="warning" title="Decide before you publish">
+Orders record the rail they were placed on, so old ones stay coherent whatever you do later. But
+changing the rail on an event that is already selling changes the payment method under buyers who
+are mid-checkout.
+</Callout>
+
+## The honest comparison
+
+<Card>
+<CardHeader>
+<CardTitle>What each rail costs you</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **Speed to ticket** — gateway: seconds, unattended. Direct UPI: as fast as you check your
+  phone, and no faster.
+- **Your effort** — gateway: none. Direct UPI: one approval per order, for every order.
+- **Fees** — gateway: Razorpay takes its cut. Direct UPI: nobody takes a cut, and no platform fee
+  can be charged on it at all.
+- **Refunds** — gateway: issued from the dashboard and sent back automatically. Direct UPI: you
+  make the transfer yourself and record it.
+- **Overnight and weekends** — the gateway keeps selling. Direct UPI accumulates orders waiting
+  on you, and their held seats sit unavailable while they wait.
+
+</CardContent>
+</Card>

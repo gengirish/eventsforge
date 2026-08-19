@@ -1,0 +1,78 @@
+{/* Sources: src/lib/blob.ts, src/app/api/org/logo/route.ts, src/app/api/org/event-banner/route.ts, src/components/dashboard/image-upload-field.tsx, src/components/dashboard/org-form.tsx */}
+
+**Settings** is owner-only and has three cards. This covers the first — your public identity — and
+what happens to an image after you upload it.
+
+## Profile
+
+<Card>
+<CardHeader>
+<CardTitle>What each field is for</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **Name and about** — the masthead of your public page at `/o/your-handle`.
+- **Logo** — upload a file or paste a URL.
+- **Brand colour** — an accent for your public pages: badges, borders, highlights. Never body
+  text, so it cannot make anything unreadable.
+- **Support email and phone** — printed on ticket pages, so a confused attendee reaches you rather
+  than us.
+
+</CardContent>
+</Card>
+
+Event banners work the same way, on the event form.
+
+## Uploading an image
+
+**PNG, JPEG or WebP.** Paste a URL instead if you already serve your logo from your own CDN —
+that path is supported on purpose and is not going away.
+
+<Callout tone="note" title="SVG is not accepted as an upload">
+Three separate reasons: it is text rather than an image format we can verify, it can carry a
+script that runs if someone opens the stored file directly, and WhatsApp, Slack and iMessage do
+not render SVG in a link preview — so an SVG logo would silently produce a blank share card on
+both fields that feed one.
+</Callout>
+
+The format is decided by inspecting the file's actual bytes, not by its name or what your browser
+claims — so renaming something to `.png` does not get it through, and a correctly-formed image
+with an odd extension is fine.
+
+## What happens to the file
+
+<Steps>
+<Step>
+**It is rotated upright.** Phone photos record their orientation as metadata rather than in the
+pixels; without this step every portrait photo would ship sideways, silently, because the file is
+otherwise perfectly valid.
+</Step>
+<Step>
+**It is re-encoded, which strips the metadata.** That matters more than it sounds: a banner
+photographed on a phone carries GPS coordinates, and the stored image sits at a public URL
+indefinitely.
+</Step>
+<Step>
+**It is resized to fit, never cropped.** A poster's edges are usually the part you cared about,
+and a server-side crop is unrecoverable with nothing on the form to say it happened. The 16:7
+banner shape is handled by how the page displays it.
+</Step>
+</Steps>
+
+## Two things worth knowing
+
+<Callout tone="warning" title="Uploading is not saving">
+The file uploads as soon as you pick it, but the URL is only written to your organization when you
+press **Save**. Leaving the page without saving means the image was stored and never used —
+harmless, but it is not on your public page.
+</Callout>
+
+**Replacing an image does not delete the old one.** The URL you are replacing may already be live
+on a public page and inside a link preview somebody shared last week; deleting it would break both
+retroactively.
+
+## The other two cards
+
+**Fees and payouts** — <HelpLink to="organizers/getting-paid-through-razorpay" label="Getting paid through Razorpay" />.
+
+**Direct UPI collection** — <HelpLink to="organizers/getting-paid-to-your-upi-id" label="Getting paid to your own UPI id" />.

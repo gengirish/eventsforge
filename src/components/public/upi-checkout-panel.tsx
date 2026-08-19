@@ -9,6 +9,7 @@ import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { normalizeUtr } from "@/lib/upi";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The direct-UPI branch of checkout — rendered instead of the Razorpay handoff when
@@ -232,7 +233,8 @@ export function UpiCheckoutPanel({
           <strong>You do not have a ticket yet.</strong> The organizer checks this against their
           bank account by hand, and {quantity === 1 ? "your ticket" : `your ${quantity} tickets`}{" "}
           will be emailed to {buyerEmail ? <strong>{buyerEmail}</strong> : "you"} once they confirm
-          it — this is usually within a day.
+          it — this is usually within a day.{" "}
+          <HelpLink to="attendees/paying-by-upi-and-what-the-utr-is" label="What happens next" />
         </p>
         <dl className="grid gap-3 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface)] p-4 text-sm sm:grid-cols-2">
           <div>

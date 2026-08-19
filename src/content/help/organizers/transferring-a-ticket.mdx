@@ -1,0 +1,96 @@
+{/* Sources: src/lib/transfers.ts, src/app/api/transfers/route.ts, src/app/transfer/[claimToken]/page.tsx, src/components/dashboard/ticket-transfer.tsx, src/components/public/transfer-panel.tsx */}
+
+Somebody cannot come and wants to give their seat to a friend. A transfer moves the ticket rather
+than voiding and re-issuing it.
+
+<Diagram
+  label="Ticket transfer. An offer is raised and the original holder's ticket keeps working. When the new holder claims it, the attendee details change, the ticket link is replaced with a new one, and the old link stops working. The QR code is unchanged throughout."
+  caption="Nothing moves until the claim. The QR never changes — which is why an already-downloaded attendee list still recognises the ticket."
+>
+<svg viewBox="0 0 620 170" className="w-full min-w-[500px]" fill="none">
+  <defs>
+    <marker id="tr-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L8 4 L0 8 z" fill="var(--violet-glow)" />
+    </marker>
+  </defs>
+  <g stroke="var(--line-strong)" strokeWidth="1" fill="var(--surface)">
+    <rect x="8" y="46" width="150" height="52" rx="10" />
+    <rect x="234" y="46" width="150" height="52" rx="10" />
+    <rect x="460" y="46" width="150" height="52" rx="10" />
+  </g>
+  <g stroke="var(--violet-glow)" strokeWidth="1.5" markerEnd="url(#tr-arrow)">
+    <line x1="158" y1="72" x2="230" y2="72" />
+    <line x1="384" y1="72" x2="456" y2="72" />
+  </g>
+  <g fill="var(--ink)" fontSize="11" fontFamily="var(--font-sans)" textAnchor="middle">
+    <text x="83" y="70">Offer raised</text>
+    <text x="309" y="70">They claim it</text>
+    <text x="535" y="70">It is theirs</text>
+  </g>
+  <g fill="var(--ink-muted)" fontSize="10" fontFamily="var(--font-sans)" textAnchor="middle">
+    <text x="83" y="86">nothing changes yet</text>
+    <text x="309" y="86">they answer the questions</text>
+    <text x="535" y="86">old link stops working</text>
+  </g>
+  <g fill="var(--ink-faint)" fontSize="10" fontFamily="var(--font-sans)" textAnchor="middle">
+    <text x="310" y="130">The QR is the same code before and after</text>
+  </g>
+</svg>
+</Diagram>
+
+## Raising an offer
+
+From the order's attendee table, press **Transfer** on the row and enter the new holder's email
+and name. They get a claim link.
+
+<Callout tone="note" title="Nothing changes until they claim">
+The original holder's ticket keeps working, and they can still walk in. That ordering is
+deliberate: voiding the seat at offer time means an ignored transfer email strands a paid ticket
+nobody can use and nobody notices.
+</Callout>
+
+You can **withdraw** a pending offer at any time.
+
+## What the new holder does
+
+They open the link, give their own name, optionally a phone number, and answer any per-ticket
+questions the event asks. Their answers **replace** the previous holder's — a t-shirt size
+belonging to somebody who is not coming is merely wrong, and an emergency contact belonging to
+them is dangerous.
+
+On submit the ticket becomes theirs, and the previous holder's link stops working.
+
+## The rules
+
+<Card>
+<CardHeader>
+<CardTitle>What a transfer can and cannot do</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **One hand-over per ticket.** A to B is fine; B to C is refused. A withdrawn or lapsed offer
+  does not use it up — only a completed claim does.
+- **One live offer at a time** per ticket.
+- **A scanned ticket cannot be transferred.** Not at offer time, and not between the claim page
+  loading and its submit — it is re-checked at the moment of the claim.
+- **Offers expire** after seven days, or when the event ends, whichever comes first.
+- **Nothing is minted.** No new ticket, no change to how many seats you have sold.
+
+</CardContent>
+</Card>
+
+## The one thing to know about the QR
+
+The QR code does not change. That is why an offline scanner with an already-downloaded list still
+recognises the ticket — a re-issued ticket would carry a code the list had never seen, and would
+be refused at the door with no way to check.
+
+<Callout tone="warning" title="The old QR image keeps scanning too">
+The copy of the QR already sitting in the previous holder's inbox is the same code, so it still
+scans. Single-use check-in is what stops it being used twice: whoever arrives first is admitted,
+and the second is refused as already scanned. For that reason a transferred ticket is emailed to
+its new holder as a **link only**, so a second permanently-valid image is never created.
+</Callout>
+
+If the name at the door still shows the previous holder, the scanner is running on a list
+downloaded before the claim. Refreshing it picks up the change.

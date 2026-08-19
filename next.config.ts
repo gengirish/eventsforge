@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs";
+import createMDX from "@next/mdx";
 
 const nextConfig: NextConfig = {
   images: {
@@ -57,6 +58,33 @@ const nextConfig: NextConfig = {
   },
 };
 
+/**
+ * MDX is the authoring format for `/help` and nothing else. Articles under
+ * `src/content/help/**` are *imported as components*, never routed — hence **no
+ * `pageExtensions`**. Adding `"mdx"` there would make a stray `page.mdx` a live route and
+ * would widen the route scan for zero benefit.
+ *
+ * No remark/rehype plugins, deliberately. Next 16 builds with Turbopack by *default* — not
+ * only `next dev --turbopack` — and Turbopack requires plugin options to be serializable, so
+ * plugins must be passed as string names rather than imported functions. Passing none removes
+ * that entire failure class from the build. GFM tables are the only real loss, and the one
+ * place we wanted a table (the scanner's refusal reasons) is a typed component instead, so it
+ * cannot fall behind `ScanRefusal`. If GFM is ever needed:
+ * `createMDX({ options: { remarkPlugins: [["remark-gfm", {}]] } })`, and re-verify `next build`.
+ */
+const withMDX = createMDX({ extension: /\.mdx?$/ });
+
+/**
+ * Applied once, to a single const that *both* Sentry branches below use.
+ *
+ * `withMDX` inside only one arm of the conditional would break MDX resolution exactly when
+ * `SENTRY_DSN` flips — which is the difference between a developer's machine and CI's bare
+ * job, so it would pass locally and fail there (or, worse, the reverse). Sentry stays
+ * outermost: its plugin patches the finished config, including the bundler settings `withMDX`
+ * contributes.
+ */
+const configWithMdx = withMDX(nextConfig);
+
 // Sentry's build plugin injects an SDK bundle and tries to upload source maps.
 // Both are pointless — and the upload is a hard failure — when the project is not
 // configured, so the wrapper is applied only when a DSN is present. The app must
@@ -66,7 +94,7 @@ const sentryEnabled = Boolean(
 );
 
 export default sentryEnabled
-  ? withSentryConfig(nextConfig, {
+  ? withSentryConfig(configWithMdx, {
       org: process.env.SENTRY_ORG,
       project: process.env.SENTRY_PROJECT,
       authToken: process.env.SENTRY_AUTH_TOKEN,
@@ -76,4 +104,4 @@ export default sentryEnabled
       widenClientFileUpload: true,
       disableLogger: true,
     })
-  : nextConfig;
+  : configWithMdx;

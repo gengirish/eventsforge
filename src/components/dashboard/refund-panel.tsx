@@ -35,6 +35,7 @@ import type { RefundErrorDto } from "@/app/api/refunds/route";
 import type { RefundRequestVpaDto } from "@/app/api/refunds/[id]/request-vpa/route";
 import type { RefundPayoutDto } from "@/app/api/refunds/[id]/payout/route";
 import type { OfflineRefundState, OrderDetail } from "@/components/dashboard/data";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The organizer-facing refund surface — PLAN-REFUNDS-SCANNER.md §R4.
@@ -1029,7 +1030,8 @@ export function RefundPanel({
       <CardHeader>
         <CardTitle>Refunds</CardTitle>
         <CardDescription>
-          Every refund on this order, and the platform fee actually retained after each one.
+          Every refund on this order, and the platform fee actually retained after each one.{" "}
+          <HelpLink to="organizers/refunds" />
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">

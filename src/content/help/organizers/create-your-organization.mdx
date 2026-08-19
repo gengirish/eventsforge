@@ -1,0 +1,56 @@
+{/* Sources: src/components/dashboard/bootstrap-form.tsx, src/app/api/org/bootstrap/route.ts, src/app/dashboard/layout.tsx */}
+
+Everything on EventsForge belongs to an organization — events, ticket types, orders, payouts and
+the people who can see them. It is the first thing you make, and it takes one screen.
+
+## What happens the first time you sign in
+
+Sign in and go to the dashboard. Because your account has no organization yet, the whole console
+is replaced by a single form: **Create your organization**. That is not an error state — it is
+step one, and nothing else can happen until it is done.
+
+<Steps>
+<Step>
+**Name it.** This is what buyers see on your event pages and in their ticket emails. Use the
+name people already know you by, not a legal entity name.
+</Step>
+<Step>
+**Pick a handle.** Your public page becomes `/o/your-handle`. It is worth a moment's thought —
+it goes into links you will share.
+</Step>
+<Step>
+**Create.** You become the organization's **owner**, which is the role that can change fee
+settings, payout details and refunds.
+</Step>
+</Steps>
+
+## Roles
+
+Three roles, ranked. A higher role can do everything a lower one can.
+
+<Card>
+<CardHeader>
+<CardTitle>Owner · Manager · Scanner</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **Owner** — everything, including refunds, payout details, fee settings and billing.
+- **Manager** — events, ticket types, orders, deliveries and transfers. Cannot see or issue
+  refunds, and cannot change payout details.
+- **Scanner** — the floor of the dashboard. Enough to be an admin account, not enough to change
+  anything.
+
+</CardContent>
+</Card>
+
+<Callout tone="note" title="Door staff do not need an account">
+People scanning tickets at your event sign in to the scanner with an event id and a PIN, not
+with an EventsForge login. See <HelpLink to="organizers/setting-the-door-pin" label="Setting the door PIN" />.
+</Callout>
+
+## What to do next
+
+Create an event, add at least one ticket type, and publish it —
+<HelpLink to="organizers/create-and-publish-an-event" label="Create and publish an event" />.
+Before you take money, decide which rail you are selling on:
+<HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" />.

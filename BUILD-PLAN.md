@@ -415,6 +415,41 @@ money is involved.
 
 ---
 
+### Phase 11 — Help centre · mostly S · ~2 days
+
+Net-new scope, added after phase 10: a public `/help` with three audience tracks (organizers,
+attendees, door staff), 23 articles authored in MDX, and typed "Learn more" links wired from the
+product surfaces into them.
+
+The shape is a **serial spine, then a wide fan-out**. Everything up to the registry is serial
+because it touches the repo's three highest-contention files; after it, article writing is
+23 disjoint prose files that cannot break a build.
+
+```
+S:  ef-core          — package.json, next.config.ts, src/mdx-components.tsx
+                       (withMDX applied ONCE to a const both Sentry branches use)
+S:  ef-ui            — src/app/globals.css only: the .prose-forge block, @layer utilities
+S:  ef-ui            — src/lib/help/{registry,links}.ts, 23 stub .mdx, bodies.ts, the six route
+                       files, the help components, site-chrome.tsx  ← the fan-out gate
+P:  ef-ui            — components/help/mdx/**, src/lib/help/verdicts.ts
+    6 writers        — disjoint .mdx files only
+    3 streams        — the deep-link pass: dashboard / public / scan (disjoint file sets)
+    ef-ui            — src/app/{sitemap,robots}.ts, jsonld.ts additions
+    ef-test          — tests/unit/help-registry.test.ts, tests/e2e/help.spec.ts
+S:  docs             — DESIGN.md §10, BLUEPRINT §7, CLAUDE.md, ef-ui.md, this file
+```
+
+Shared-ownership files, each touched by exactly one step: `package.json` and `next.config.ts`
+(step 1), `src/app/globals.css` (step 2), `site-chrome.tsx` (step 3), `nav.tsx` (the deep-link
+pass). **`src/lib/constants.ts` is not touched at all** — help metadata lives in
+`src/lib/help/registry.ts` specifically to avoid §1's contention point.
+
+**Gate:** `npm run build` twice — once with `SENTRY_DSN` unset and once with it set. MDX
+resolution must not depend on which Sentry branch runs, and Next 16 builds with Turbopack by
+default so there is no webpack fallback to lean on.
+
+---
+
 ## 5. Dispatch reference
 
 Serial, when you need the result before continuing:

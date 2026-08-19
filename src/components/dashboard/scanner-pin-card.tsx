@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import type { EventDto } from "@/app/api/_dto";
 import type { ScannerPinDto } from "@/app/api/events/[id]/scanner-pin/route";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The door PIN. `PUT /api/events/[id]/scanner-pin` — its own endpoint rather than a field on
@@ -90,7 +91,8 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
       <CardContent className="space-y-4">
         <p className="text-sm text-ink-muted">
           Venue staff open the scanner with this PIN — they do not need an account. It is
-          specific to this event and stops working the moment you change it.
+          specific to this event and stops working the moment you change it.{" "}
+          <HelpLink to="organizers/setting-the-door-pin" />
         </p>
 
         <p className="text-sm">

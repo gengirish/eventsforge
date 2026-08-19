@@ -1,0 +1,53 @@
+{/* Sources: src/components/dashboard/tier-editor.tsx, src/lib/inventory.ts, src/app/api/events/[id]/tiers/route.ts */}
+
+A ticket type is a thing someone can buy: a price, a capacity, and the rules around both.
+
+## The fields
+
+<Card>
+<CardHeader>
+<CardTitle>What each one does</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **Name** — what the buyer picks from. It also prints on the ticket.
+- **Price** — in rupees. Use <Num>0</Num> for a free ticket; a free order skips payment
+  entirely and issues immediately.
+- **Capacity** — how many exist. Sold and held seats count against it.
+- **Min / max per order** — a minimum is for things that only make sense in pairs; a maximum is
+  the usual defence against one person taking the room.
+- **Sales start / end** — optional. Outside the window the type shows as not yet on sale, or as
+  closed, rather than disappearing.
+- **Includes a meal** — mints a separate meal coupon alongside each ticket, collected at a food
+  counter in the scanner's FOOD mode.
+
+</CardContent>
+</Card>
+
+## How capacity actually behaves
+
+When someone starts a checkout, their seats are **held** — counted against capacity but not yet
+sold. If they do not pay, the hold expires and the seats come back automatically. You do not
+have to do anything, and you will sometimes see availability move without a sale.
+
+<Callout tone="note" title="Holds last longer on the direct-UPI rail">
+A gateway checkout holds seats for <Num>10</Num> minutes, which is plenty for a card. A direct
+UPI order holds them for up to <Num>3</Num> hours, because a human has to read a bank statement
+before the ticket exists. Either way the hold never outlives the event.
+</Callout>
+
+## Archive, never delete
+
+A ticket type is **archived**, not deleted. Archiving takes it off sale and leaves it out of the
+picker; every order that already used it keeps working, and every export still names it.
+
+Deleting would orphan the orders that reference it — an attendee list with a blank tier column,
+and a ticket that scans green with nothing printed on it. Archived types can be restored.
+
+## Changing a type that has already sold
+
+You can edit price, name and description at any time. Existing orders are unaffected: what a
+buyer paid is recorded on their order, not recomputed from the current price. Lowering capacity
+below what is already sold is refused rather than silently oversold.
+
+Next: <HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" />.

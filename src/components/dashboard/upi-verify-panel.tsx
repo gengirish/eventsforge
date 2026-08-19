@@ -20,6 +20,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { OrderDetail } from "@/components/dashboard/data";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The organizer-facing half of direct-UPI collection — turning a buyer's claimed UTR into real
@@ -131,7 +132,8 @@ export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
         <CardTitle>UPI payment verification</CardTitle>
         <CardDescription>
           The buyer paid the organizer&rsquo;s UPI id directly. There is no gateway on this rail —
-          this is the only thing that turns their claim into a ticket.
+          this is the only thing that turns their claim into a ticket.{" "}
+          <HelpLink to="organizers/verifying-a-upi-payment" />
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">

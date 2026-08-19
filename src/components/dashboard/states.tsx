@@ -4,6 +4,8 @@ import { CircleAlert, Lock } from "lucide-react";
 import type { AdminRole, EventStatus, OrderStatus, RefundStatus, TicketStatus } from "@prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { HelpLink } from "@/components/help/help-link";
+import type { HelpArticleId } from "@/lib/help/registry";
 
 /**
  * The shared non-happy-path surfaces. Loading and error states are required, not optional
@@ -59,16 +61,28 @@ export function EmptyState({
   title,
   description,
   action,
+  helpTo,
 }: {
   title: string;
   description: string;
   action?: ReactNode;
+  /**
+   * The guide that explains how to fill this collection. An empty state is the one moment a
+   * reader is guaranteed to be looking for instructions, so it is the highest-value place in
+   * the dashboard to offer them.
+   */
+  helpTo?: HelpArticleId;
 }) {
   return (
     <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--line)] px-6 py-14 text-center">
       <h2 className="text-[19px] tracking-[-0.01em]">{title}</h2>
       <p className="mx-auto mt-2 max-w-md text-sm text-[var(--ink-muted)]">{description}</p>
-      {action ? <div className="mt-6 flex justify-center">{action}</div> : null}
+      {action || helpTo ? (
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-4">
+          {action}
+          {helpTo ? <HelpLink to={helpTo} /> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

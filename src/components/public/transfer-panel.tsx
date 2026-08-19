@@ -9,6 +9,7 @@ import { Labelled } from "@/components/public/registration-fields";
 import type { ApiResponse } from "@/lib/api-response";
 import type { TransferCreateDto } from "@/app/api/transfers/route";
 import type { TransferWithdrawDto } from "@/app/api/transfers/withdraw/route";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * "I can't go — here, have my ticket."
@@ -117,7 +118,10 @@ export function TransferPanel({
 
   return (
     <section className="space-y-3 rounded-[var(--radius-base)] border border-[var(--line)] p-4">
-      <h2 className="text-sm font-semibold">Can&rsquo;t make it?</h2>
+      <h2 className="flex flex-wrap items-center gap-x-3 text-sm font-semibold">
+        Can&rsquo;t make it?
+        <HelpLink to="attendees/passing-your-ticket-on" className="font-semibold" />
+      </h2>
 
       {pending ? (
         <>

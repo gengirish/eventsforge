@@ -1,0 +1,72 @@
+{/* Sources: src/lib/upi.ts, src/app/api/orders/[id]/verify-payment/route.ts, src/app/api/orders/[id]/reject-payment/route.ts, src/components/dashboard/upi-verify-panel.tsx */}
+
+On the direct-UPI rail you are the confirmation step. This is the screen where you do it.
+
+## Finding the orders waiting on you
+
+**Orders** shows a banner — *"N orders are awaiting payment verification"* — whatever filters you
+have on. The stats panel above the table has a matching tile. Either one takes you to the filtered
+list.
+
+## The panel
+
+Open an order and the verification panel shows you everything needed to match it against your bank
+app:
+
+<Card>
+<CardHeader>
+<CardTitle>What you are comparing</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **The submitted UTR** — the buyer's 12-digit reference, with a copy button.
+- **The amount to match** — what the order is for.
+- **The buyer** — name and email.
+- **When they claimed it** — so you know how long they have been waiting.
+
+</CardContent>
+</Card>
+
+Open your bank or UPI app, find the credit, and check the reference and the amount agree.
+
+## Approving
+
+Press **Verify payment** and confirm. That single action does everything the gateway does
+automatically: the order becomes <Badge variant="positive">Paid</Badge>, tickets are minted, the
+held seats become sold, and the ticket email goes out. The confirmation names the addresses it
+actually reached.
+
+A verified UPI order is a normal paid order from that point on. Nothing downstream — exports, the
+attendee list, the door scanner — treats it differently.
+
+## Rejecting
+
+Press **Reject**, with a note. Use it when the reference does not appear in your account, the
+amount is wrong, or it is a duplicate of a payment already applied.
+
+<Callout tone="note" title="Rejecting leaves the door open on purpose">
+The order stays <Badge>Pending</Badge> rather than being cancelled, and the mistyped reference is
+cleared off it. That is so the buyer can submit a corrected reference against the same order —
+and so that whoever genuinely made that payment can still claim it later. The reference you
+rejected is kept in the internal note either way.
+</Callout>
+
+The note is **internal**. Write what you actually checked — *"not in HDFC statement 14/08"*,
+*"amount short by ₹200"* — because the person reading it in three weeks is you.
+
+## Two things to be careful about
+
+<Callout tone="warning" title="Verify once, and do not race yourself">
+If you and a colleague are both working the queue, do not open the same order in two places.
+Approving and rejecting the same order at the same moment is the one situation this screen cannot
+untangle for you.
+</Callout>
+
+<Callout tone="critical" title="Never issue a ticket from the reference alone">
+The whole rail rests on somebody checking a bank statement. A reference that looks plausible is
+not a payment, and there is deliberately no button anywhere that turns one into a ticket without
+your approval.
+</Callout>
+
+Once verified, delivery works like any other order —
+<HelpLink to="organizers/sending-and-resending-tickets" label="Sending and resending tickets" />.

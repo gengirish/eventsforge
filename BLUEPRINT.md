@@ -631,7 +631,15 @@ never surprised.
   throwing at import time, so the app boots with the integration unset. Check the guard
   before calling.
 - **Content**: pricing copy, FAQ, category lists live as exported constants in
-  `src/lib/constants.ts`, not inlined in components.
+  `src/lib/constants.ts`, not inlined in components. **The one exception is `/help`**: its
+  long-form articles are MDX under `src/content/help/`, because a 900-word procedure inside a
+  TypeScript string literal is unreviewable and undiffable — and this rule exists to stop copy
+  drifting *inside components*, not to force prose into a shape it does not fit. Their
+  *metadata* is still a typed constant, in `src/lib/help/registry.ts` (deliberately not
+  `constants.ts`, which is shared-ownership per BUILD-PLAN §1). Every surface that links into
+  help does so through `HelpLink`, whose `to` prop is the `HelpArticleId` union, so a renamed
+  article is a compile error at every call site rather than a 404. See DESIGN.md §10 for how
+  that prose is styled.
 - **Env**: `.env.local` (not `.env`); every `db:*` script and the Playwright config read it
   explicitly via `dotenv-cli`.
 

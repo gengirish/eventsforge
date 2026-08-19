@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { formatPaise } from "@/components/format";
+import { HelpLink } from "@/components/help/help-link";
 
 /**
  * The buyer names the UPI address their refund should go to.
@@ -110,7 +111,8 @@ export function RefundVpaForm({ claimToken, amountPaise, organizationName }: Pro
 
       <p className="text-sm text-[var(--ink-muted)]">
         This tells {organizationName} where to send your money. It does not transfer anything on
-        its own — a person there makes the payment.
+        its own — a person there makes the payment.{" "}
+        <HelpLink to="attendees/getting-a-refund" label="How refunds work" />
       </p>
     </form>
   );
