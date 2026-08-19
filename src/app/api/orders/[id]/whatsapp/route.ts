@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimitAsync } from "@/lib/rate-limit";
+import { groupByCurrentHolderPhone } from "@/lib/delivery-recipients";
 import { notify } from "@/lib/notifications";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 import type { OrderWhatsappDto } from "@/app/api/_dto";
@@ -57,8 +58,6 @@ const ORDER_SELECT = {
   },
 } as const;
 
-type HolderGroup = { phone: string; name: string; ticketIds: string[] };
-
 export const POST = withApiErrors(async (_req: NextRequest, ctx: Ctx): Promise<Response> => {
   const session = await requireRole("MANAGER");
   const { id } = await ctx.params;
@@ -91,40 +90,33 @@ export const POST = withApiErrors(async (_req: NextRequest, ctx: Ctx): Promise<R
     return apiError("Ticket links are not configured for sending yet.", 502);
   }
 
-  // Current-holder grouping by phone, mirroring `groupByCurrentHolder()`'s rule but on
-  // `attendeePhone` rather than `attendeeEmail`: an untransferred ticket belongs to the buyer's
-  // phone whatever number is on the ticket row; a transferred one belongs to whichever phone
-  // `claimTransfer()` last wrote onto `attendeePhone`.
-  const groups = new Map<string, HolderGroup>();
-  const orphanTicketIds: string[] = [];
-  for (const ticket of order.tickets) {
-    const transferred = ticket.transfers.length > 0;
-    const phone = (transferred ? ticket.attendeePhone : order.buyerPhone)?.trim() || null;
-    const name = transferred ? ticket.attendeeName : order.buyerName;
-    if (!phone) {
-      orphanTicketIds.push(ticket.id);
-      continue;
-    }
-    let group = groups.get(phone);
-    if (!group) {
-      group = { phone, name, ticketIds: [] };
-      groups.set(phone, group);
-    }
-    group.ticketIds.push(ticket.id);
-  }
+  // Current-holder grouping by phone — `groupByCurrentHolderPhone()`, the same definition
+  // `GET .../whatsapp-forward` uses. This was an inline copy of the rule until the manual forward
+  // needed it too; the two must agree, or the dashboard describes a message that never happened.
+  const { groups, orphans } = groupByCurrentHolderPhone(
+    order.tickets.map((t) => ({
+      id: t.id,
+      attendeeName: t.attendeeName,
+      attendeePhone: t.attendeePhone,
+      transferred: t.transfers.length > 0,
+    })),
+    { name: order.buyerName, phone: order.buyerPhone }
+  );
 
   // No holder has a phone on file at all — a normal outcome (`toPhones: []`), not an error; see
-  // the file header. `orphanTicketIds` exists only for the log line below.
-  if (orphanTicketIds.length > 0) {
+  // the file header. The orphan list exists only for the log line below.
+  if (orphans.length > 0) {
     console.warn(
-      `[orders/whatsapp] order ${order.id}: no phone on file for tickets ${orphanTicketIds.join(", ")}`
+      `[orders/whatsapp] order ${order.id}: no phone on file for tickets ${orphans
+        .map((t) => t.id)
+        .join(", ")}`
     );
   }
 
   const byId = new Map(order.tickets.map((t) => [t.id, t]));
   const toPhones: string[] = [];
 
-  for (const group of groups.values()) {
+  for (const group of groups) {
     const mine = group.ticketIds.map((tid) => byId.get(tid)!);
     const links = mine.map((t) => `${t.attendeeName} · ${t.code}: ${base}/t/${t.token}`);
     const shortText = [

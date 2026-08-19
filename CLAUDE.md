@@ -31,6 +31,7 @@ under `src/`:
 | Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
 | Ticket transfer | `src/lib/transfers.ts`, `api/transfers/*`, `api/tickets/[id]/transfer`, `/transfer/[claimToken]`, `transfer-panel.tsx`, `ticket-transfer.tsx` |
 | Delivery resend | `api/orders/[id]/resend`, `delivery-panel.tsx`, `resend-button.tsx` |
+| Manual WhatsApp forward | `src/lib/{whatsapp-share,whatsapp-forward}.ts`, `api/orders/[id]/whatsapp-forward`, `whatsapp-share-link.tsx`, `whatsapp-forward-button.tsx` |
 | Order search | `/dashboard/orders?q=&status=&delivery=&eventId=`, `order-filters.tsx` |
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
@@ -632,6 +633,73 @@ WhatsApp is modelled but unimplemented: `deliverWhatsApp()` logs and returns `NO
 because `src/lib/whatsapp-hub.ts` does not exist. The app holds no Meta secrets — it is
 tenant `events` of the central hub on Fly, and the hub requires opt-in before it will send.
 
+**The manual WhatsApp rail is a link, and shares nothing with the hub but the app it lands in.**
+`src/lib/whatsapp-share.ts` builds a `https://wa.me/?text=…` click-to-chat URL — Meta's
+documented scheme — and the "Send to my WhatsApp" button on `/t/[token]` is an `<a>` pointing at
+it. Nothing is sent by us: the holder's own WhatsApp opens with the message composed and *they*
+pick the chat (its first entry being their own, which is the whole point — a ticket link is easy
+to lose in a mail app and easy to find in a chat). So it needs no hub key, no opt-in row, no
+approved template and no `NotificationLog`, and it therefore works on a bare clone with every
+integration unset, which is the one thing `notify()`'s WhatsApp channel cannot do today.
+
+Three properties are load-bearing, and `tests/unit/whatsapp-share.test.ts` pins each:
+
+- **The body is percent-encoded whole.** An event title containing `&` would otherwise close the
+  `text` parameter and drop the *tail* of the message — the ticket link, i.e. all of the payload —
+  while still producing a URL that opens WhatsApp and looks like it worked. Same failure shape as
+  an unencoded `&` in `buildUpiIntentUri()`, minus the money.
+- **A phone is stripped, never normalized.** `wa.me` wants digits with no `+`, so an E.164 string
+  loses its plus and *anything else yields no recipient at all* — the picker opens instead.
+  Guessing `+91` onto a bare 10-digit number would open a chat with a real stranger and paste
+  somebody's bearer token into it; a picker is an inconvenience, the wrong chat is unrecoverable.
+- **The cap is stated in the message.** A large order lists `SHARE_TICKET_LIMIT` tickets and then
+  says how many it left out, rather than trusting a URL length nobody agrees on. Same posture as
+  the order list's "showing the newest 100 of N".
+
+The link is resolved against `window.location.origin` (falling back to `siteUrl()` for the server
+render), which is **not** a relaxation of `unusableBaseUrl()`: that guard exists because a link
+*mailed* to a third party is dead on arrival with no way for them to tell, whereas here the sender
+reads the message first, on the device that just loaded the origin being pasted.
+
+**The organizer half is `GET /api/orders/[id]/whatsapp-forward`, and it is a read.** MANAGER+,
+org-scoped, no rate limit and nothing written, because nothing is sent — it returns one finished
+`wa.me` URL per current holder and `whatsapp-forward-button.tsx` reveals them for the organizer to
+open in their own WhatsApp. That is the button that works while the hub is unconfigured, which is
+every contact today.
+
+Four decisions in it are load-bearing:
+
+- **A transferred ticket's link never travels in the buyer's message.** `buildOrderForwards()`
+  splits an order by `groupByCurrentHolderPhone()`, so a four-seat order with one seat handed on
+  produces two links. `claimTransfer()` rotates `Ticket.token` precisely to kill the old holder's
+  link, so the buyer's copy of a rotated token is the credential-return failure the email side
+  already had — and a *manual* forward has no `NotificationLog` to notice it afterwards. The tests
+  assert the absence of the other holder's token, not just the presence of the right one.
+- **A holder with no number gets their own picker link, never a shared one.** `phone: null` yields
+  `https://wa.me/?text=…`, so WhatsApp asks which chat — useful, since an organizer often has a
+  contact the row does not. One merged "unknown numbers" message would be the same leak by another
+  route, so every addressless holder is a separate target.
+- **There is a route at all because `OrderTicketRow` carries no `Ticket.token`.** Server-rendering
+  the links would put a bearer credential for every ticket into the HTML of a page an organizer
+  leaves open, on every visit, whether or not anyone forwards anything. Fetching on click narrows
+  that to when it is asked for — it cannot close it, since a link *is* the message, which is why
+  the response is `no-store, private`.
+- **`unusableBaseUrl()` applies here in full**, unlike on the wallet page: the recipient is somebody
+  else and cannot tell a `localhost` link from a live one. So this endpoint 502s in local
+  development, exactly like `.../resend` and `.../whatsapp` do.
+
+**Grouping by phone now has one definition too.** `groupByCurrentHolderPhone()` joined
+`groupByCurrentHolder()` in `src/lib/delivery-recipients.ts` — both thin wrappers over one private
+`groupHolders()`, because the rule is about who holds a ticket and no channel changes that.
+`POST /api/orders/[id]/whatsapp` had reimplemented it inline and now calls the shared one; a third
+copy for the forward link is the drift the one-definition list exists to stop.
+
+The button **reveals links rather than opening WhatsApp directly**, for a mechanical reason worth
+keeping: `window.open()` after an `await` has lost its user gesture and is blocked by Safari and
+Firefox. The revealed anchors put the gesture back on the click that actually leaves the page, and
+they also let the panel say who each message is for before one is sent — which is the same
+state-before-action posture `DeliveryPanel` already takes for email.
+
 ### Ticket delivery — three rules learned the hard way
 
 Each of these was a live failure on a real paid order, not a precaution.
@@ -833,6 +901,7 @@ Four surfaces shipped with unit tests only and **no Playwright spec at all**:
 | Order search / filters | none | none |
 | `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |
 | Direct UPI rail | `upi.test.ts` (139), `upi-hold-ttl.test.ts` (15) | none |
+| Manual WhatsApp forward | `whatsapp-share.test.ts` (13), `whatsapp-forward.test.ts` (10) | none |
 
 Transfer is the one that matters most, because no unit test crosses a page boundary and the
 whole feature is a four-hop flow: offer → claim page → submit → the old `/t/[token]` dies while
