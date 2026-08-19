@@ -65,6 +65,10 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       collectionVpa: nullable(input.collectionVpa),
       collectionVpaName: nullable(input.collectionVpaName),
       defaultPaymentMode: input.defaultPaymentMode,
+      // Independent of payoutVpa/collectionVpa above — its own column, its own input field,
+      // never sharing a variable with either. See the comment on `brandColor` in
+      // `orgUpdateSchema` (src/lib/validations.ts).
+      brandColor: nullable(input.brandColor),
     },
   });
 

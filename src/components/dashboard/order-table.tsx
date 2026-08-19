@@ -2,6 +2,7 @@ import Link from "next/link";
 import { formatDate, formatDateTime, formatPaise } from "@/components/format";
 import { OrderStatusBadge } from "@/components/dashboard/states";
 import { ResendButton } from "@/components/dashboard/resend-button";
+import { WhatsappButton } from "@/components/dashboard/whatsapp-button";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -113,6 +114,7 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                       buyerEmail={order.buyerEmail}
                       delivered={order.deliveredAt !== null}
                     />
+                    <WhatsappButton orderId={order.id} buyerName={order.buyerName} />
                   </div>
                 )}
               </TableCell>

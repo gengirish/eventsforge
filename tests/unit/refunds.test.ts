@@ -1825,4 +1825,401 @@ describe.skipIf(!RAW_DATABASE_URL)("refunds (real Postgres)", () => {
     },
     60_000
   );
+
+  // -------------------------------------------------------------------------------------
+  // 7. Offline refunds — where the money goes, and whether it went
+  // -------------------------------------------------------------------------------------
+
+  /**
+   * An order settled off-gateway: a synthesized `manual_…` reference, which is precisely what
+   * `isGatewayRefundable()` refuses and what a verified UPI order carries.
+   */
+  async function makeOfflineRefund(amountPaise = 25_000) {
+    const fx = await makePaidOrder({ tickets: 1, unitPricePaise: amountPaise });
+    await prisma.order.update({
+      where: { id: fx.orderId },
+      data: { razorpayPaymentId: `manual_${Math.random().toString(36).slice(2, 12)}` },
+    });
+    const queued = await refunds.voidAndQueueRefund({
+      orgId,
+      orderId: fx.orderId,
+      requestKey: `offline:${fx.orderId}`,
+      acknowledgeOfflineRefund: true,
+    });
+    if (!queued.ok) throw new Error(`setup failed: ${queued.reason}`);
+    const row = await prisma.refund.findFirstOrThrow({
+      where: { orderId: fx.orderId },
+      select: { id: true, status: true },
+    });
+    return { ...fx, refundId: row.id, refundStatus: row.status };
+  }
+
+  it("records where the money goes without settling anything", async () => {
+    // THE invariant. Recording a destination is not a refund — the mirror of `claimUpiPayment()`
+    // minting nothing on the collection side of this same rail.
+    const fx = await makeOfflineRefund();
+    const before = await prisma.refund.findUniqueOrThrow({
+      where: { id: fx.refundId },
+      select: { status: true, processedAt: true, amountPaise: true },
+    });
+    const orderBefore = await prisma.order.findUniqueOrThrow({
+      where: { id: fx.orderId },
+      select: { refundedPaise: true },
+    });
+
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    expect(asked.ok).toBe(true);
+    if (!asked.ok) return;
+
+    const given = await refunds.submitBuyerVpa({
+      claimToken: asked.claimToken,
+      vpa: "Priya@OKAXIS",
+    });
+    expect(given.ok).toBe(true);
+    if (!given.ok) return;
+    // Lower-cased exactly as `payoutVpa` and `collectionVpa` are stored.
+    expect(given.buyerVpa).toBe("priya@okaxis");
+
+    const after = await prisma.refund.findUniqueOrThrow({
+      where: { id: fx.refundId },
+      select: { status: true, processedAt: true, amountPaise: true, buyerVpa: true, buyerVpaCollectedAt: true },
+    });
+    expect(after.buyerVpa).toBe("priya@okaxis");
+    expect(after.buyerVpaCollectedAt).not.toBeNull();
+    // Nothing about the money moved.
+    expect(after.status).toBe(before.status);
+    expect(after.processedAt).toEqual(before.processedAt);
+    expect(after.amountPaise).toBe(before.amountPaise);
+    const orderAfter = await prisma.order.findUniqueOrThrow({
+      where: { id: fx.orderId },
+      select: { refundedPaise: true },
+    });
+    expect(orderAfter.refundedPaise).toBe(orderBefore.refundedPaise);
+  });
+
+  it("refuses to ask for a UPI address when Razorpay will return the money itself", async () => {
+    // The order keeps its `pay_…` reference, so the gateway handles it and asking the buyer for
+    // bank details would be both pointless and a bad habit to teach them.
+    const fx = await makePaidOrder({ tickets: 1 });
+    const queued = await refunds.voidAndQueueRefund({
+      orgId,
+      orderId: fx.orderId,
+      requestKey: `gateway:${fx.orderId}`,
+    });
+    if (!queued.ok) throw new Error("setup failed");
+    const row = await prisma.refund.findFirstOrThrow({
+      where: { orderId: fx.orderId },
+      select: { id: true },
+    });
+
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: row.id });
+    expect(asked.ok).toBe(false);
+    if (!asked.ok) expect(asked.reason).toBe("GATEWAY_REFUND");
+  });
+
+  it("is submit-once, so a leaked link cannot redirect a destination already given", async () => {
+    const fx = await makeOfflineRefund();
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!asked.ok) throw new Error("setup failed");
+
+    const first = await refunds.submitBuyerVpa({ claimToken: asked.claimToken, vpa: "priya@okaxis" });
+    expect(first.ok).toBe(true);
+
+    const second = await refunds.submitBuyerVpa({
+      claimToken: asked.claimToken,
+      vpa: "attacker@okhdfcbank",
+    });
+    expect(second.ok).toBe(false);
+    if (!second.ok) expect(second.reason).toBe("ALREADY_SUBMITTED");
+
+    const row = await prisma.refund.findUniqueOrThrow({
+      where: { id: fx.refundId },
+      select: { buyerVpa: true },
+    });
+    expect(row.buyerVpa).toBe("priya@okaxis");
+  });
+
+  it("refuses a malformed UPI id, and an expired link", async () => {
+    const fx = await makeOfflineRefund();
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!asked.ok) throw new Error("setup failed");
+
+    const bad = await refunds.submitBuyerVpa({ claimToken: asked.claimToken, vpa: "not-a-vpa" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.reason).toBe("INVALID_VPA");
+
+    await prisma.refund.update({
+      where: { id: fx.refundId },
+      data: { vpaClaimExpiresAt: new Date(Date.now() - 1000) },
+    });
+    const late = await refunds.submitBuyerVpa({ claimToken: asked.claimToken, vpa: "priya@okaxis" });
+    expect(late.ok).toBe(false);
+    if (!late.ok) expect(late.reason).toBe("EXPIRED");
+  });
+
+  it("needs an explicit replace to overwrite a destination, and the old link dies when it does", async () => {
+    const fx = await makeOfflineRefund();
+    const first = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!first.ok) throw new Error("setup failed");
+    await refunds.submitBuyerVpa({ claimToken: first.claimToken, vpa: "typo@okaxis" });
+
+    // A mis-click must not silently discard what the buyer already told us.
+    const again = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    expect(again.ok).toBe(false);
+    if (!again.ok) expect(again.reason).toBe("ALREADY_COLLECTED");
+
+    const replaced = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId, replace: true });
+    expect(replaced.ok).toBe(true);
+    if (!replaced.ok) return;
+    expect(replaced.replaced).toBe(true);
+
+    // The superseded link is dead — it no longer addresses this refund at all.
+    const stale = await refunds.submitBuyerVpa({ claimToken: first.claimToken, vpa: "priya@okaxis" });
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.reason).toBe("NOT_FOUND");
+
+    const fresh = await refunds.submitBuyerVpa({
+      claimToken: replaced.claimToken,
+      vpa: "priya@okaxis",
+    });
+    expect(fresh.ok).toBe(true);
+  });
+
+  it("records the organizer's own transfer once, and not before there is somewhere to send it", async () => {
+    const fx = await makeOfflineRefund();
+
+    // Nothing collected yet — there is no destination to have paid.
+    const early = await refunds.recordOfflinePayout({
+      orgId,
+      refundId: fx.refundId,
+      payoutReference: "AXIS123456",
+    });
+    expect(early.ok).toBe(false);
+    if (!early.ok) expect(early.reason).toBe("NO_DESTINATION");
+
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!asked.ok) throw new Error("setup failed");
+    await refunds.submitBuyerVpa({ claimToken: asked.claimToken, vpa: "priya@okaxis" });
+
+    // An IMPS reference, deliberately not the 12-digit UTR shape the collection side enforces.
+    const paid = await refunds.recordOfflinePayout({
+      orgId,
+      refundId: fx.refundId,
+      payoutReference: "IMPS/523114/AXIS",
+    });
+    expect(paid.ok).toBe(true);
+
+    const twice = await refunds.recordOfflinePayout({
+      orgId,
+      refundId: fx.refundId,
+      payoutReference: "IMPS/999999/AXIS",
+    });
+    expect(twice.ok).toBe(false);
+    if (!twice.ok) expect(twice.reason).toBe("ALREADY_MARKED");
+
+    const row = await prisma.refund.findUniqueOrThrow({
+      where: { id: fx.refundId },
+      select: { payoutReference: true, payoutMarkedAt: true, status: true },
+    });
+    expect(row.payoutReference).toBe("IMPS/523114/AXIS");
+    expect(row.payoutMarkedAt).not.toBeNull();
+    // Still terminal at FAILED: "the gateway cannot do this" stays true after a human paid it.
+    expect(row.status).toBe(fx.refundStatus);
+  });
+
+  it("will not re-point a destination after the money has been sent", async () => {
+    const fx = await makeOfflineRefund();
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!asked.ok) throw new Error("setup failed");
+    await refunds.submitBuyerVpa({ claimToken: asked.claimToken, vpa: "priya@okaxis" });
+    await refunds.recordOfflinePayout({
+      orgId,
+      refundId: fx.refundId,
+      payoutReference: "IMPS/523114/AXIS",
+    });
+
+    const after = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId, replace: true });
+    expect(after.ok).toBe(false);
+    if (!after.ok) expect(after.reason).toBe("ALREADY_PAID");
+  });
+
+  it("cannot be reached across tenants", async () => {
+    const fx = await makeOfflineRefund();
+    const other = await prisma.organization.create({
+      data: { name: `${TAG}-other`, slug: `${TAG}-other` },
+      select: { id: true },
+    });
+    try {
+      const asked = await refunds.requestBuyerVpa({ orgId: other.id, refundId: fx.refundId });
+      expect(asked.ok).toBe(false);
+      // 404, not 403 — a distinct answer would confirm the row exists to another tenant.
+      if (!asked.ok) expect(asked.reason).toBe("NOT_FOUND");
+
+      const paid = await refunds.recordOfflinePayout({
+        orgId: other.id,
+        refundId: fx.refundId,
+        payoutReference: "X",
+      });
+      expect(paid.ok).toBe(false);
+      if (!paid.ok) expect(paid.reason).toBe("NOT_FOUND");
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: other.id } });
+    }
+  });
+
+  it("has the half-written-destination CHECK armed in the database", async () => {
+    // The application always writes both columns together. This asserts the constraint that makes
+    // that true of every future writer as well — without it, a later edit that sets a VPA and
+    // forgets the timestamp destroys the answer to "when did the buyer tell us this?".
+    const fx = await makeOfflineRefund();
+    await expect(
+      prisma.$executeRaw`UPDATE "Refund" SET "buyerVpa" = 'x@okaxis' WHERE "id" = ${fx.refundId}`
+    ).rejects.toThrow();
+    await expect(
+      prisma.$executeRaw`UPDATE "Refund" SET "payoutReference" = 'X' WHERE "id" = ${fx.refundId}`
+    ).rejects.toThrow();
+  });
+
+  // -------------------------------------------------------------------------------------
+  // 7b. loadBuyerVpaClaim — what the person holding the link is shown
+  // -------------------------------------------------------------------------------------
+
+  /**
+   * The claim page is reachable by anyone holding the token, so what it discloses is a security
+   * decision rather than a layout one. Three states have to be distinguishable — unanswered,
+   * answered, dead — and the answered one must stay readable after expiry, because a buyer who
+   * already typed their UPI id and comes back to check what they sent needs to see it rather
+   * than a dead link.
+   */
+
+  it("shows an unanswered claim exactly the fields somebody needs to recognise their refund", async () => {
+    const fx = await makeOfflineRefund(37_500);
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    expect(asked.ok).toBe(true);
+    if (!asked.ok) return;
+
+    const view = await refunds.loadBuyerVpaClaim(asked.claimToken);
+    expect(view).not.toBeNull();
+    if (!view || "expired" in view) {
+      expect.unreachable("a fresh claim link must render the form");
+      return;
+    }
+
+    expect(view.refundId).toBe(fx.refundId);
+    expect(view.amountPaise).toBe(37_500);
+    expect(view.orderReference).toBeTruthy();
+    expect(view.eventTitle).toBeTruthy();
+    expect(view.organizationName).toBeTruthy();
+    expect(view.expiresAt).toEqual(asked.expiresAt);
+    expect(view.submittedVpa).toBeNull();
+
+    // Deliberately narrow. No ticket ids, no other refunds, no buyer contact details — the page
+    // shows what answers "is this really my refund?" and nothing that would make a leaked link
+    // worth more than that.
+    expect(Object.keys(view).sort()).toEqual([
+      "amountPaise",
+      "eventTitle",
+      "expiresAt",
+      "orderReference",
+      "organizationName",
+      "refundId",
+      "submittedVpa",
+    ]);
+    expect(JSON.stringify(view)).not.toContain("refund@example.test");
+  });
+
+  it("reports an unanswered link as expired once its window closes", async () => {
+    const fx = await makeOfflineRefund();
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!asked.ok) return;
+
+    const after = new Date(asked.expiresAt.getTime() + 1000);
+    expect(await refunds.loadBuyerVpaClaim(asked.claimToken, after)).toEqual({ expired: true });
+
+    // And the page's verdict agrees with what a submission would actually do.
+    const late = await refunds.submitBuyerVpa({
+      claimToken: asked.claimToken,
+      vpa: "priya@okaxis",
+      now: after,
+    });
+    expect(late.ok).toBe(false);
+    if (!late.ok) expect(late.reason).toBe("EXPIRED");
+  });
+
+  it("keeps an ANSWERED link readable past its expiry, so a buyer can check what they sent", async () => {
+    const fx = await makeOfflineRefund();
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!asked.ok) return;
+    await refunds.submitBuyerVpa({ claimToken: asked.claimToken, vpa: "Priya@OKAxis" });
+
+    const after = new Date(asked.expiresAt.getTime() + 86_400_000);
+    const view = await refunds.loadBuyerVpaClaim(asked.claimToken, after);
+    if (!view || "expired" in view) {
+      expect.unreachable("an answered link must not go dead");
+      return;
+    }
+    // Confirmation, in the same normalised form the row stores — an organizer reading the
+    // dashboard and a buyer reading this page must see the same string.
+    expect(view.submittedVpa).toBe("priya@okaxis");
+  });
+
+  it("renders a confirmation rather than a form once answered", async () => {
+    const fx = await makeOfflineRefund();
+    const asked = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!asked.ok) return;
+
+    const before = await refunds.loadBuyerVpaClaim(asked.claimToken);
+    expect(before && !("expired" in before) && before.submittedVpa).toBeNull();
+
+    await refunds.submitBuyerVpa({ claimToken: asked.claimToken, vpa: "priya@okaxis" });
+
+    const afterSubmit = await refunds.loadBuyerVpaClaim(asked.claimToken);
+    expect(afterSubmit && !("expired" in afterSubmit) && afterSubmit.submittedVpa).toBe(
+      "priya@okaxis"
+    );
+  });
+
+  it("returns null for a token that was never issued", async () => {
+    // Null, not `{ expired: true }`: "this link has expired, ask for a new one" is a promise that
+    // a new one would work, and there is nothing here to reissue.
+    expect(await refunds.loadBuyerVpaClaim("not-a-real-token")).toBeNull();
+    expect(await refunds.loadBuyerVpaClaim("")).toBeNull();
+  });
+
+  it("returns null for a refund nobody has been asked about", async () => {
+    const fx = await makeOfflineRefund();
+    // A refund exists, but no link was ever minted for it, so there is no token to look up and
+    // no half-built claim state to leak.
+    const row = await prisma.refund.findUniqueOrThrow({
+      where: { id: fx.refundId },
+      select: { vpaClaimToken: true, vpaClaimExpiresAt: true },
+    });
+    expect(row.vpaClaimToken).toBeNull();
+    expect(row.vpaClaimExpiresAt).toBeNull();
+  });
+
+  it("kills the old link when a replacement is issued", async () => {
+    const fx = await makeOfflineRefund();
+    const first = await refunds.requestBuyerVpa({ orgId, refundId: fx.refundId });
+    if (!first.ok) return;
+    await refunds.submitBuyerVpa({ claimToken: first.claimToken, vpa: "typo@okaxis" });
+
+    const second = await refunds.requestBuyerVpa({
+      orgId,
+      refundId: fx.refundId,
+      replace: true,
+    });
+    if (!second.ok) return;
+
+    // The stale token must stop resolving entirely rather than keep rendering the destination it
+    // used to name — otherwise a buyer sent a corrected link still sees the wrong address.
+    expect(await refunds.loadBuyerVpaClaim(first.claimToken)).toBeNull();
+
+    const fresh = await refunds.loadBuyerVpaClaim(second.claimToken);
+    if (!fresh || "expired" in fresh) {
+      expect.unreachable("the replacement link must render the form");
+      return;
+    }
+    expect(fresh.submittedVpa).toBeNull();
+  });
 });

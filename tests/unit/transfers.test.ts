@@ -354,4 +354,155 @@ describe.skipIf(!hasDatabase)("ticket transfer state machine (real Postgres)", (
     expect(answers).toHaveLength(1);
     expect(answers[0].value).toBe("Rahul's brother");
   });
+  // ── One transfer per ticket, for ever ──────────────────────────────────────────────────────
+
+  it("lets a ticket be handed on once, and refuses a second hand-over", async () => {
+    // The whole rule. A -> B is allowed; B -> C is not.
+    const ticket = await makeTicket();
+
+    const first = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "bhavna@example.com",
+    });
+    if (!first.ok) throw new Error("setup failed");
+    const claimed = await transfers.claimTransfer({
+      claimToken: first.claimToken,
+      attendeeName: "Bhavna Rao",
+    });
+    expect(claimed.ok).toBe(true);
+
+    // Bhavna now holds it and cannot pass it on.
+    const second = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "chetan@example.com",
+    });
+    expect(second.ok).toBe(false);
+    if (!second.ok) expect(second.reason).toBe("ALREADY_TRANSFERRED");
+
+    // And the refusal changed nothing: Bhavna's ticket and her bearer link are untouched.
+    const after = await prisma.ticket.findUniqueOrThrow({
+      where: { id: ticket.id },
+      select: { attendeeEmail: true, token: true, status: true },
+    });
+    expect(after.attendeeEmail).toBe("bhavna@example.com");
+    expect(after.status).toBe("ISSUED");
+    if (claimed.ok) expect(after.token).toBe(claimed.token);
+  });
+
+  it("refuses the organizer-initiated route too, not just the holder's own", async () => {
+    // Both surfaces funnel through initiateTransfer(), so the guard cannot drift between them —
+    // but the dashboard passes initiatedByAdminId and that must not buy an exemption.
+    const ticket = await makeTicket();
+    const first = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "bhavna@example.com",
+    });
+    if (!first.ok) throw new Error("setup failed");
+    await transfers.claimTransfer({ claimToken: first.claimToken, attendeeName: "Bhavna Rao" });
+
+    const admin = await prisma.admin.create({
+      data: {
+        orgId,
+        clerkUserId: `clerk-${TAG}-mgr`,
+        email: `mgr-${TAG}@example.com`,
+        name: "Desk Manager",
+        role: "MANAGER",
+      },
+      select: { id: true },
+    });
+    const second = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "chetan@example.com",
+      initiatedByAdminId: admin.id,
+    });
+    expect(second.ok).toBe(false);
+    if (!second.ok) expect(second.reason).toBe("ALREADY_TRANSFERRED");
+  });
+
+  it("does NOT let a cancelled offer burn the one transfer a holder gets", async () => {
+    // Why the index is partial on CLAIMED rather than counting every row: one mistyped address
+    // would otherwise strand the seat for good, with nothing the holder could do about it.
+    const ticket = await makeTicket();
+
+    const typo = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "bhavna@exmaple.com",
+    });
+    if (!typo.ok) throw new Error("setup failed");
+    const cancelled = await transfers.cancelTransfer({
+      orgId, transferId: typo.transfer.id, note: "wrong address",
+    });
+    expect(cancelled.ok).toBe(true);
+
+    // The corrected offer must be raisable AND claimable.
+    const corrected = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "bhavna@example.com",
+    });
+    expect(corrected.ok).toBe(true);
+    if (!corrected.ok) return;
+    const claimed = await transfers.claimTransfer({
+      claimToken: corrected.claimToken,
+      attendeeName: "Bhavna Rao",
+    });
+    expect(claimed.ok).toBe(true);
+  });
+
+  it("refuses an offer raised before the rule existed, at claim time", async () => {
+    // A PENDING row can legitimately sit alongside an old CLAIMED one: the two partial indexes
+    // are on different statuses, and no check at initiation can retroactively void an offer that
+    // was already outstanding. Latch 1's NOT EXISTS conjunct is the only thing standing here, so
+    // the row is inserted directly to reproduce exactly that state.
+    const ticket = await makeTicket();
+    const first = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "bhavna@example.com",
+    });
+    if (!first.ok) throw new Error("setup failed");
+    await transfers.claimTransfer({ claimToken: first.claimToken, attendeeName: "Bhavna Rao" });
+
+    const legacyToken = `legacy-${TAG}-${Date.now()}`;
+    await prisma.ticketTransfer.create({
+      data: {
+        orgId, eventId, ticketId: ticket.id,
+        claimToken: legacyToken,
+        toEmail: "chetan@example.com",
+        fromName: "Bhavna Rao", fromEmail: "bhavna@example.com",
+        expiresAt: new Date(Date.now() + 2 * DAY),
+      },
+    });
+
+    const res = await transfers.claimTransfer({
+      claimToken: legacyToken,
+      attendeeName: "Chetan Shah",
+    });
+    expect(res.ok).toBe(false);
+    // Distinct from NOT_PENDING: the offer really is pending. It is the ticket that is spent.
+    if (!res.ok) expect(res.reason).toBe("ALREADY_TRANSFERRED");
+
+    // Chetan got nothing, and Bhavna still holds it.
+    const after = await prisma.ticket.findUniqueOrThrow({
+      where: { id: ticket.id }, select: { attendeeEmail: true },
+    });
+    expect(after.attendeeEmail).toBe("bhavna@example.com");
+  });
+
+  it("has the CLAIMED partial unique index in the database, not just the guard in code", async () => {
+    // The application checks are reads and are documented as ergonomics; this index is the
+    // guarantee. If a migration ever drops it, every check above still passes and the rule
+    // quietly becomes advisory — so assert the constraint itself.
+    const ticket = await makeTicket();
+    const first = await transfers.initiateTransfer({
+      orgId, ticketId: ticket.id, toEmail: "bhavna@example.com",
+    });
+    if (!first.ok) throw new Error("setup failed");
+    await transfers.claimTransfer({ claimToken: first.claimToken, attendeeName: "Bhavna Rao" });
+
+    // Forge a second CLAIMED row straight past every application guard.
+    await expect(
+      prisma.ticketTransfer.create({
+        data: {
+          orgId, eventId, ticketId: ticket.id,
+          claimToken: `forged-${TAG}-${Date.now()}`,
+          status: "CLAIMED", claimedAt: new Date(),
+          toEmail: "chetan@example.com",
+          fromName: "Bhavna Rao", fromEmail: "bhavna@example.com",
+          expiresAt: new Date(Date.now() + 2 * DAY),
+        },
+      })
+    ).rejects.toThrow();
+  });
 });

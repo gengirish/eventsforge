@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { loadDashboard, loadOrder } from "@/components/dashboard/data";
+import { loadDashboard, loadOfflineRefundState, loadOrder } from "@/components/dashboard/data";
 import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
@@ -69,6 +69,10 @@ export default async function OrderDetailPage({ params }: Props) {
   if (!order) notFound();
 
   const isOwner = state.session.role === "OWNER";
+  // Skipped entirely for anyone below OWNER — `RefundPanel` shows nothing but a "not your role"
+  // card to them anyway, and `GET /api/refunds` (the money-and-status half of the same surface)
+  // enforces the identical floor.
+  const offlineRefunds = isOwner ? await loadOfflineRefundState(state.session, id) : {};
 
   return (
     <div className="space-y-6">
@@ -163,7 +167,7 @@ export default async function OrderDetailPage({ params }: Props) {
 
       <DeliveryPanel order={order} />
 
-      <RefundPanel order={order} isOwner={isOwner} />
+      <RefundPanel order={order} isOwner={isOwner} offlineRefunds={offlineRefunds} />
     </div>
   );
 }

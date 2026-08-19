@@ -8,7 +8,9 @@ import {
   CloudOff,
   Loader2,
   RefreshCw,
+  Repeat,
   TriangleAlert,
+  UtensilsCrossed,
 } from "lucide-react";
 import type { EventManifestDto, ManifestTicketDto } from "@/app/api/_dto";
 import { Button } from "@/components/ui/button";
@@ -16,9 +18,14 @@ import { Input } from "@/components/ui/input";
 import {
   applyDelta,
   loadManifest,
+  queueKind,
   saveManifest,
   verifyAgainstManifest,
+  verifyMealAgainstManifest,
   type CachedManifest,
+  type ManifestMealDto,
+  type RedeemedMealRecord,
+  type ScanRefusal,
 } from "@/lib/scanner-store";
 import {
   authHeaders,
@@ -26,6 +33,13 @@ import {
   loadSession,
   type ScannerSession,
 } from "@/components/scan/session";
+import {
+  loadScanMode,
+  saveScanMode,
+  SCAN_MODE_COPY,
+  type ScanMode,
+} from "@/components/scan/scan-mode";
+import { ScanModeBar } from "@/components/scan/scan-mode-bar";
 import { useCheckinQueue } from "@/components/scan/use-checkin-queue";
 import { useQrCamera } from "@/components/scan/use-qr-camera";
 
@@ -49,11 +63,34 @@ import { useQrCamera } from "@/components/scan/use-qr-camera";
  *
  * The distinction is the point: **green means "let them in", not "the server agrees"**, and the
  * screen never pretends otherwise.
+ *
+ * ── Two jobs, and the screen always says which one it is doing ──────────────
+ *
+ * The same phone works a door and a food counter, and the two scans look identical: same QR
+ * shape, same green badge, same sound. The mode is therefore explicit, persistent, and stated
+ * in a band across the top — see `scan-mode.ts` for why an implicit "scan anything, work it
+ * out" scanner is the wrong answer even though it would be easy. The failure being designed
+ * against is an operator who believes they are admitting people while actually burning the
+ * dinner coupons of everyone in the queue, and finding out when the food runs out.
  */
 
 type Verdict =
-  | { kind: "ok"; name: string; tierName: string; code: string; pending: boolean }
-  | { kind: "duplicate"; name: string; at: string | null; by: string; local: boolean }
+  | { kind: "ok"; mode: ScanMode; name: string; tierName: string; code: string; pending: boolean }
+  | {
+      kind: "duplicate";
+      mode: ScanMode;
+      name: string;
+      at: string | null;
+      by: string;
+      local: boolean;
+    }
+  /**
+   * The right code, the wrong scanner. Kept apart from `reject` because it is neither red nor
+   * an accusation: nothing is wrong with the ticket, the *phone* is in the other mode. Rendering
+   * it as "Do not admit" would turn an operator's slip into a turned-away attendee, which is the
+   * exact mistake the refusal reasons exist to prevent.
+   */
+  | { kind: "wrongType"; scanned: ScanMode; switchTo: ScanMode }
   | { kind: "reject"; title: string; detail: string };
 
 const VERDICT_MS = 3200;
@@ -74,6 +111,14 @@ function atTime(iso: string | null): string | null {
 export function ScannerScreen({ eventId }: { eventId: string }) {
   const router = useRouter();
   const [session, setSession] = useState<ScannerSession | null>(null);
+  /**
+   * `null` until the stored choice has been read.
+   *
+   * Not defaulted to `"entry"` while loading: the screen would paint an Entry band, and an
+   * operator at a food counter who scans in that frame has just checked somebody in. Nothing is
+   * rendered until this is known — a spinner is a delay, and the wrong mode is a wrong record.
+   */
+  const [mode, setMode] = useState<ScanMode | null>(null);
   const [manifest, setManifest] = useState<CachedManifest | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -94,6 +139,31 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
   }, []);
 
   /**
+   * Switch what the next scan does.
+   *
+   * Three things happen, and the last two are the ones that would be forgotten:
+   *
+   * 1. The choice is persisted, so a reload at a busy counter does not silently flip back.
+   * 2. **The verdict is cleared.** A green "Let them in" left hanging under a FOOD band is a
+   *    screen that says two contradictory things, and the one an operator reads is the big one.
+   * 3. **The scan debounce is reset.** Without this, the overwhelmingly common recovery from a
+   *    `WRONG_TYPE` — switch mode, scan the same QR again immediately — is swallowed by the
+   *    three-second same-payload guard, and the scanner looks frozen at exactly the moment the
+   *    operator has just been told to try again.
+   */
+  const changeMode = useCallback(
+    (next: ScanMode) => {
+      setMode(next);
+      saveScanMode(eventId, next);
+      setVerdict(null);
+      if (verdictTimer.current) window.clearTimeout(verdictTimer.current);
+      lastScan.current = null;
+      setManualCode("");
+    },
+    [eventId]
+  );
+
+  /**
    * Turn a verified ticket into a check-in and a screen.
    *
    * Local duplicate detection runs first and only matters offline: if this device already
@@ -109,6 +179,7 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
         if (seen) {
           show({
             kind: "duplicate",
+            mode: "entry",
             name: ticket.name,
             at: seen.alreadyCheckedInAt ?? seen.scannedAt,
             by: seen.by ?? "this scanner",
@@ -124,6 +195,7 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       if (result.kind === "duplicate") {
         show({
           kind: "duplicate",
+          mode: "entry",
           name: ticket.name,
           at: result.alreadyCheckedInAt,
           by: result.by,
@@ -141,6 +213,7 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
 
       show({
         kind: "ok",
+        mode: "entry",
         name: ticket.name,
         tierName: ticket.tierName,
         code: ticket.code,
@@ -149,6 +222,143 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       if (navigator.vibrate) navigator.vibrate(40);
     },
     [queue, show]
+  );
+
+  /**
+   * The food counter's half of `admit`, and a deliberate mirror of it.
+   *
+   * Same order, same evidence: this device's own memory first while offline (the only thing
+   * that stops the same coupon collecting two dinners with no signal), then the queue, then the
+   * server's 409 if it answers inside the window. The amber card carries *when* and *by whom*
+   * for the same reason it does at a door — "collected at 19:42 by Priya" ends an argument and
+   * "Error" ends it by handing over another plate.
+   */
+  const serve = useCallback(
+    async (
+      coupon: ManifestMealDto,
+      input: { mode: "qr" | "code"; qr?: string; code?: string }
+    ) => {
+      const offline = typeof navigator !== "undefined" && !navigator.onLine;
+      if (offline) {
+        const seen = await queue.localRedemption(coupon.couponId);
+        if (seen) {
+          show({
+            kind: "duplicate",
+            mode: "food",
+            name: coupon.name,
+            at: seen.alreadyCheckedInAt ?? seen.scannedAt,
+            by: seen.by ?? "this scanner",
+            local: true,
+          });
+          if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+          return;
+        }
+      }
+
+      const result = await queue.recordRedemption({
+        couponId: coupon.couponId,
+        ticketId: coupon.ticketId,
+        name: coupon.name,
+        ...input,
+      });
+
+      if (result.kind === "duplicate") {
+        show({
+          kind: "duplicate",
+          mode: "food",
+          name: coupon.name,
+          at: result.alreadyCheckedInAt,
+          by: result.by,
+          local: false,
+        });
+        if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+        return;
+      }
+
+      if (result.kind === "rejected") {
+        show({
+          kind: "reject",
+          title: "Do not hand one over",
+          detail: rejectionCopy(result.reason, "food"),
+        });
+        if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+        return;
+      }
+
+      show({
+        kind: "ok",
+        mode: "food",
+        name: coupon.name,
+        tierName: "Meal",
+        code: coupon.code,
+        pending: result.kind === "queued",
+      });
+      if (navigator.vibrate) navigator.vibrate(40);
+    },
+    [queue, show]
+  );
+
+  /**
+   * Render a refusal, in the words that tell an operator what to do about *this* one.
+   *
+   * The reasons are kept apart all the way from `scanner-store.ts` to here on purpose: they
+   * differ in who made the mistake and what fixes it. `WRONG_KEY` is "re-download"; `UNKNOWN`
+   * is "your list is old, do not turn anyone away"; `BAD_SIGNATURE` is a forgery; `WRONG_TYPE`
+   * is "this phone is in the other mode". Collapsing any pair of them into "Error" is how a
+   * volunteer ends up waving a queue through or turning away someone holding a valid ticket.
+   */
+  const showRefusal = useCallback(
+    (reason: ScanRefusal, current: ScanMode) => {
+      if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+
+      /*
+       * WRONG_TYPE is not red and does not say "do not admit". Nothing is wrong with what was
+       * scanned — the *scanner* is in the other mode — so it gets its own card that names the
+       * mode to switch to. Showing this as a refusal would train staff to turn people away for
+       * their own mis-set phone.
+       */
+      if (reason === "WRONG_TYPE") {
+        show({
+          kind: "wrongType",
+          scanned: current === "entry" ? "food" : "entry",
+          switchTo: current === "entry" ? "food" : "entry",
+        });
+        return;
+      }
+
+      /*
+       * UNKNOWN is not the attendee's fault and must not be phrased as if it were.
+       *
+       * It means "this is not in the copy of the list on THIS PHONE" — which is at least as
+       * likely to be a stale cache as a bad ticket. On 2026-08-08 it was entirely the cache: a
+       * manifest taken during a test four days early held 2 of 51 tickets, and the door read
+       * "Do not admit — Not on the list for this event" to 96% of the event. A volunteer
+       * following that copy turns away people holding valid tickets, confidently.
+       *
+       * So UNKNOWN gets its own title and tells the operator to refresh, with the age of the
+       * list they are trusting. Every other reason is still a straight refusal.
+       */
+      if (reason === "UNKNOWN") {
+        show({
+          kind: "reject",
+          title: "Not on this device's list",
+          detail: `${manifestAgeLabel(manifest, current)} Tap Refresh list, then scan again. Do not turn anyone away on this screen alone.`,
+        });
+        return;
+      }
+
+      const meal = current === "food";
+      const detail =
+        reason === "WRONG_KEY"
+          ? `This ${meal ? "coupon" : "ticket"} was issued under a different signing key. Re-download the list.`
+          : reason === "REVOKED"
+            ? meal
+              ? "The ticket this meal belongs to was refunded or cancelled."
+              : "This ticket was refunded or cancelled."
+            : "This code is not one of ours.";
+      show({ kind: "reject", title: meal ? "Do not hand one over" : "Do not admit", detail });
+    },
+    [manifest, show]
   );
 
   const handlePayload = useCallback(
@@ -172,43 +382,45 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
         return;
       }
 
-      const result = verifyAgainstManifest(payload, manifest);
-      if (!result.ok) {
-        /*
-         * UNKNOWN is not the attendee's fault and must not be phrased as if it were.
-         *
-         * It means "this ticket is not in the copy of the list on THIS PHONE" — which is at
-         * least as likely to be a stale cache as a bad ticket. On 2026-08-08 it was entirely
-         * the cache: a manifest taken during a test four days early held 2 of 51 tickets, and
-         * the door read "Do not admit — Not on the list for this event" to 96% of the event.
-         * A volunteer following that copy turns away people holding valid tickets, confidently.
-         *
-         * So UNKNOWN gets its own title and tells the operator to refresh, with the age of the
-         * list they are trusting. Every other reason is still a straight refusal.
-         */
-        if (result.reason === "UNKNOWN") {
+      // `mode` is never null once the screen renders — the guard below the effects holds the
+      // whole UI back until it is read — but the camera callback is created before that and a
+      // default here would be a silent guess about which latch to close.
+      if (!mode) return;
+
+      if (mode === "food") {
+        const result = verifyMealAgainstManifest(payload, manifest);
+        if (result.ok) {
+          await serve(result.coupon, { mode: "qr", qr: payload });
+          return;
+        }
+        if (result.reason === "ALREADY_REDEEMED") {
+          // Known from the manifest delta rather than from this device's own queue: another
+          // counter served this one. Same card either way — the operator does not care which
+          // phone recorded it, only that it is gone and who has it.
           show({
-            kind: "reject",
-            title: "Not on this device's list",
-            detail: `${manifestAgeLabel(manifest)} Tap Refresh list, then scan again. Do not turn anyone away on this screen alone.`,
+            kind: "duplicate",
+            mode: "food",
+            name: result.coupon.name,
+            at: result.at,
+            by: result.by,
+            local: false,
           });
           if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
           return;
         }
-        const detail =
-          result.reason === "WRONG_KEY"
-            ? "This ticket was issued under a different signing key. Re-download the list."
-            : result.reason === "REVOKED"
-              ? "This ticket was refunded or cancelled."
-              : "This code is not one of ours.";
-        show({ kind: "reject", title: "Do not admit", detail });
-        if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+        showRefusal(result.reason, "food");
+        return;
+      }
+
+      const result = verifyAgainstManifest(payload, manifest);
+      if (!result.ok) {
+        showRefusal(result.reason, "entry");
         return;
       }
 
       await admit(result.ticket, { mode: "qr", qr: payload });
     },
-    [manifest, show, admit]
+    [manifest, mode, show, showRefusal, admit, serve]
   );
 
   const { videoRef, canvasRef, state: cameraState, start: startCamera, stop: stopCamera } =
@@ -226,7 +438,12 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
         router.replace("/scan");
         return;
       }
-      if (!cancelled) setSession(s);
+      if (!cancelled) {
+        setSession(s);
+        // Read in the same tick as the session, and before anything paints. A phone that was
+        // working the food counter and got its tab evicted comes back to the food counter.
+        setMode(loadScanMode(eventId) ?? "entry");
+      }
     })();
     return () => {
       cancelled = true;
@@ -244,6 +461,10 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
    */
   const fullSync = useCallback(async (current: ScannerSession) => {
     const tickets: ManifestTicketDto[] = [];
+    // Deduplicated by coupon id rather than concatenated: whether meals ride on the head page
+    // only or repeat on every page is the manifest route's choice, and a scanner that doubles
+    // its coupon list because the server was generous is a scanner whose "N on the list" lies.
+    const meals = new Map<string, ManifestMealDto>();
     let cursor: string | null = null;
     let head: EventManifestDto | null = null;
 
@@ -261,12 +482,15 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       const data = body.data as EventManifestDto;
       head ??= data;
       tickets.push(...data.tickets);
+      // `?? []` despite the DTO making `meals` required: an installed PWA runs a cached shell
+      // against whatever deployment is live, so the field can genuinely be missing at runtime.
+      for (const coupon of data.meals ?? []) meals.set(coupon.couponId, coupon);
       cursor = data.nextCursor;
       if (!cursor) break;
     }
 
     if (!head) throw new Error("Could not download the attendee list.");
-    await saveManifest({ ...head, tickets, nextCursor: null });
+    await saveManifest({ ...head, tickets, meals: [...meals.values()], nextCursor: null });
   }, []);
 
   /**
@@ -295,9 +519,19 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     const revoked: { id: string }[] = body.data?.revoked ?? [];
     const renamed: ManifestTicketDto[] = body.data?.renamed ?? [];
     const added: ManifestTicketDto[] = body.data?.added ?? [];
-    if (revoked.length || renamed.length || added.length) {
+    // `mealsAdded` mirrors `added`+`renamed` for coupons — newly issued ones, and ones whose
+    // name snapshot went stale when their ticket changed hands. Both are upserts by `couponId`.
+    const mealsAdded: ManifestMealDto[] = body.data?.mealsAdded ?? body.data?.meals ?? [];
+    const redeemed = parseRedemptions(body.data?.redeemed);
+
+    if (revoked.length || renamed.length || added.length || mealsAdded.length || redeemed.length) {
       // Additions and renames are both upserts by id, so they merge in the same call.
-      await applyDelta(current.eventId, [...added, ...renamed], revoked.map((r) => r.id));
+      await applyDelta(
+        current.eventId,
+        [...added, ...renamed],
+        revoked.map((r) => r.id),
+        { added: mealsAdded, redeemed }
+      );
     }
   }, []);
 
@@ -387,6 +621,37 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     const code = manualCode.trim().toUpperCase();
     if (!code) return;
 
+    /*
+     * Food mode resolves against the *coupon* list, and stops there.
+     *
+     * There is deliberately no server fallback for an unknown coupon code the way there is for
+     * a ticket: a coupon code the manifest does not know is either a stale list or a ticket code
+     * typed into the wrong box, and POSTing a bare string to the redeem endpoint to find out
+     * turns a typo into a redemption attempt. A ticket code typed here is caught explicitly,
+     * because "no such coupon" would send an operator hunting for a printing problem that does
+     * not exist.
+     */
+    if (mode === "food") {
+      const coupon = manifest?.meals?.find((m) => m.code.toUpperCase() === code);
+      if (coupon) {
+        await serve(coupon, { mode: "code", code: coupon.code });
+        setManualCode("");
+        return;
+      }
+      const asTicket = manifest?.tickets.find((t) => t.code.toUpperCase() === code);
+      if (asTicket) {
+        showRefusal("WRONG_TYPE", "food");
+      } else {
+        show({
+          kind: "reject",
+          title: "Not on this device's list",
+          detail: `No meal coupon ${code} on this device. ${manifestAgeLabel(manifest, "food")} Tap Refresh list, then try again.`,
+        });
+      }
+      setManualCode("");
+      return;
+    }
+
     const ticket = manifest?.tickets.find((t) => t.code.toUpperCase() === code);
 
     if (!ticket) {
@@ -404,6 +669,7 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       if (result.kind === "duplicate") {
         show({
           kind: "duplicate",
+          mode: "entry",
           name: code,
           at: result.alreadyCheckedInAt,
           by: result.by,
@@ -412,7 +678,7 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       } else if (result.kind === "rejected") {
         show({ kind: "reject", title: "Do not admit", detail: rejectionCopy(result.reason) });
       } else if (result.kind === "confirmed") {
-        show({ kind: "ok", name: code, tierName: "Checked in", code, pending: false });
+        show({ kind: "ok", mode: "entry", name: code, tierName: "Checked in", code, pending: false });
       } else {
         show({
           kind: "reject",
@@ -428,7 +694,10 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     setManualCode("");
   }
 
-  if (!session) {
+  // Nothing paints until *both* the credential and the mode are known. Waiting on the mode is
+  // the unobvious half: a viewfinder that renders before it, in whichever mode was hardcoded as
+  // the placeholder, is a viewfinder somebody can scan into.
+  if (!session || !mode) {
     return (
       <main className="flex min-h-dvh items-center justify-center">
         <Loader2 aria-hidden="true" className="size-6 animate-spin text-[var(--ink-faint)]" />
@@ -436,13 +705,24 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     );
   }
 
+  const copy = SCAN_MODE_COPY[mode];
+  // `meals` is optional on a record cached by an older build — defaulted once, here,
+  // rather than at each of the four places the count is read.
+  const mealCount = manifest?.meals?.length ?? 0;
+
   return (
     <main className="flex min-h-dvh flex-col [padding-bottom:env(safe-area-inset-bottom)]">
       {/* ── Status bar: the two facts a volunteer needs at a glance ────────── */}
       <header className="flex items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-3 [padding-top:max(0.75rem,env(safe-area-inset-top))]">
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold">
-            {manifest ? `${manifest.tickets.length} on the list` : "No list yet"}
+            {/* Counts what *this mode* will scan. A coupon counter told "412 on the list" while
+                holding 60 meal coupons is being given a number for somebody else's job. */}
+            {!manifest
+              ? "No list yet"
+              : mode === "food"
+                ? `${mealCount} meal coupon${mealCount === 1 ? "" : "s"} on the list`
+                : `${manifest.tickets.length} on the list`}
           </p>
           <p className="text-xs text-[var(--ink-muted)]">
             {queue.online ? "Online" : "Offline"}
@@ -453,6 +733,12 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
               : manifest
                 ? " · all synced"
                 : ""}
+            {/* Served *from this phone*, never "meals left". This device does not know what the
+                counter across the hall has handed out, and a remaining figure that ignores them
+                is a figure someone stops serving on. */}
+            {mode === "food" && queue.mealsServed > 0
+              ? ` · ${queue.mealsServed} served from this phone`
+              : ""}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -475,6 +761,10 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
         </div>
       </header>
 
+      {/* ── What the next scan will do. Directly under the status bar, above
+          everything else, always visible. ─────────────────────────────────── */}
+      <ScanModeBar mode={mode} onChange={changeMode} mealCount={mealCount} />
+
       {/* ── Post-flush rejections ──────────────────────────────────────────────
           The unavoidable cost of verifying offline: this person was admitted against a list
           that was already out of date, and the server only said so when the queue drained.
@@ -485,20 +775,31 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
           className="border-b border-critical/40 bg-critical/10 px-4 py-3"
         >
           <p className="text-sm font-semibold text-critical">
-            Admitted on a ticket the server refused
+            {/* Named for what actually happened, per entry kind. "Admitted" over a list that is
+                really meals handed out sends staff looking for people who never came in. */}
+            {queue.rejections.every((r) => queueKind(r) === "meal")
+              ? "Meals handed over on coupons the server refused"
+              : queue.rejections.some((r) => queueKind(r) === "meal")
+                ? "Let through on tickets and coupons the server refused"
+                : "Admitted on a ticket the server refused"}
           </p>
           <ul className="mt-2 space-y-2">
             {queue.rejections.slice(0, 4).map((r) => (
               <li key={r.id} className="flex items-start justify-between gap-3">
                 <span className="min-w-0 text-xs">
                   <span className="font-semibold">{r.name ?? r.code ?? r.ticketId}</span>
+                  {queueKind(r) === "meal" ? " (meal)" : null}
                   {" — "}
                   {r.rejectedReason === "REFUNDED"
                     ? "ticket was refunded"
                     : r.rejectedReason === "WRONG_EVENT"
-                      ? "ticket is for another event"
+                      ? queueKind(r) === "meal"
+                        ? "coupon is for another event"
+                        : "ticket is for another event"
                       : "signature did not verify"}
-                  {atTime(r.scannedAt) ? ` · let in at ${atTime(r.scannedAt)}` : null}
+                  {atTime(r.scannedAt)
+                    ? ` · ${queueKind(r) === "meal" ? "served" : "let in"} at ${atTime(r.scannedAt)}`
+                    : null}
                 </span>
                 <Button
                   type="button"
@@ -549,6 +850,35 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
               )}
             </Button>
           </div>
+        ) : mode === "food" && mealCount === 0 ? (
+          /*
+           * A list with no coupons in it is, for a food counter, the same failure as no list at
+           * all — every scan will come back UNKNOWN — but it looks like a working scanner, so it
+           * gets said out loud instead of being discovered one refusal at a time.
+           *
+           * Both plausible causes are offered, because they need opposite actions: the list is
+           * old (refresh), or this event genuinely sells no meals (switch back to ENTRY).
+           */
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[var(--canvas)] px-6 text-center">
+            <UtensilsCrossed aria-hidden="true" className="size-8 text-brand" />
+            <p className="font-[family-name:var(--font-display)] text-lg font-bold">
+              No meal coupons on this device
+            </p>
+            <p className="max-w-xs text-sm text-[var(--ink-muted)]">
+              {manifestAgeLabel(manifest, "food")} Either the list predates the coupons, or this event
+              has none — in which case switch back to ENTRY.
+            </p>
+            <Button type="button" onClick={() => void sync(session, "full")} disabled={syncing}>
+              {syncing ? (
+                <>
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  Downloading…
+                </>
+              ) : (
+                "Re-download the list"
+              )}
+            </Button>
+          </div>
         ) : cameraState.status !== "running" ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-[var(--canvas)] px-6 text-center">
             {cameraState.status === "starting" ? (
@@ -558,7 +888,9 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
                 <p className="text-sm text-[var(--ink-muted)]">
                   {"message" in cameraState
                     ? cameraState.message
-                    : "Point the camera at a ticket QR."}
+                    : mode === "food"
+                      ? "Point the camera at a meal coupon QR."
+                      : "Point the camera at a ticket QR."}
                 </p>
                 <Button type="button" onClick={() => void startCamera()}>
                   Start camera
@@ -567,12 +899,27 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
             )}
           </div>
         ) : (
-          // A frame to aim at. Purely visual, so it is hidden from assistive tech.
+          // A frame to aim at, tinted to the mode. Purely visual, so it is hidden from assistive
+          // tech — but it means the one part of the screen an operator is actually looking at
+          // while scanning also carries the mode, not just the band they stopped reading an hour
+          // ago. Static class strings; an interpolated Tailwind class is silently purged.
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 flex items-center justify-center"
           >
-            <div className="size-56 rounded-[var(--radius-xl)] border-2 border-white/70 sm:size-64" />
+            <div
+              className={
+                mode === "food"
+                  ? "size-56 rounded-[var(--radius-xl)] border-4 border-brand sm:size-64"
+                  : "size-56 rounded-[var(--radius-xl)] border-2 border-white/70 sm:size-64"
+              }
+            />
+            {mode === "food" ? (
+              <span className="absolute bottom-6 flex items-center gap-1.5 rounded-[var(--radius-pill)] bg-brand px-3 py-1 text-xs font-bold text-[var(--canvas)]">
+                <UtensilsCrossed className="size-3.5" />
+                FOOD
+              </span>
+            ) : null}
           </div>
         )}
 
@@ -582,8 +929,11 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
             {verdict.kind === "ok" ? (
               <div className="rounded-[var(--radius-lg)] border border-positive bg-positive/20 p-5 text-center backdrop-blur-sm">
                 <CircleCheck aria-hidden="true" className="mx-auto size-8 text-positive" />
+                {/* Green in both modes, because the operator's action is the same class of thing
+                    — but never the same *words*. "Let them in" on a meal scan is a sentence
+                    somebody acts on. */}
                 <p className="mt-2 font-[family-name:var(--font-display)] text-2xl font-bold">
-                  Let them in
+                  {SCAN_MODE_COPY[verdict.mode].admit}
                 </p>
                 <p className="mt-1 text-lg font-semibold">{verdict.name}</p>
                 <p className="numeric text-sm text-[var(--ink-muted)]">
@@ -598,18 +948,47 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
                   </p>
                 ) : null}
               </div>
+            ) : verdict.kind === "wrongType" ? (
+              /*
+               * Neither green nor red: a real code, the wrong scanner.
+               *
+               * Violet, so it cannot be mistaken for either verdict at a glance, and worded as
+               * an instruction to the *operator* rather than a judgement on the holder. This is
+               * the card that stops a mis-set phone from becoming a turned-away attendee.
+               */
+              <div className="rounded-[var(--radius-lg)] border border-[var(--violet-glow)] bg-[var(--violet-glow)]/25 p-5 text-center backdrop-blur-sm">
+                <Repeat aria-hidden="true" className="mx-auto size-8 text-[var(--violet-text)]" />
+                <p className="mt-2 font-[family-name:var(--font-display)] text-2xl font-bold">
+                  Wrong scanner mode
+                </p>
+                <p className="mt-1 text-base font-semibold">
+                  {verdict.scanned === "food"
+                    ? "That is a meal coupon, not an entry ticket."
+                    : "That is an entry ticket, not a meal coupon."}
+                </p>
+                <p className="mt-1 text-sm text-[var(--ink-muted)]">
+                  Nothing was recorded. Tap {SCAN_MODE_COPY[verdict.switchTo].label} above, then
+                  scan again.
+                </p>
+              </div>
             ) : verdict.kind === "duplicate" ? (
               <div className="rounded-[var(--radius-lg)] border border-warning bg-warning/20 p-5 text-center backdrop-blur-sm">
                 <TriangleAlert aria-hidden="true" className="mx-auto size-8 text-warning" />
                 <p className="mt-2 font-[family-name:var(--font-display)] text-2xl font-bold">
-                  Already used
+                  {verdict.mode === "food" ? "Already collected" : "Already used"}
                 </p>
                 {/* The whole reason this state is not a generic error: a volunteer can settle
-                    the dispute on the spot with a time and a name. */}
+                    the dispute on the spot with a time and a name. At a food counter that is
+                    the entire replay defence — "Error" gets resolved by handing over a second
+                    plate to make the queue move. */}
                 <p className="mt-1 text-base font-semibold">
-                  {atTime(verdict.at)
-                    ? `Used at ${atTime(verdict.at)} by ${verdict.by}`
-                    : `Already used by ${verdict.by}`}
+                  {verdict.mode === "food"
+                    ? atTime(verdict.at)
+                      ? `Collected at ${atTime(verdict.at)} by ${verdict.by}`
+                      : `Already collected by ${verdict.by}`
+                    : atTime(verdict.at)
+                      ? `Used at ${atTime(verdict.at)} by ${verdict.by}`
+                      : `Already used by ${verdict.by}`}
                 </p>
                 <p className="mt-1 text-sm text-[var(--ink-muted)]">{verdict.name}</p>
                 {verdict.local ? (
@@ -633,19 +1012,28 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
 
       {/* ── Fallbacks ──────────────────────────────────────────────────────── */}
       <section className="space-y-3 border-t border-[var(--line)] p-4">
-        <form onSubmit={submitManual} className="flex gap-2" aria-label="Check in by ticket code">
+        {/*
+          The camera-denied fallback, and it follows the mode like everything else: a form
+          labelled "Check in" under a FOOD band is the same class of mistake as a mis-set
+          scanner, only typed by hand.
+        */}
+        <form
+          onSubmit={submitManual}
+          className="flex gap-2"
+          aria-label={mode === "food" ? "Redeem by coupon code" : "Check in by ticket code"}
+        >
           <Input
             value={manualCode}
             onChange={(e) => setManualCode(e.target.value)}
-            placeholder="EF-XXXXXX-01"
-            aria-label="Ticket code"
+            placeholder={copy.codePlaceholder}
+            aria-label={copy.codeLabel}
             autoCapitalize="characters"
             autoCorrect="off"
             spellCheck={false}
             className="font-[family-name:var(--font-mono)]"
           />
           <Button type="submit" variant="outline" disabled={!manualCode.trim()}>
-            Check in
+            {mode === "food" ? "Redeem" : "Check in"}
           </Button>
         </form>
 
@@ -655,8 +1043,9 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
           <p className="text-xs text-warning">{syncError}</p>
         ) : (
           <p className="text-xs text-[var(--ink-muted)]">
-            A green badge means admitted. Check-ins sync when there is signal — the counter
-            above shows any still waiting.
+            {mode === "food"
+              ? "A green badge means hand the meal over. Redemptions sync when there is signal — the counter above shows any still waiting."
+              : "A green badge means admitted. Check-ins sync when there is signal — the counter above shows any still waiting."}
           </p>
         )}
       </section>
@@ -671,20 +1060,70 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
  * the last tickets sold cannot contain them, and nothing on the screen otherwise hints that the
  * phone — not the ticket — is the problem.
  */
-function manifestAgeLabel(manifest: { cachedAt: string; tickets: unknown[] } | null): string {
+function manifestAgeLabel(
+  manifest: { cachedAt: string; tickets: unknown[]; meals?: unknown[] } | null,
+  mode: ScanMode = "entry"
+): string {
   if (!manifest) return "This device has no list downloaded.";
   const mins = Math.floor((Date.now() - new Date(manifest.cachedAt).getTime()) / 60000);
-  const n = manifest.tickets.length;
-  if (mins < 60) return `This device's list has ${n} tickets, downloaded ${mins} min ago.`;
+  // Counts the thing this mode scans. "412 tickets" is no answer at all to a counter wondering
+  // why a coupon is not on the list.
+  const n = mode === "food" ? (manifest.meals?.length ?? 0) : manifest.tickets.length;
+  const noun = mode === "food" ? "meal coupons" : "tickets";
+  if (mins < 60) return `This device's list has ${n} ${noun}, downloaded ${mins} min ago.`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `This device's list has ${n} tickets, downloaded ${hours}h ago.`;
+  if (hours < 24) return `This device's list has ${n} ${noun}, downloaded ${hours}h ago.`;
   const days = Math.floor(hours / 24);
-  return `This device's list has ${n} tickets and is ${days} day${days === 1 ? "" : "s"} old.`;
+  return `This device's list has ${n} ${noun} and is ${days} day${days === 1 ? "" : "s"} old.`;
+}
+
+/**
+ * Read the delta's redemption list without being brittle about its exact spelling.
+ *
+ * The manifest routes are another agent's file and this list is the newest thing in them. A
+ * shape this scanner does not recognise must degrade to *"this phone has not been told about
+ * redemptions elsewhere"* — which is the pre-existing behaviour and is safe, because the server
+ * is still the arbiter and answers 409 — and must never throw. A parse error here is a food
+ * counter that goes blank on reconnect, which is the one moment it was least likely to be
+ * tested.
+ */
+function parseRedemptions(input: unknown): RedeemedMealRecord[] {
+  if (!Array.isArray(input)) return [];
+  const out: RedeemedMealRecord[] = [];
+  for (const raw of input) {
+    if (typeof raw === "string") {
+      out.push({ couponId: raw, at: null, by: "another scanner" });
+      continue;
+    }
+    if (!raw || typeof raw !== "object") continue;
+    const row = raw as Record<string, unknown>;
+    const couponId = row.couponId ?? row.id;
+    if (typeof couponId !== "string" || !couponId) continue;
+    const at = row.redeemedAt ?? row.at;
+    const by = row.by ?? row.redeemedBy;
+    out.push({
+      couponId,
+      at: typeof at === "string" ? at : null,
+      by: typeof by === "string" && by ? by : "another scanner",
+    });
+  }
+  return out;
 }
 
 /** Named reasons, never "Error". Each one tells a volunteer something different to do. */
-function rejectionCopy(reason: "REFUNDED" | "WRONG_EVENT" | "BAD_SIGNATURE"): string {
-  if (reason === "REFUNDED") return "This ticket was refunded or cancelled.";
-  if (reason === "WRONG_EVENT") return "This ticket is for a different event.";
+function rejectionCopy(
+  reason: "REFUNDED" | "WRONG_EVENT" | "BAD_SIGNATURE",
+  mode: ScanMode = "entry"
+): string {
+  const noun = mode === "food" ? "coupon" : "ticket";
+  // REFUNDED reaches a food counter through the ticket, not the coupon — the coupon was never
+  // refunded, the admission it hangs off was — and saying so is the difference between an
+  // operator who can explain it and one who cannot.
+  if (reason === "REFUNDED") {
+    return mode === "food"
+      ? "The ticket this meal belongs to was refunded or cancelled."
+      : "This ticket was refunded or cancelled.";
+  }
+  if (reason === "WRONG_EVENT") return `This ${noun} is for a different event.`;
   return "This code is not one of ours.";
 }

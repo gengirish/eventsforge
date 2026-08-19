@@ -2,6 +2,7 @@ import { cache } from "react";
 import { Prisma, type OrderStatus, type PaymentMode, type TicketStatus } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isGatewayRefundable } from "@/lib/checkout";
 import type { OrderDeliveryFilter } from "@/lib/validations";
 import {
   toEventDto,
@@ -233,6 +234,15 @@ export type OrderDetail = {
   /** Free text from the verifier, kept for the panel's "already verified/rejected" history —
    * never shown to the buyer. */
   verificationNote: string | null;
+  /**
+   * Whether `Order.razorpayPaymentId` is a real gateway reference — `isGatewayRefundable()`
+   * verbatim, computed here rather than shipping `razorpayPaymentId` itself to the client (it is
+   * an internal id, not display data). This is what `RefundPanel` uses to decide whether a
+   * `FAILED` refund is a transient gateway failure worth retrying, or the offline rail's terminal
+   * state, where retrying would just reproduce the identical refusal. It is an order-level fact
+   * — set once, at payment, never revisited — so every refund on the order shares it.
+   */
+  gatewayRefundable: boolean;
 };
 
 const ORDER_LIST_TAKE = 100;
@@ -430,6 +440,7 @@ export async function loadOrder(
     paymentClaimedAt: order.paymentClaimedAt ? order.paymentClaimedAt.toISOString() : null,
     verifiedAt: order.verifiedAt ? order.verifiedAt.toISOString() : null,
     verificationNote: order.verificationNote,
+    gatewayRefundable: isGatewayRefundable(order.razorpayPaymentId),
     eventId: order.event.id,
     eventTitle: order.event.title,
     eventSlug: order.event.slug,
@@ -454,4 +465,63 @@ export async function loadOrder(
       };
     }),
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Offline refunds — the buyer-VPA-collection state `RefundPanel` renders
+//
+// `QueuedRefundDto` / `OrderRefundSummaryDto` (`src/app/api/_dto.ts`, ef-api's) do not carry
+// `buyerVpa` / `payoutReference` / `payoutMarkedAt` / `vpaClaimExpiresAt` — `GET /api/refunds`
+// was built for the money-and-status view, not this one, and widening its allowlist belongs to
+// ef-api. Read directly the same way `loadOrder`/`loadOrders` above already do for the same
+// reason (no `GET /api/orders` yet): a Server Component with the session, scoped by
+// `orgId: session.orgId`, no client-side Prisma. `RefundPanel`'s `onIssued`/`onChanged`
+// callbacks call `router.refresh()`, which re-runs this on every action, so it stays current
+// without a second fetch path.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type OfflineRefundState = {
+  buyerVpa: string | null;
+  buyerVpaCollectedAt: string | null;
+  /** Set the moment a claim link is minted, before the buyer answers — lets the panel show
+   *  "waiting on the buyer" across a reload, even though the claim token itself is never read
+   *  back (`requestBuyerVpa`'s doc comment: returned once, at mint time, and never again). */
+  vpaClaimExpiresAt: string | null;
+  payoutReference: string | null;
+  payoutMarkedAt: string | null;
+};
+
+/**
+ * One order's `Refund` rows, reduced to the offline-payout fields, keyed by refund id.
+ *
+ * Org-scoped and, like `RefundPanel`'s own read of `GET /api/refunds`, meant only for an OWNER
+ * — callers should skip this entirely for anyone else rather than fetch and hide it.
+ */
+export async function loadOfflineRefundState(
+  session: Session,
+  orderId: string
+): Promise<Record<string, OfflineRefundState>> {
+  const refunds = await prisma.refund.findMany({
+    where: { orderId, orgId: session.orgId },
+    select: {
+      id: true,
+      buyerVpa: true,
+      buyerVpaCollectedAt: true,
+      vpaClaimExpiresAt: true,
+      payoutReference: true,
+      payoutMarkedAt: true,
+    },
+  });
+
+  const out: Record<string, OfflineRefundState> = {};
+  for (const r of refunds) {
+    out[r.id] = {
+      buyerVpa: r.buyerVpa,
+      buyerVpaCollectedAt: r.buyerVpaCollectedAt ? r.buyerVpaCollectedAt.toISOString() : null,
+      vpaClaimExpiresAt: r.vpaClaimExpiresAt ? r.vpaClaimExpiresAt.toISOString() : null,
+      payoutReference: r.payoutReference,
+      payoutMarkedAt: r.payoutMarkedAt ? r.payoutMarkedAt.toISOString() : null,
+    };
+  }
+  return out;
 }

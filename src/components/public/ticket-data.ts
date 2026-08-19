@@ -53,7 +53,15 @@ export type WalletTicket = {
     longitude: number | null;
     cancelled: boolean;
   };
-  org: { name: string; slug: string; supportEmail: string | null };
+  org: {
+    name: string;
+    slug: string;
+    supportEmail: string | null;
+    logoUrl: string | null;
+    /** `#rrggbb` or null — see `src/components/brand.ts`. Never rendered without sanitising it
+     * there first, even though the DB also CHECKs it. */
+    brandColor: string | null;
+  };
 };
 
 /**
@@ -95,7 +103,9 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
           status: true,
         },
       },
-      org: { select: { name: true, slug: true, supportEmail: true } },
+      org: {
+        select: { name: true, slug: true, supportEmail: true, logoUrl: true, brandColor: true },
+      },
     },
   });
 

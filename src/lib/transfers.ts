@@ -57,6 +57,26 @@ import {
  * at once means exactly one of them gets the ticket, decided by Postgres rather than by a
  * read-then-write. The partial unique index `TicketTransfer_one_pending_per_ticket` is the third
  * guard: only one live offer can exist per ticket at all.
+ *
+ * ── 3. One transfer per ticket, for ever ───────────────────────────────────────────────────
+ *
+ * A ticket may be handed on exactly **once**: A → B is allowed, B → C is not. Hand-offs used to
+ * chain without limit, so a seat could travel A → B → C → D.
+ *
+ * The rule is a second partial unique index, `TicketTransfer_one_claimed_per_ticket`, and the two
+ * divide cleanly: the PENDING one bounds how many offers may be *live* (one), the CLAIMED one
+ * bounds how many may ever *complete* (one). CANCELLED and EXPIRED rows stay unconstrained on
+ * purpose — a withdrawn or lapsed offer must not burn the single transfer a holder gets, or one
+ * mistyped address would strand the seat for good.
+ *
+ * It is enforced in three places, and only the last is the guarantee:
+ *
+ *   - `initiateTransfer()` counts CLAIMED rows and refuses with ALREADY_TRANSFERRED. Ergonomics:
+ *     the holder gets a sentence instead of a constraint error.
+ *   - latch 1 carries a `NOT EXISTS (… status='CLAIMED')` conjunct, because an offer raised
+ *     *before* this rule shipped is still PENDING and still claimable, and no check at initiation
+ *     can retroactively void it.
+ *   - the index itself, which is what makes the other two safe to be reads.
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -72,14 +92,20 @@ export type InitiateFailureReason =
   | "ALREADY_CHECKED_IN"
   | "EVENT_OVER"
   | "SAME_RECIPIENT"
-  | "ALREADY_PENDING";
+  | "ALREADY_PENDING"
+  | "ALREADY_TRANSFERRED";
 
 export type ClaimFailureReason =
   | "NOT_FOUND"
   | "NOT_PENDING"
   | "EXPIRED"
   | "TICKET_UNAVAILABLE"
-  | "FORM_INVALID";
+  | "FORM_INVALID"
+  /** Reachable only from an offer raised before the one-transfer rule shipped: two PENDING rows
+   *  cannot coexist, but a PENDING row alongside an old CLAIMED one can. Kept distinct from
+   *  TICKET_UNAVAILABLE because the ticket is fine — it is the *offer* that is void, and the
+   *  incoming holder should be told to ask the buyer rather than to check their own ticket. */
+  | "ALREADY_TRANSFERRED";
 
 export type CancelFailureReason = "NOT_FOUND" | "NOT_PENDING";
 
@@ -143,6 +169,7 @@ const FAIL: Record<InitiateFailureReason | ClaimFailureReason | CancelFailureRea
   EVENT_OVER: "This event has already finished",
   SAME_RECIPIENT: "That is already the address on this ticket",
   ALREADY_PENDING: "This ticket already has a transfer waiting to be claimed",
+  ALREADY_TRANSFERRED: "This ticket has already been transferred once and cannot be passed on again",
   NOT_FOUND: "This transfer link is not valid",
   NOT_PENDING: "This transfer has already been used or withdrawn",
   EXPIRED: "This transfer link has expired",
@@ -247,6 +274,9 @@ export async function initiateTransfer(input: {
       attendeeName: true,
       attendeeEmail: true,
       event: { select: { startsAt: true, endsAt: true } },
+      // One transfer per ticket, for ever. Counted rather than fetched — the rule needs to know
+      // whether a completed hand-over exists, not which one it was.
+      _count: { select: { transfers: { where: { status: "CLAIMED" } } } },
     },
   });
   if (!ticket) return fail("TICKET_NOT_FOUND");
@@ -255,6 +285,11 @@ export async function initiateTransfer(input: {
   // generic "not transferable", and a scanned ticket is still ISSUED.
   if (ticket.checkedInAt) return fail("ALREADY_CHECKED_IN");
   if (ticket.status !== "ISSUED") return fail("NOT_TRANSFERABLE");
+
+  // Checked before EVENT_OVER and SAME_RECIPIENT because it is the more specific fact: a holder
+  // whose seat has already been passed on once needs to hear *that*, not that the event ended.
+  // This read is ergonomics, not the guard — `TicketTransfer_one_claimed_per_ticket` is.
+  if (ticket._count.transfers > 0) return fail("ALREADY_TRANSFERRED");
 
   const eventEnd = endOf(ticket.event);
   if (eventEnd <= now) return fail("EVENT_OVER");
@@ -296,6 +331,10 @@ export async function initiateTransfer(input: {
     // `TicketTransfer_one_pending_per_ticket` — a partial unique index, so this is the *only*
     // thing a P2002 here can mean. Enforced by Postgres rather than by a read-then-insert,
     // which a double-clicked button would lose.
+    //
+    // Still unambiguous now that a second partial index exists: this INSERT writes the default
+    // status PENDING, so it can only ever collide with the PENDING index. The CLAIMED one is
+    // unreachable from here and is pre-empted above by ALREADY_TRANSFERRED.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       return fail("ALREADY_PENDING");
     }
@@ -384,14 +423,32 @@ export async function claimTransfer(input: {
     const result = await prisma.$transaction(async (tx) => {
       // Latch 1 — the offer. One-shot on PENDING, so two tabs opening the same link cannot both
       // win, and a replayed link is a no-op rather than a second hand-over.
+      //
+      // The NOT EXISTS conjunct is the one-transfer-per-ticket rule: a seat that has already been
+      // handed on once cannot be handed on again. It is here as well as in `initiateTransfer()`
+      // because an offer raised before this rule shipped is still PENDING and still claimable,
+      // and the pre-check at initiation cannot retroactively void it.
       const claimed = await tx.$executeRaw`
         UPDATE "TicketTransfer"
            SET "status" = 'CLAIMED', "claimedAt" = ${now}, "updatedAt" = ${now}
          WHERE "id" = ${transfer.id}
            AND "status" = 'PENDING'
            AND "expiresAt" > ${now}
+           AND NOT EXISTS (
+             SELECT 1 FROM "TicketTransfer" prior
+              WHERE prior."ticketId" = ${transfer.ticketId}
+                AND prior."status" = 'CLAIMED'
+           )
       `;
-      if (claimed === 0) throw new TransferRollback("NOT_PENDING");
+      if (claimed === 0) {
+        // Zero rows has two meanings and they read very differently to the person holding the
+        // link, so the reason is disambiguated rather than collapsed. This read only chooses a
+        // message — the transaction is rolling back either way.
+        const prior = await tx.ticketTransfer.count({
+          where: { ticketId: transfer.ticketId, status: "CLAIMED" },
+        });
+        throw new TransferRollback(prior > 0 ? "ALREADY_TRANSFERRED" : "NOT_PENDING");
+      }
 
       // Latch 2 — the ticket. Re-checked here rather than trusted from the read above: the
       // holder can walk through the door between opening the claim page and submitting it, and
@@ -441,8 +498,26 @@ export async function claimTransfer(input: {
     };
   } catch (err) {
     if (err instanceof TransferRollback) return fail(err.reason);
+    // `TicketTransfer_one_claimed_per_ticket`. Belt and braces: with at most one PENDING row per
+    // ticket, latch 1's row lock already serializes two claims of the same offer, so there is no
+    // known path that reaches the index. If one ever opens up — a second writer of CLAIMED, a
+    // relaxed pending index — this degrades to the right refusal instead of a 500 at the moment
+    // somebody is trying to claim a seat.
+    if (isOneClaimedPerTicketViolation(err)) return fail("ALREADY_TRANSFERRED");
     throw err;
   }
+}
+
+/** True for a Postgres unique violation on the one-transfer-per-ticket index, whichever way
+ *  Prisma surfaces it — a raw `$executeRaw` failure is P2010 carrying the driver error, while the
+ *  same constraint hit through the query builder is P2002 with `meta.target`. Matching on the
+ *  index name rather than the code alone keeps a *different* future constraint from being
+ *  silently reported as "already transferred". */
+function isOneClaimedPerTicketViolation(err: unknown): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (err.code !== "P2002" && err.code !== "P2010") return false;
+  const haystack = `${err.message} ${JSON.stringify(err.meta ?? {})}`;
+  return haystack.includes("TicketTransfer_one_claimed_per_ticket");
 }
 
 class TransferRollback extends Error {

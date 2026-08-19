@@ -4,6 +4,7 @@ import { useId, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { FormFieldDef } from "@/lib/registration-forms";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { openRazorpayCheckout } from "@/components/public/razorpay-checkout";
@@ -100,6 +101,10 @@ export function CheckoutForm({
   );
 
   const [buyer, setBuyer] = useState({ name: "", email: "", phone: "" });
+  // Ships unticked, always. A pre-ticked box is not consent under the DPDP Act, and this is
+  // the only signal that ever sets it — never inferred from filling in a phone number or from
+  // completing checkout itself.
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [ticketAnswers, setTicketAnswers] = useState<Record<string, unknown>[]>(
     Array.from({ length: quantity }, () => ({}))
@@ -197,6 +202,15 @@ export function CheckoutForm({
             email: buyer.email.trim().toLowerCase(),
             ...(buyer.phone.trim() ? { phone: buyer.phone.trim() } : {}),
           },
+          // Permission to be told about *future* events — never the delivery of this one, which
+          // happens regardless of this box.
+          //
+          // TOP-LEVEL, not inside `buyer`, because that is where `checkoutHoldSchema` declares it
+          // and where the route reads `input.marketingOptIn`. Nested, it was stripped by `buyer`'s
+          // own schema and the top-level default of `false` won — so every consent recorded as a
+          // refusal, with typecheck and lint both green. A silently dropped field is the failure
+          // mode this whole shape is meant to make impossible; keep the three in step.
+          marketingOptIn,
           items: [{ ticketTypeId, quantity }],
           ...(orderFields.length || ticketFields.length
             ? { form: { order: answers, tickets: ticketAnswers } }
@@ -335,6 +349,26 @@ export function CheckoutForm({
               onChange={(e) => setBuyer((b) => ({ ...b, phone: e.target.value }))}
             />
           </Labelled>
+        </div>
+
+        {/*
+          Marketing consent — deliberately its own section, separate from the delivery fields
+          above and worded so agreeing to hear about future events is obviously not a condition
+          of getting *this* ticket. Ships unticked; nothing else on this form sets it.
+        */}
+        <div className="flex items-start gap-3 border-t border-[var(--line)] pt-5">
+          <Checkbox
+            id={`${formId}-marketing`}
+            checked={marketingOptIn}
+            onCheckedChange={(checked) => setMarketingOptIn(checked === true)}
+            className="mt-0.5"
+          />
+          <label htmlFor={`${formId}-marketing`} className="text-sm leading-relaxed text-[var(--ink-muted)]">
+            <span className="font-medium text-[var(--ink)]">
+              Tell me about future events from this organizer.
+            </span>{" "}
+            Optional — your ticket is sent either way. You can opt out at any time.
+          </label>
         </div>
 
         {orderFields.length > 0 ? (

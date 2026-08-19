@@ -2,12 +2,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BadgeCheck, CalendarDays, Clock, MapPin, Video } from "lucide-react";
+import { brandStyle } from "@/components/brand";
 import { formatEventWindow, zoneLabel } from "@/components/format";
 import { hasUnsupportedField, loadEventFormFields } from "@/components/public/checkout-data";
 import { loadPublicEvent } from "@/components/public/data";
 import { EventBanner } from "@/components/public/event-card";
 import { eventDescription, eventJsonLd, jsonLdScript } from "@/components/public/jsonld";
 import { absoluteUrl, type PublicEvent } from "@/components/public/model";
+import { OrgMark } from "@/components/public/org-mark";
 import { PublicShell } from "@/components/public/site-chrome";
 import { TierPicker } from "@/components/public/tier-picker";
 import { VenueMap } from "@/components/public/venue-map";
@@ -200,7 +202,14 @@ export default async function EventPage({ params }: Props) {
         }}
       />
 
-      <article className={`${categoryClass(event.category)} space-y-10`}>
+      {/*
+        The organizer's accent colour as a custom property on the article wrapper — never a
+        Tailwind class built from data (`src/components/brand.ts`). It reaches exactly two
+        places below: the logo ring on the byline, and nothing else — it must never set body
+        text or a surface, and the category hue above already owns this page's one decorative
+        background colour.
+      */}
+      <article className={`${categoryClass(event.category)} space-y-10`} style={brandStyle(event.org)}>
         {event.bannerUrl ? (
           <EventBanner
             src={event.bannerUrl}
@@ -229,20 +238,23 @@ export default async function EventPage({ params }: Props) {
             </p>
           ) : null}
 
-          <p className="text-sm">
-            <span className="text-[var(--ink-muted)]">Organised by </span>
-            <Link
-              href={`/o/${event.org.slug}`}
-              className="font-semibold underline decoration-[1.5px] underline-offset-4 focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
-            >
-              {event.org.name}
-            </Link>
-            {event.org.verified ? (
-              <span className="ml-1 inline-flex items-center gap-1 align-middle text-[var(--ink-muted)]">
-                <BadgeCheck aria-hidden="true" className="size-4" />
-                <span className="sr-only">Verified organizer</span>
-              </span>
-            ) : null}
+          <p className="flex items-center gap-2 text-sm">
+            <OrgMark org={event.org} size={24} />
+            <span>
+              <span className="text-[var(--ink-muted)]">Organised by </span>
+              <Link
+                href={`/o/${event.org.slug}`}
+                className="font-semibold underline decoration-[1.5px] underline-offset-4 focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+              >
+                {event.org.name}
+              </Link>
+              {event.org.verified ? (
+                <span className="ml-1 inline-flex items-center gap-1 align-middle text-[var(--ink-muted)]">
+                  <BadgeCheck aria-hidden="true" className="size-4" />
+                  <span className="sr-only">Verified organizer</span>
+                </span>
+              ) : null}
+            </span>
           </p>
         </header>
 

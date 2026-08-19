@@ -68,6 +68,13 @@ export type OrgDto = {
   collectionVpaName: string | null;
   defaultPaymentMode: PaymentMode;
   /**
+   * Brand accent colour for this organization's public pages, e.g. `#1F6FEB`. `null` when
+   * unset. Validated at the DB level (`Organization.brandColor`'s CHECK) and again in
+   * `orgUpdateSchema` against the identical pattern, so a value accepted by `PUT /api/org`
+   * can never fail the constraint. Visible to every admin, same reasoning as `logoUrl`.
+   */
+  brandColor: string | null;
+  /**
    * Fee configuration and payout details. `null` for anyone below OWNER — the fields are
    * absent from the payload entirely rather than blanked, so a UI cannot render an empty
    * form and imply the values are unset.
@@ -105,6 +112,7 @@ export function toOrgDto(org: Organization, includeFinance: boolean): OrgDto {
     collectionVpa: org.collectionVpa,
     collectionVpaName: org.collectionVpaName,
     defaultPaymentMode: org.defaultPaymentMode,
+    brandColor: org.brandColor,
     finance: includeFinance
       ? {
           platformFeeBps: org.platformFeeBps,
@@ -498,6 +506,22 @@ export type ManifestTicketDto = {
   tierName: string;
 };
 
+/**
+ * One meal coupon's offline-verifiable entry — the `MealCoupon` analogue of `ManifestTicketDto`.
+ * `hmac` comes from `manifestHmacForMeal()` (`src/lib/meal-coupons.ts`), the same truncated,
+ * per-key-version match key `manifestHmacFor()` produces for tickets, so the counter scanner can
+ * verify a scanned coupon against the cached manifest by string comparison alone. `name` is the
+ * ticket's attendee name at the moment this page was cut — a snapshot, same caveat as everywhere
+ * else a name rides along with an id.
+ */
+export type ManifestMealDto = {
+  couponId: string;
+  code: string;
+  ticketId: string;
+  name: string;
+  hmac: string;
+};
+
 /** GET /api/events/[id]/manifest */
 export type EventManifestDto = {
   eventId: string;
@@ -505,6 +529,12 @@ export type EventManifestDto = {
   issuedAt: string;
   ttlSeconds: number;
   tickets: ManifestTicketDto[];
+  /**
+   * One entry per ISSUED ticket that has a meal coupon (a tier with `includesMeal`). Scoped to
+   * the same page of tickets as `tickets` above — a scanner paging through `nextCursor` collects
+   * both lists across pages exactly the way it already does for `tickets`.
+   */
+  meals: ManifestMealDto[];
   /** Keyset cursor for the next page; `null` when this page is the last one. */
   nextCursor: string | null;
   /** HMAC over the rest of this object (stable key order), so a tampered cache is detectable
@@ -543,6 +573,24 @@ export type EventManifestDeltaDto = {
    * to discover that only one of them was.
    */
   renamed: ManifestTicketDto[];
+  /**
+   * Meal coupons a scanner should (re-)learn about since `since`: newly issued (mirrors `added`)
+   * or attached to a renamed ticket (mirrors `renamed` — the coupon's `name` snapshot goes stale
+   * the same way a ticket's does). Upserted by `couponId`, the same pattern `applyDelta` already
+   * uses for `added`/`renamed` tickets.
+   */
+  mealsAdded: ManifestMealDto[];
+  /**
+   * Coupons collected since `since`. Mirrors `revoked` for tickets — a coupon redeemed at one
+   * food stall must show as gone at every other stall's cached manifest within seconds of
+   * reconnecting, the same "stale cache" problem `revoked` exists to shorten.
+   *
+   * Named `redeemed`, not `mealsRedeemed` — the scanner PWA's `deltaSync()`
+   * (`src/components/scan/scanner-screen.tsx`) reads `body.data?.redeemed` directly through its
+   * own `parseRedemptions()`, which also accepts a bare `couponId` string or a `by`/`redeemedBy`
+   * attribution field; this route sends the richer `{ couponId, redeemedAt }` shape.
+   */
+  redeemed: { couponId: string; redeemedAt: string }[];
   signature: string;
 };
 
@@ -616,3 +664,80 @@ export type OrderRejectDto = {
   clearedUtr: string | null;
   rejectedAt: string;
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Order stats and export — the manual stand-in for the `reconcile-orders` cron
+// that is scheduled in vercel.json and 404s on every tick.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `GET /api/orders/stats` — every number computed with a Postgres `groupBy`/`count`/`aggregate`,
+ * never by fetching rows and counting them in JS (CLAUDE.md, "Order search" makes the same point
+ * about filtering; the same reasoning applies to aggregation once an org has thousands of orders).
+ *
+ *   - `leads` — orders stuck at `PENDING`: someone who started checkout and never finished. The
+ *     row already exists before payment, so this is not an estimate.
+ *   - `paid` — orders that successfully took money (`PAID` or `PARTIALLY_REFUNDED`; the latter
+ *     did pay, and later gave some of it back).
+ *   - `refunded` — orders with any refund activity (`REFUNDED` or `PARTIALLY_REFUNDED`).
+ *   - `revenuePaise` — `SUM(totalPaise - refundedPaise)` over every order that ever took money
+ *     (`PAID`, `PARTIALLY_REFUNDED`, `REFUNDED`), i.e. what is currently retained, not what was
+ *     ever charged.
+ *   - `conversionBps` — `paid / (leads + paid)`, in basis points, `0` when the denominator is 0.
+ *   - `upiAwaitingVerification` — `PENDING` orders with a UTR claimed but not yet verified,
+ *     using the `@@index([orgId, status, paymentClaimedAt])` CLAUDE.md documents for exactly
+ *     this screen.
+ *   - `stuckPaidNoTicket` — `PAID` orders with zero tickets. Structurally should be
+ *     unreachable (minting shares a transaction with the status flip — CLAUDE.md, "Payment —
+ *     dual-path idempotency"), which is exactly why it is worth counting rather than assuming
+ *     away: it is the number that would have caught the 2026-08-18 incident by hand.
+ */
+export type OrderStatsDto = {
+  leads: number;
+  paid: number;
+  refunded: number;
+  revenuePaise: number;
+  conversionBps: number;
+  upiAwaitingVerification: number;
+  stuckPaidNoTicket: number;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Order → WhatsApp resend
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `POST /api/orders/[id]/whatsapp` success body — the WhatsApp analogue of `OrderResendDto`.
+ *
+ * `toPhones` is reported by the sender (which numbers `notify()` actually delivered to), not
+ * re-derived after the fact, for the identical reason `OrderResendDto.toEmails` is — see that
+ * type's doc comment and CLAUDE.md's note on `groupByCurrentHolder()`. A list, not one phone,
+ * because a transferred ticket reaches its new holder's number and not the buyer's.
+ */
+export type OrderWhatsappDto = {
+  toPhones: string[];
+  resentAt: string;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Meal coupon redemption
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** `POST /api/coupons/[id]/redeem` success body. */
+export type MealCouponRedeemDto = {
+  code: string;
+  ticketId: string;
+  attendeeName: string;
+  tierName: string;
+  redeemedAt: string;
+};
+
+/**
+ * The **same three values** `CheckinForbiddenReason` uses — not a parallel vocabulary. A coupon
+ * hangs off a ticket, so `redeemMealCoupon()`'s `TICKET_NOT_VALID` (the underlying ticket was
+ * refunded or voided) is reported here as `REFUNDED`, exactly the label the check-in route
+ * already uses for that same condition. A counter operator and a door operator read the same
+ * word for the same fact, and the scanner PWA's shared rejection copy (`rejectionCopy()` in
+ * `scanner-screen.tsx`) depends on the two routes never inventing their own reason strings.
+ */
+export type MealCouponRedeemForbiddenReason = "REFUNDED" | "WRONG_EVENT" | "BAD_SIGNATURE";

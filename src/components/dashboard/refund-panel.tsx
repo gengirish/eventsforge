@@ -6,6 +6,7 @@ import { AlertTriangle, Loader2, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/components/api-client";
 import { formatDateTime, formatPaise, paiseToRupeeInput, rupeesToPaise } from "@/components/format";
+import { CopyButton } from "@/components/copy-button";
 import { Field, FormError, fieldA11y } from "@/components/dashboard/form-parts";
 import { RefundStatusBadge, TicketStatusBadge } from "@/components/dashboard/states";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +23,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import type { ApiResponse } from "@/lib/api-response";
+import { siteUrl } from "@/lib/site-url";
 import type {
   OrderRefundSummaryDto,
   QueuedRefundDto,
@@ -30,7 +32,9 @@ import type {
   RefundTicketSkipDto,
 } from "@/app/api/_dto";
 import type { RefundErrorDto } from "@/app/api/refunds/route";
-import type { OrderDetail } from "@/components/dashboard/data";
+import type { RefundRequestVpaDto } from "@/app/api/refunds/[id]/request-vpa/route";
+import type { RefundPayoutDto } from "@/app/api/refunds/[id]/payout/route";
+import type { OfflineRefundState, OrderDetail } from "@/components/dashboard/data";
 
 /**
  * The organizer-facing refund surface — PLAN-REFUNDS-SCANNER.md §R4.
@@ -134,14 +138,238 @@ async function postRefund(body: unknown): Promise<PostRefundResult> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Offline refund — asking the buyer where their money should go, and recording that a human
+// sent it. See CLAUDE.md "Offline refunds — where the money goes, and whether it went".
+//
+// Reached only for a refund that is `FAILED` on an order whose payment was never a real
+// gateway reference (`order.gatewayRefundable === false`) — the terminal state
+// `voidAndQueueRefund()` / `processRefund()` produce for the direct-UPI and cash-at-door
+// rails. A `FAILED` refund on a gateway order is a different, retryable failure and keeps the
+// existing "Retry" button instead; the two are never both shown for the same row.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function OfflineRefundControls({
+  refund,
+  extras,
+  timezone,
+  onChanged,
+}: {
+  refund: QueuedRefundDto;
+  /** Undefined only in the render frame right after the refund row is created and before
+   *  `onChanged()`'s `router.refresh()` has produced fresh server props — every other state
+   *  (no link sent yet, link sent, VPA collected, paid) is a real value here. */
+  extras: OfflineRefundState | undefined;
+  timezone: string;
+  onChanged: () => void;
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [payoutReference, setPayoutReference] = useState("");
+  // Set only by a request-vpa call this component itself just made. The claim token is minted
+  // once and never read back from the row (`requestBuyerVpa`'s doc comment) — this is the one
+  // and only moment the link can be shown, so it lives in local state, not in `extras`.
+  const [justSent, setJustSent] = useState<{ claimPath: string; expiresAt: string } | null>(null);
+
+  const buyerVpa = extras?.buyerVpa ?? null;
+  const payoutMarkedAt = extras?.payoutMarkedAt ?? null;
+  const vpaClaimExpiresAt = extras?.vpaClaimExpiresAt ?? null;
+
+  async function requestLink(replace: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const res = await api.post<RefundRequestVpaDto>(`/api/refunds/${refund.id}/request-vpa`, {
+      replace,
+    });
+    setBusy(false);
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        router.push("/sign-in?redirect_url=/dashboard");
+        return;
+      }
+      setError(res.error);
+      return;
+    }
+
+    setJustSent({ claimPath: res.data.claimPath, expiresAt: res.data.expiresAt });
+    toast.success(
+      res.data.replaced
+        ? "New link ready — the previous destination was cleared"
+        : "Link ready to send to the buyer"
+    );
+    onChanged();
+  }
+
+  async function recordPayout(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    const reference = payoutReference.trim();
+    if (!reference) {
+      setError("Enter the reference your bank or UPI app gave you for the transfer");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const res = await api.post<RefundPayoutDto>(`/api/refunds/${refund.id}/payout`, {
+      payoutReference: reference,
+    });
+    setBusy(false);
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        router.push("/sign-in?redirect_url=/dashboard");
+        return;
+      }
+      setError(res.error);
+      return;
+    }
+
+    toast.success("Recorded — this is a note, not a payment. Nothing was sent just now.");
+    setPayoutReference("");
+    onChanged();
+  }
+
+  const claimUrl = justSent ? `${siteUrl()}${justSent.claimPath}` : null;
+
+  return (
+    <div className="mt-3 space-y-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_94%)] p-3 text-sm">
+      <p className="flex items-start gap-2 font-medium text-[var(--warning)]">
+        <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        Settled outside Razorpay — this row stays &ldquo;Failed&rdquo; permanently; that is the
+        gateway&rsquo;s status for a payment it never touched, not a claim that nobody has been
+        paid back. Use the tools below to record what actually happened by hand.
+      </p>
+
+      <FormError message={error} />
+
+      {payoutMarkedAt ? (
+        <div className="space-y-1.5">
+          <Badge variant="outline">Paid by hand</Badge>
+          <p>
+            Recorded {formatDateTime(payoutMarkedAt, timezone)} — reference{" "}
+            <span className="numeric font-medium">{extras?.payoutReference}</span>
+            {buyerVpa ? (
+              <>
+                {" "}
+                sent to <span className="numeric">{buyerVpa}</span>
+              </>
+            ) : null}
+            .
+          </p>
+          <p className="text-xs text-[var(--ink-muted)]">
+            This is only a note that a transfer already happened outside the platform — recording
+            it moved no money, and the refund above will keep reading &ldquo;Failed&rdquo; because
+            Razorpay never processed it.
+          </p>
+        </div>
+      ) : buyerVpa ? (
+        <div className="space-y-3">
+          <div>
+            <p className="text-xs text-[var(--ink-muted)]">
+              UPI id the buyer gave for this refund
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <span className="numeric font-medium break-all">{buyerVpa}</span>
+              <CopyButton value={buyerVpa} label="Copy the buyer's UPI id" />
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void recordPayout(e)} className="space-y-2">
+            <Field
+              id={`payout-ref-${refund.id}`}
+              label="Reference for the transfer you made"
+              hint="Whatever your bank or UPI app gave you — IMPS and NEFT references are fine too, this is not checked as a UTR."
+            >
+              <Input
+                {...fieldA11y(`payout-ref-${refund.id}`, true)}
+                value={payoutReference}
+                onChange={(e) => setPayoutReference(e.target.value)}
+                disabled={busy}
+                maxLength={128}
+              />
+            </Field>
+            <Button type="submit" size="sm" disabled={busy} aria-busy={busy}>
+              {busy ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : null}
+              Record the transfer I made
+            </Button>
+            <p className="text-xs text-[var(--ink-muted)]">
+              <strong>This does not send anything.</strong> It only notes, for your own records,
+              that you already paid the buyer back by hand — the money moves only when you send
+              it yourself, outside this screen.
+            </p>
+          </form>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => void requestLink(true)}
+            disabled={busy}
+          >
+            This UPI id is wrong — send a new link
+          </Button>
+        </div>
+      ) : justSent && claimUrl ? (
+        <div className="space-y-2">
+          <p>Send this link to the buyer so they can tell you where to send their refund:</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs break-all">{claimUrl}</span>
+            <CopyButton value={claimUrl} label="Copy refund claim link" />
+          </div>
+          <p className="text-xs text-[var(--ink-muted)]">
+            Expires {formatDateTime(justSent.expiresAt, timezone)}. Nobody has been paid — this
+            link only lets the buyer tell you where.
+          </p>
+        </div>
+      ) : vpaClaimExpiresAt ? (
+        <div className="space-y-2">
+          <p>
+            Waiting on the buyer — a link was already sent and expires{" "}
+            {formatDateTime(vpaClaimExpiresAt, timezone)}.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void requestLink(false)}
+            disabled={busy}
+            aria-busy={busy}
+          >
+            {busy ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : null}
+            Send another link
+          </Button>
+        </div>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => void requestLink(false)}
+          disabled={busy}
+          aria-busy={busy}
+        >
+          {busy ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : null}
+          Ask the buyer where to send this refund
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Refund history
 // ─────────────────────────────────────────────────────────────────────────────
 
 function RefundHistory({
+  order,
   refunds,
+  offlineRefunds,
   onRetried,
 }: {
+  order: OrderDetail;
   refunds: QueuedRefundDto[];
+  offlineRefunds: Record<string, OfflineRefundState>;
   onRetried: () => void;
 }) {
   const router = useRouter();
@@ -179,43 +407,62 @@ function RefundHistory({
     <div className="space-y-2">
       <FormError message={retryError} />
       <ul className="space-y-2">
-        {refunds.map((refund) => (
-          <li
-            key={refund.id}
-            className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-base)] border border-[var(--line)] px-3.5 py-3"
-          >
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="numeric font-semibold">{formatPaise(refund.amountPaise)}</span>
-                <RefundStatusBadge status={refund.status} />
-                {refund.ticketIds.length === 0 ? <Badge variant="outline">Goodwill</Badge> : null}
+        {refunds.map((refund) => {
+          // The two "Failed" sub-states never overlap for one row: a `FAILED` refund on a
+          // gateway-backed order is a transient send that is worth retrying identically; a
+          // `FAILED` refund on an order that was never gateway-refundable is the offline rail's
+          // terminal state, where retrying would just reproduce the same refusal. See
+          // `order.gatewayRefundable`'s doc comment in `data.ts`.
+          const offlineFailure = refund.status === "FAILED" && !order.gatewayRefundable;
+          const retryableFailure = refund.status === "FAILED" && order.gatewayRefundable;
+          return (
+            <li
+              key={refund.id}
+              className="rounded-[var(--radius-base)] border border-[var(--line)] px-3.5 py-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="numeric font-semibold">{formatPaise(refund.amountPaise)}</span>
+                    <RefundStatusBadge status={refund.status} />
+                    {refund.ticketIds.length === 0 ? <Badge variant="outline">Goodwill</Badge> : null}
+                  </div>
+                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                    {refund.ticketIds.length > 0
+                      ? `${refund.ticketIds.length} ticket${refund.ticketIds.length === 1 ? "" : "s"} voided`
+                      : "No ticket voided"}
+                    {refund.reason ? ` · ${refund.reason}` : ""}
+                  </p>
+                </div>
+                {retryableFailure ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void retry(refund.id)}
+                    disabled={retryingId === refund.id}
+                    aria-busy={retryingId === refund.id}
+                  >
+                    {retryingId === refund.id ? (
+                      <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                    ) : (
+                      <RotateCcw aria-hidden="true" className="size-4" />
+                    )}
+                    Retry
+                  </Button>
+                ) : null}
               </div>
-              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                {refund.ticketIds.length > 0
-                  ? `${refund.ticketIds.length} ticket${refund.ticketIds.length === 1 ? "" : "s"} voided`
-                  : "No ticket voided"}
-                {refund.reason ? ` · ${refund.reason}` : ""}
-              </p>
-            </div>
-            {refund.status === "FAILED" ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void retry(refund.id)}
-                disabled={retryingId === refund.id}
-                aria-busy={retryingId === refund.id}
-              >
-                {retryingId === refund.id ? (
-                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                ) : (
-                  <RotateCcw aria-hidden="true" className="size-4" />
-                )}
-                Retry
-              </Button>
-            ) : null}
-          </li>
-        ))}
+              {offlineFailure ? (
+                <OfflineRefundControls
+                  refund={refund}
+                  extras={offlineRefunds[refund.id]}
+                  timezone={order.eventTimezone}
+                  onChanged={onRetried}
+                />
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -719,7 +966,17 @@ function RefundForm({
 // The panel — summary + history + form
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function RefundPanel({ order, isOwner }: { order: OrderDetail; isOwner: boolean }) {
+export function RefundPanel({
+  order,
+  isOwner,
+  offlineRefunds,
+}: {
+  order: OrderDetail;
+  isOwner: boolean;
+  /** `loadOfflineRefundState()` — keyed by refund id, `{}` when `!isOwner` (the caller skips
+   *  the read entirely rather than fetch-and-hide it, matching `GET /api/refunds`'s own floor). */
+  offlineRefunds: Record<string, OfflineRefundState>;
+}) {
   const router = useRouter();
   const [summary, setSummary] = useState<OrderRefundSummaryDto | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(isOwner);
@@ -815,7 +1072,15 @@ export function RefundPanel({ order, isOwner }: { order: OrderDetail; isOwner: b
             <div>
               <h3 className="text-sm font-semibold">Refund history</h3>
               <div className="mt-3">
-                <RefundHistory refunds={summary.refunds} onRetried={() => void loadSummary()} />
+                <RefundHistory
+                  order={order}
+                  refunds={summary.refunds}
+                  offlineRefunds={offlineRefunds}
+                  onRetried={() => {
+                    void loadSummary();
+                    router.refresh();
+                  }}
+                />
               </div>
             </div>
 

@@ -195,6 +195,21 @@ model Organization {
   supportEmail String?
   supportPhone String?
 
+  /// The organizer's accent colour, as `#rrggbb`. Rendered on the public event page, the org page,
+  /// the wallet page and the ticket email.
+  ///
+  /// **It is applied as a CSS custom property, never as a Tailwind class.** Category colours in
+  /// this codebase are static class strings in a lookup map precisely because a class built as
+  /// `bg-brand-${x}` is purged silently at build time; an organizer's colour is *data* and cannot
+  /// be a class at all. `globals.css` already themes entirely through `:root` custom properties,
+  /// so setting one on a wrapper is the existing mechanism rather than an exception to the
+  /// "no inline style for themeable things" rule in DESIGN.md.
+  ///
+  /// **Accents only.** Somebody will eventually pick pale yellow. It must never set body text or a
+  /// surface colour, because the contrast ratios recorded per token in `globals.css` are load-
+  /// bearing for readability and user input must not be able to undo them.
+  brandColor String?
+
   // Take rate. Snapshotted onto each Order so historical fees stay reproducible
   // even after these change.
   //
@@ -221,6 +236,8 @@ model Organization {
   // Only the last 4 of the account number is stored — enough to confirm a destination,
   // useless to anyone who reads the row. A VPA has no such truncation available: it is the
   // whole address or nothing, which is why it is *not* rendered in full anywhere below OWNER.
+  mealCoupons MealCoupon[]
+
   payoutAccountName  String?
   payoutAccountLast4 String?
   payoutIfsc         String?
@@ -292,6 +309,7 @@ model Admin {
   createdAt    DateTime  @default(now()) @db.Timestamptz(3)
 
   checkIns           Ticket[]         @relation("CheckedInBy")
+  mealRedemptions    MealCoupon[]     @relation("MealRedeemedBy")
   initiatedTransfers TicketTransfer[] @relation("TransferInitiatedBy")
 
   @@unique([orgId, email])
@@ -385,6 +403,7 @@ model Event {
   promoCodes  PromoCode[]
   settlements Settlement[]
   transfers   TicketTransfer[]
+  mealCoupons MealCoupon[]
 
   @@index([orgId])
   @@index([status, startsAt])
@@ -420,6 +439,14 @@ model TicketType {
   archivedAt DateTime? @db.Timestamptz(3)
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+
+  /// Whether a ticket on this tier comes with a meal. Tier-gated because "dinner included" is a
+  /// property of what was sold, not of the event — an early-bird tier and a student tier on the
+  /// same event routinely differ.
+  ///
+  /// Read at mint time and never again: a coupon that exists keeps existing even if the tier is
+  /// later edited, for the same reason `OrderItem` snapshots its price.
+  includesMeal Boolean @default(false)
 
   orderItems OrderItem[]
   tickets    Ticket[]
@@ -705,8 +732,9 @@ model Ticket {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  answers   RegistrationAnswer[]
-  transfers TicketTransfer[]
+  answers     RegistrationAnswer[]
+  transfers   TicketTransfer[]
+  mealCoupons MealCoupon[]
 
   @@index([eventId, status])
   @@index([orderId])
@@ -778,7 +806,54 @@ model Refund {
   error              String?
   createdAt          DateTime     @default(now()) @db.Timestamptz(3)
 
+  // ── Returning money on a rail that has no gateway ─────────────────────────────────────────
+  //
+  // An order settled outside Razorpay (the direct-UPI rail, or cash at the door) carries a
+  // synthesized `manual_...` reference, so `isGatewayRefundable()` refuses it and `processRefund()`
+  // records the refund as an offline liability. The tickets are already void and the seats already
+  // back; what was missing was anywhere to record **where** the money must go and **that it went**.
+  //
+  // None of these columns move money or change `status`. Recording a destination is not a refund,
+  // for the same reason `claimUpiPayment()` mints nothing: the collection side of this rail already
+  // learned that a typed-in string is an assertion, not a settlement.
+
+  /// Where the buyer wants their money. Supplied by the BUYER through a tokenised link, never
+  /// typed by the organizer on their behalf — a destination the payer did not enter is a
+  /// destination nobody can be held to.
+  ///
+  /// This is a third exposure class, distinct from BOTH `Organization.payoutVpa` (ours to them,
+  /// OWNER-only) and `Organization.collectionVpa` (theirs, printed publicly). This one is the
+  /// buyer's own PII: it is shown to the organizer who must pay it and to nobody else, and it
+  /// must never reach a public page. Do not reuse either org column for it.
+  buyerVpa             String?
+  buyerVpaCollectedAt  DateTime? @db.Timestamptz(3)
+
+  /// Bearer credential for `/refund/[token]` — 32 random bytes, the same shape and reasoning as
+  /// `Ticket.token` and `TicketTransfer.claimToken`.
+  ///
+  /// Whoever holds it decides where this money is sent, which makes it a higher-value secret than
+  /// its siblings: they grant admission, this one redirects a payment. Hence an expiry, and hence
+  /// submit-once — `submitBuyerVpa()` refuses to overwrite a destination already recorded, so a
+  /// leaked link cannot silently replace the buyer's address with somebody else's after the fact.
+  /// A genuine typo is fixed by the organizer re-issuing, which mints a fresh token and voids this
+  /// one. The organizer is still expected to confirm the address with the buyer before paying.
+  vpaClaimToken        String?   @unique
+  vpaClaimExpiresAt    DateTime? @db.Timestamptz(3)
+
+  /// The organizer's own transfer: the UTR they got from their bank app, and when they recorded it.
+  ///
+  /// This is what makes "did we actually give this person their money back?" answerable. Without
+  /// it the offline path terminates at status FAILED, which reads as "nothing happened, nothing is
+  /// owed" — the exact misreading `processRefund()`'s comment warns about — with no way to tell a
+  /// paid liability from an outstanding one.
+  payoutReference      String?
+  payoutMarkedAt       DateTime? @db.Timestamptz(3)
+  payoutMarkedByAdminId String?
+
   @@index([orderId])
+  /// The organizer's work queue: offline refunds still owed. Cheap because it is partial in spirit
+  /// (most refunds are gateway ones and never set these columns).
+  @@index([orgId, payoutMarkedAt])
   @@index([orgId, status])
   /// The drain cron's access path: PENDING refunds, oldest first.
   @@index([status, createdAt])
@@ -869,6 +944,51 @@ model NotificationLog {
   @@index([status])
 }
 
+/// A meal a ticket entitles its holder to collect, redeemed once at a food counter.
+///
+/// **Its QR is signed over a NAMESPACED subject** — `{keyVersion}.meal:{couponId}.{HMAC}`, with
+/// the namespace *inside* the MAC. If `meal:` sat outside the signed portion, stripping it would
+/// turn a coupon into a ticket QR or the reverse. One signer, two namespaces; see
+/// `src/lib/tickets.ts`.
+///
+/// **Redemption is a conditional UPDATE**, the same one-shot latch as check-in:
+///
+///   UPDATE "MealCoupon" SET "redeemedAt" = now() WHERE id = $1 AND "redeemedAt" IS NULL
+///
+/// Zero rows means already collected, and the counter must be shown **when and by whom** — not a
+/// generic error. That distinction is the whole replay defence at a food stall, exactly as it is
+/// at a door, and collapsing it turns an operator's mistake into an argument with a hungry person.
+model MealCoupon {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  eventId String
+  event   Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  ticketId String
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  /// Printed on the coupon so a counter can fall back to typing when a camera will not focus —
+  /// the same reason `Ticket.code` exists and the same reason line 3 of the QR caption filters
+  /// per segment rather than all-or-nothing.
+  code String @unique
+
+  redeemedAt   DateTime? @db.Timestamptz(3)
+  redeemedById String?
+  redeemedBy   Admin?    @relation("MealRedeemedBy", fields: [redeemedById], references: [id], onDelete: SetNull)
+  /// "scanner" | "manual", matching `Ticket.checkInSource`.
+  redeemSource String?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  /// One meal per ticket. A second coupon on the same ticket is a second dinner, and this is the
+  /// only thing standing between a mint bug and an event that runs out of food.
+  @@unique([ticketId])
+  @@index([orgId])
+  /// The counter's manifest and the "how many meals are left" question.
+  @@index([eventId, redeemedAt])
+}
+
 /// Opt-out is keyed by contact, not by account — attendees have no accounts.
 model NotificationPreference {
   id            String   @id @default(cuid())
@@ -876,6 +996,22 @@ model NotificationPreference {
   phone         String?  @unique
   emailOptOut   Boolean  @default(false)
   whatsappOptIn Boolean  @default(false)
+
+  /// Consent to be told about FUTURE events. Deliberately a third flag rather than a reuse of
+  /// `whatsappOptIn`.
+  ///
+  /// Transactional consent ("send me my ticket") and marketing consent ("tell me what else is on")
+  /// are different permissions in fact and in law. Collapsing them means the first ticket somebody
+  /// buys silently signs them up for promotion, and the opt-out they eventually click takes their
+  /// ticket delivery with it. `notify()` must gate promotional sends on this and on nothing else.
+  ///
+  /// Defaults false, and the checkout box that sets it ships unticked. A pre-ticked box is not
+  /// consent under the DPDP Act, and this column is the only record that anyone agreed.
+  marketingOptIn Boolean @default(false)
+  /// When they agreed, which is the half of a consent record that makes it defensible. A flag with
+  /// no timestamp cannot answer "when, and on which form?" a year later.
+  marketingOptInAt DateTime? @db.Timestamptz(3)
+
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 }
 
@@ -938,6 +1074,16 @@ model TicketTransfer {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
+  /// Two PARTIAL unique indexes live in raw SQL because Prisma has no syntax for them, so they
+  /// are invisible here apart from this comment. Both are on ("ticketId"):
+  ///
+  ///   TicketTransfer_one_pending_per_ticket   WHERE status = 'PENDING'  — one live offer
+  ///   TicketTransfer_one_claimed_per_ticket   WHERE status = 'CLAIMED'  — one completed hand-over
+  ///
+  /// The second is the one-transfer-per-ticket rule: A → B is allowed, B → C is not. CANCELLED
+  /// and EXPIRED rows are deliberately unconstrained, so a withdrawn or lapsed offer does not
+  /// consume the single transfer a holder gets. The plain @@index below is what Prisma sees; do
+  /// not "tidy" the raw ones away, and do not add a transfer path that bypasses them.
   @@index([ticketId])
   @@index([orgId, status])
   @@index([eventId, status])

@@ -24,6 +24,13 @@
  * authoritative about a race — a cached 200 would tell a volunteer someone is admitted when
  * the server never saw it. Checkout, holds and payments are the same class of thing. The
  * scanner's own offline behaviour is a *queue* it manages in IndexedDB, not a cached response.
+ *
+ * Meal redemption (`POST /api/coupons/[id]/redeem`) is the same latch and the same rule, and it
+ * is worth stating separately because it is the one where caching looks harmless. It is not: a
+ * cached "not yet redeemed" hands out a second dinner, and unlike a double entry there is
+ * nothing left to recover. Both are POSTs and would be skipped by the method guard below
+ * anyway — the `/api/` rule is the belt to that pair of braces, and it is what keeps a future
+ * GET (`/manifest`, `/manifest/delta`) from being served from a cache that predates a refund.
  */
 
 const VERSION = "v1";

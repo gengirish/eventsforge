@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { OrderResendDto } from "@/app/api/_dto";
 import type { OrderDetail } from "@/components/dashboard/data";
+import { WhatsappButton } from "@/components/dashboard/whatsapp-button";
 import { groupByCurrentHolder } from "@/lib/delivery-recipients";
 
 /**
@@ -145,6 +146,7 @@ export function DeliveryPanel({ order }: { order: OrderDetail }) {
             )}
             {sending ? "Sending…" : delivered ? "Resend ticket email" : "Send ticket email"}
           </Button>
+          <WhatsappButton orderId={order.id} buyerName={order.buyerName} />
           <p className="text-xs text-[var(--ink-muted)]">
             The tickets stay valid whether or not the email arrives — every one of them is already
             live on its own link.

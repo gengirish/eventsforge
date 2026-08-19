@@ -63,7 +63,10 @@ export function useQrCamera(onDecode: (text: string) => void) {
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       setState({
         status: "unavailable",
-        message: "This browser cannot open a camera. Use the ticket code instead.",
+        // "the code below" rather than "the ticket code": this same viewfinder serves a food
+        // counter, where the thing to type is a coupon code. The input directly beneath is
+        // labelled for whichever mode is active, so pointing at it is right in both.
+        message: "This browser cannot open a camera. Type the code below instead.",
       });
       return;
     }
@@ -134,14 +137,14 @@ export function useQrCamera(onDecode: (text: string) => void) {
         setState({
           status: "denied",
           message:
-            "Camera access was refused. Allow it in your browser settings, or type the ticket code.",
+            "Camera access was refused. Allow it in your browser settings, or type the code below.",
         });
       } else if (name === "NotFoundError" || name === "OverconstrainedError") {
         setState({ status: "unavailable", message: "No camera found on this device." });
       } else {
         setState({
           status: "unavailable",
-          message: "The camera could not be started. Type the ticket code instead.",
+          message: "The camera could not be started. Type the code below instead.",
         });
       }
     }

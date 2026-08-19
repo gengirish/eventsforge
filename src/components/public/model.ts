@@ -108,6 +108,10 @@ export type PublicOrg = {
   slug: string;
   about: string | null;
   logoUrl: string | null;
+  /** `#rrggbb` or null. Rendered only through `brandStyle()`/`brandForeground()`
+   * (`src/components/brand.ts`), which sanitise it and never let it touch body text or a page
+   * surface — see that module for why. */
+  brandColor: string | null;
   website: string | null;
   verified: boolean;
 };

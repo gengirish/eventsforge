@@ -38,6 +38,7 @@ const FAILURE_STATUS: Record<InitiateFailureReason, number> = {
   EVENT_OVER: 409,
   SAME_RECIPIENT: 400,
   ALREADY_PENDING: 409,
+  ALREADY_TRANSFERRED: 409,
 };
 
 export type TransferCreateDto = {

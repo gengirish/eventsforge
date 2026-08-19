@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise, formatStampLine } from "@/components/format";
 import { groupByCurrentHolder } from "@/lib/delivery-recipients";
+import { signMealCouponQr } from "@/lib/meal-coupons";
 import { notify } from "@/lib/notifications";
 import type { EmailAttachment } from "@/lib/agentmail";
 import { prisma } from "@/lib/prisma";
@@ -65,6 +66,23 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
       return { ok: false, error: "No tickets found for this order" };
     }
 
+    /*
+     * Meal coupons, for the tickets whose tier included one.
+     *
+     * Read by ticket id, exactly like the tickets themselves, so a coupon minted against some
+     * other order can never be attached to this email. Minted in the same transaction as the
+     * tickets, so by the time delivery runs they either exist or the tier did not include a
+     * meal — there is no third state to wait for.
+     *
+     * `MealCoupon_ticketId_key` guarantees at most one per ticket, which is what lets this be a
+     * flat map rather than a list per ticket. A second coupon on one ticket is a second dinner.
+     */
+    const coupons = await prisma.mealCoupon.findMany({
+      where: { ticketId: { in: ctx.ticketIds } },
+      select: { id: true, code: true, ticketId: true },
+    });
+    const couponByTicket = new Map(coupons.map((c) => [c.ticketId, c]));
+
     const event = await prisma.event.findUnique({
       where: { id: ctx.eventId },
       select: { title: true, slug: true, startsAt: true, timezone: true, venueName: true, isOnline: true },
@@ -114,10 +132,19 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
      * it; check-in is single-use and the door shows the *current* holder's name (kept fresh by
      * the manifest delta), which remain the actual defences. PRODUCTION-HARDENING §1.7.
      */
+    /*
+     * The meal coupon follows the same rule, and for a sharper reason. A coupon that has changed
+     * hands and is still sitting as an image in the previous holder's inbox is a free dinner for
+     * somebody who is not coming — and unlike admission, nobody at a buffet is checking a name.
+     * The redemption latch is single-use either way, but the person who redeems first wins, so
+     * the fewer permanently-valid copies exist, the better. Link-only for a transferred ticket
+     * covers both credentials because both are keyed off the same filter.
+     */
     const transferred = new Set(tickets.filter((t) => t.transfers.length > 0).map((t) => t.id));
     const qrs = await renderQrAttachments(
       tickets.filter((t) => !transferred.has(t.id)),
-      event
+      event,
+      couponByTicket
     );
 
     /*
@@ -157,7 +184,10 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
       const mine = group.ticketIds.map((id) => byId.get(id)!);
 
       const links = mine.map((t) => {
-        const qr = qrs.get(t.id);
+        const rendered = qrs.get(t.id);
+        const qr = rendered?.ticket ?? null;
+        const meal = rendered?.meal ?? null;
+        const coupon = couponByTicket.get(t.id) ?? null;
         return {
           url: `${base}/t/${t.token}`,
           label: `${t.attendeeName} · ${t.ticketType.name} · ${t.code}`,
@@ -167,6 +197,16 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
           // correctly instead of assuming one fixed shape for both branches.
           qrWidth: qr?.width ?? null,
           qrHeight: qr?.height ?? null,
+          /*
+           * The second credential. `mealCode` is present whenever the tier included a meal, even
+           * if the image could not be rendered or the ticket was transferred — the printed code
+           * is the typable fallback a counter uses when a camera will not focus, so it must not
+           * disappear along with the picture.
+           */
+          mealCode: coupon?.code ?? null,
+          mealCid: meal?.contentId ?? null,
+          mealWidth: meal?.width ?? null,
+          mealHeight: meal?.height ?? null,
           transferred: transferred.has(t.id),
         };
       });
@@ -176,9 +216,16 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
           ? `Your ticket for ${event.title}`
           : `Your ${mine.length} tickets for ${event.title}`;
 
+      // Both credentials for every ticket in this group, in one flat list. A ticket with a meal
+      // contributes two parts with two distinct content ids — sharing one would resolve every
+      // `<img>` to whichever part the client saw last, which is how somebody ends up showing
+      // their dinner coupon at the door.
       const attachments = mine.flatMap((t) => {
-        const qr = qrs.get(t.id);
-        return qr ? [qr.attachment] : [];
+        const rendered = qrs.get(t.id);
+        if (!rendered) return [];
+        return rendered.meal
+          ? [rendered.ticket.attachment, rendered.meal.attachment]
+          : [rendered.ticket.attachment];
       });
 
       /*
@@ -187,11 +234,28 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
        * somebody their code is in an email that does not contain one sends them looking for a
        * missing image instead of tapping the link that works.
        */
+      /*
+       * Two QR codes in one email is a usability hazard: at a food counter someone will hold up
+       * the entry code, be refused, and conclude the system is broken. Three things guard
+       * against that and all three are needed — the caption baked into each image (line 1 of the
+       * meal one reads "Meal coupon · …"), the `-M` suffix on the coupon's printed code, and
+       * this sentence saying plainly that the two are not interchangeable.
+       */
+      const hasMeal = links.some((l) => l.mealCid !== null);
+
       const qrLines =
         attachments.length > 0
           ? [
               `Your QR code is in this email — show it at the door. If your email app is not showing`,
               `images, open the link above instead.`,
+              ...(hasMeal
+                ? [
+                    ``,
+                    `A meal is included with some of these tickets. Those carry a SECOND code,`,
+                    `captioned "Meal coupon" and ending in -M. Show that one at the food counter —`,
+                    `the entry code will not work there, and the meal code will not open the door.`,
+                  ]
+                : []),
             ]
           : [`Open the link above to show your QR code at the door.`];
 
@@ -208,7 +272,11 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         ...(group.isBuyer ? [ctx.totalPaise > 0 ? `Paid: ${formatPaise(ctx.totalPaise)}` : `Free event`] : []),
         ``,
         mine.length === 1 ? `Your ticket:` : `Your tickets:`,
-        ...links.map((l) => `  ${l.label}\n  ${l.url}`),
+        ...links.map((l) =>
+          l.mealCode
+            ? `  ${l.label}\n  ${l.url}\n  Meal coupon: ${l.mealCode}`
+            : `  ${l.label}\n  ${l.url}`
+        ),
         ``,
         ...qrLines,
         ``,
@@ -228,6 +296,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         totalPaise: group.isBuyer ? ctx.totalPaise : 0,
         links,
         hasQr: attachments.length > 0,
+        hasMeal,
         orgName: org?.name ?? "EventsForge",
         supportEmail: org?.supportEmail ?? null,
         resendNotice,
@@ -242,8 +311,15 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
           // WhatsApp is off either way — but passing the buyer's number under someone else's name
           // is the kind of thing that becomes a real message the day the hub is wired.
           phone: group.isBuyer ? ctx.buyerPhone : null,
-          // WhatsApp stays off until the hub is wired and the buyer has opted in. There is no
-          // opt-in column on Order yet, so this is explicitly false rather than assumed.
+          // WhatsApp stays off on the AUTOMATIC path, deliberately and permanently — not because
+          // the plumbing is missing. `src/lib/whatsapp-hub.ts` now exists and
+          // `NotificationPreference.whatsappOptIn` is the consent store.
+          //
+          // Sending a ticket over WhatsApp is an *option an organizer takes*, not something that
+          // fires on every mint: `POST /api/orders/[id]/whatsapp` resolves the preference per phone
+          // and sends on request. Flipping this to a lookup would message every past opted-in
+          // number automatically from the payment path, which is both a surprise to the recipient
+          // and a per-message cost nobody authorised at checkout.
           whatsappOptIn: false,
         },
         "TICKET_ISSUED",
@@ -311,8 +387,96 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
 }
 
 
+/** One rendered inline image: the bytes, the cid the `<img>` points at, and its true size. */
+type RenderedQr = {
+  contentId: string;
+  attachment: EmailAttachment;
+  width: number;
+  height: number;
+};
+
 /**
- * One inline QR image per ticket, keyed by ticket id.
+ * Render one signed payload into one inline PNG attachment.
+ *
+ * **One renderer, two credentials.** The entry ticket and the meal coupon differ only in the
+ * payload handed in and the caption baked on top; everything below — the labelled render, the
+ * plain-QR fallback, the quiet zone, the integer px-per-module, the size arithmetic — is
+ * identical and must stay that way. A second copy of it for coupons would drift, and the way it
+ * would drift is precisely the way this codebase has already been bitten: a `width:` instead of
+ * a `scale:`, a `margin: 1` instead of a 4-module quiet zone, and a code that decodes on the
+ * developer's screen and not on a caterer's phone in a dim hall.
+ *
+ * Throws only what the caller catches — see `renderQrAttachments`.
+ */
+async function renderQrPart(
+  payload: string,
+  label: TicketLabel,
+  ids: { contentId: string; filename: string }
+): Promise<RenderedQr> {
+  const labelled = await renderLabelledQrPng(payload, label);
+
+  let png: Buffer;
+  let width: number;
+  let height: number;
+  if (labelled) {
+    ({ png, width, height } = labelled);
+  } else {
+    // Fallback: today's plain, unlabelled QR — reached when the label cannot be drawn
+    // (`renderLabelledQrPng` already reported why). An unlabelled QR scans; a missing one
+    // does not, so this must not throw either. This is the *degraded* path, so it must not
+    // also be the sloppier one.
+    //
+    // It degrades worse for a meal coupon than for a ticket, and knowingly: with no caption
+    // the two images are two anonymous squares. The printed `-M` code in the body is what
+    // still distinguishes them, which is why `mealCode` is threaded through independently of
+    // whether the picture rendered.
+    const margin = 4;
+    // `scale` (px per module), never `width`. A fixed pixel width divides evenly into an
+    // exact module grid for exactly one lucky symbol version — the old `width: 320` was
+    // 320/45 = 7.11px/module, which `qrcode` resolves by nearest-neighbour into modules
+    // unevenly 7 or 8px wide. `scale` *is* px-per-module, so it is exact at any version by
+    // construction, the same reasoning `qr-label/geometry.ts` used to ban `width:` there.
+    const scale = 7;
+    png = await QRCode.toBuffer(payload, {
+      type: "png",
+      errorCorrectionLevel: "M",
+      // 4, not 1: ISO/IEC 18004 requires four modules of light quiet zone, and `margin: 1`
+      // only ever survived because the white tile's `padding:12px` supplied the rest
+      // optically. Now that the labelled renderer draws its own correct quiet zone, leaving
+      // this fallback at 1 would make the *degraded* image the less scannable of the two.
+      margin,
+      scale,
+      // Pure black on pure white — maximum luminance separation is the only thing a cheap
+      // camera in bad light cares about. Deliberately not the brand ink.
+      color: { dark: "#000000FF", light: "#FFFFFFFF" },
+    });
+    // The true rendered size, not an assumption — `renderHtml`'s `<img>` arithmetic scales
+    // off whatever is returned here. Computed the same way `qr-label/svg.ts` sizes its own
+    // canvas: `QRCode.create` gives the symbol's module count `N`; total side length is
+    // `(N + 2×margin) modules`, times `scale` px/module. At today's 37-module payload that
+    // is (37+8)×7 = 315px square — smaller than the old hardcoded 320, and exact.
+    const modules = QRCode.create(payload, { errorCorrectionLevel: "M" }).modules.size;
+    width = (modules + margin * 2) * scale;
+    height = width;
+  }
+
+  return {
+    contentId: ids.contentId,
+    attachment: {
+      filename: ids.filename,
+      contentType: "image/png",
+      content: png.toString("base64"),
+      contentId: ids.contentId,
+      disposition: "inline",
+    },
+    width,
+    height,
+  };
+}
+
+/**
+ * The inline images for a ticket: its entry QR, and its meal coupon QR when the tier included
+ * one. Keyed by ticket id.
  *
  * **Never throws and never fails the send.** A missing QR degrades the email to the link-only
  * version it was before — which still works — whereas an exception here would fail delivery of a
@@ -327,15 +491,21 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
  * identifies itself. This module builds the `TicketLabel` from data the caller already has (no
  * Prisma select widening needed) and never sees `TICKET_SIGNING_SECRET` itself — it hands the
  * already-signed payload to `qr-label`, which only ever sees the finished string.
+ *
+ * ── Two codes in one email, and how a human tells them apart ─────────────────
+ *
+ * The caption's first line is the discriminator: the entry ticket's is the event title, the
+ * coupon's is `Meal coupon · {title}`. Line 1 is the largest text on the plate and truncation
+ * cuts the *tail*, so the words "Meal coupon" survive on any title length — which is what makes
+ * this work on a saved screenshot with no email around it. Line 3 differs too, by the `-M` on
+ * the code, but a two-character difference is not something anyone reads in a queue.
  */
 async function renderQrAttachments(
   tickets: readonly { id: string; code: string; attendeeName: string; ticketType: { name: string } }[],
-  event: { title: string; startsAt: Date; timezone: string }
-): Promise<Map<string, { contentId: string; attachment: EmailAttachment; width: number; height: number }>> {
-  const out = new Map<
-    string,
-    { contentId: string; attachment: EmailAttachment; width: number; height: number }
-  >();
+  event: { title: string; startsAt: Date; timezone: string },
+  couponByTicket: ReadonlyMap<string, { id: string; code: string }>
+): Promise<Map<string, { ticket: RenderedQr; meal: RenderedQr | null }>> {
+  const out = new Map<string, { ticket: RenderedQr; meal: RenderedQr | null }>();
   if (!isTicketSigningConfigured()) return out;
 
   // One event, one stamp line — computed once rather than per ticket.
@@ -356,72 +526,69 @@ async function renderQrAttachments(
         ident: `${ticket.attendeeName} · ${ticket.ticketType.name} · ${ticket.code}`,
       };
 
-      const labelled = await renderLabelledQrPng(payload, label);
-
-      let png: Buffer;
-      let width: number;
-      let height: number;
-      if (labelled) {
-        ({ png, width, height } = labelled);
-      } else {
-        // Fallback: today's plain, unlabelled QR — reached when the label cannot be drawn
-        // (`renderLabelledQrPng` already reported why). An unlabelled QR scans; a missing one
-        // does not, so this must not throw either. This is the *degraded* path, so it must not
-        // also be the sloppier one.
-        const margin = 4;
-        // `scale` (px per module), never `width`. A fixed pixel width divides evenly into an
-        // exact module grid for exactly one lucky symbol version — the old `width: 320` was
-        // 320/45 = 7.11px/module, which `qrcode` resolves by nearest-neighbour into modules
-        // unevenly 7 or 8px wide. `scale` *is* px-per-module, so it is exact at any version by
-        // construction, the same reasoning `qr-label/geometry.ts` used to ban `width:` there.
-        const scale = 7;
-        png = await QRCode.toBuffer(payload, {
-          type: "png",
-          errorCorrectionLevel: "M",
-          // 4, not 1: ISO/IEC 18004 requires four modules of light quiet zone, and `margin: 1`
-          // only ever survived because the white tile's `padding:12px` supplied the rest
-          // optically. Now that the labelled renderer draws its own correct quiet zone, leaving
-          // this fallback at 1 would make the *degraded* image the less scannable of the two.
-          margin,
-          scale,
-          // Pure black on pure white — maximum luminance separation is the only thing a cheap
-          // camera in bad light cares about. Deliberately not the brand ink.
-          color: { dark: "#000000FF", light: "#FFFFFFFF" },
-        });
-        // The true rendered size, not an assumption — `renderHtml`'s `<img>` arithmetic scales
-        // off whatever is returned here. Computed the same way `qr-label/svg.ts` sizes its own
-        // canvas: `QRCode.create` gives the symbol's module count `N`; total side length is
-        // `(N + 2×margin) modules`, times `scale` px/module. At today's 37-module payload that
-        // is (37+8)×7 = 315px square — smaller than the old hardcoded 320, and exact.
-        const modules = QRCode.create(payload, { errorCorrectionLevel: "M" }).modules.size;
-        width = (modules + margin * 2) * scale;
-        height = width;
-      }
-
       /*
        * A content id unique per message. Two tickets in one order must not share one, or every
        * `<img>` resolves to whichever part the client saw last and a family of four gets four
-       * copies of one person's code.
+       * copies of one person's code. The meal coupon is a *third* such collision waiting to
+       * happen, so it is namespaced by its own id rather than by the ticket's.
        *
-       * Derived from the ticket id rather than randomised so a resend of identical content
-       * produces an identical body — the AgentMail idempotency key hashes the text, and a
-       * randomised cid would still be stable there, but keeping the HTML deterministic too means
-       * "the same email" really is the same email.
+       * Derived from the ids rather than randomised so a resend of identical content produces
+       * an identical body — the AgentMail idempotency key hashes the text, and a randomised cid
+       * would still be stable there, but keeping the HTML deterministic too means "the same
+       * email" really is the same email.
        */
-      const contentId = `qr-${ticket.id}@eventsforge`;
-
-      out.set(ticket.id, {
-        contentId,
-        attachment: {
-          filename: `ticket-${ticket.id}.png`,
-          contentType: "image/png",
-          content: png.toString("base64"),
-          contentId,
-          disposition: "inline",
-        },
-        width,
-        height,
+      const rendered = await renderQrPart(payload, label, {
+        contentId: `qr-${ticket.id}@eventsforge`,
+        filename: `ticket-${ticket.id}.png`,
       });
+
+      let meal: RenderedQr | null = null;
+      const coupon = couponByTicket.get(ticket.id);
+      if (coupon) {
+        try {
+          /*
+           * A *separate* payload over a namespaced subject — `meal:{couponId}`, with the
+           * namespace inside the MAC. Never the ticket's payload with a different caption: an
+           * image is a picture of a credential, and drawing "Meal coupon" over an entry QR
+           * would put a code that opens the door into the hands of a caterer's scanner.
+           */
+          const mealPayload = signMealCouponQr(coupon.id);
+          if (mealPayload) {
+            meal = await renderQrPart(
+              mealPayload,
+              {
+                // Prefixed, not suffixed: `fitToWidth` truncates the tail, so a long event
+                // title eats the words that identify the plate if they trail it.
+                title: `Meal coupon · ${event.title}`,
+                stamp,
+                /*
+                 * Code FIRST — the one place this caption deliberately departs from the
+                 * ticket's `{attendee} · {tier} · {code}` order.
+                 *
+                 * Truncation cuts the tail, and at the email scale a real name plus a real
+                 * tier name already overflows the plate: the ticket image above genuinely
+                 * renders `… · EF-9QF2M…`. On a ticket that is survivable, because a door
+                 * operator scans and the code is only the fallback. At a food counter the code
+                 * *is* the fallback and there is nothing else to type — so it goes where the
+                 * ellipsis cannot reach. The " · " separator is unchanged, because it is the
+                 * split point the per-segment coverage filter uses.
+                 */
+                ident: `${coupon.code} · ${ticket.attendeeName} · ${ticket.ticketType.name}`,
+              },
+              {
+                contentId: `meal-${coupon.id}@eventsforge`,
+                filename: `meal-${coupon.id}.png`,
+              }
+            );
+          }
+        } catch (err) {
+          // A coupon that will not render must not cost this attendee their entry QR. The
+          // printed `-M` code still ships in the body, and the counter can type it.
+          console.error(`[ticket-delivery] meal QR render failed for ${coupon.id}`, err);
+        }
+      }
+
+      out.set(ticket.id, { ticket: rendered, meal });
     } catch (err) {
       // One unrenderable QR must not cost the other three their email.
       console.error(`[ticket-delivery] QR render failed for ${ticket.id}`, err);
@@ -451,10 +618,17 @@ function renderHtml(v: {
     /** The rendered PNG's own dimensions — null when there is no QR (`cid` is also null). */
     qrWidth: number | null;
     qrHeight: number | null;
+    /** The coupon's printed code — present whenever the tier included a meal, image or not. */
+    mealCode: string | null;
+    mealCid: string | null;
+    mealWidth: number | null;
+    mealHeight: number | null;
     transferred: boolean;
   }[];
   /** False for a hand-over group, whose tickets are link-only. Changes what the closing copy says. */
   hasQr: boolean;
+  /** True when any ticket in this group carries a meal coupon image. Adds the "two codes" note. */
+  hasMeal: boolean;
   orgName: string;
   supportEmail: string | null;
   resendNotice: string | null;
@@ -497,15 +671,45 @@ function renderHtml(v: {
       const boxWidth = 232;
       const boxHeight =
         l.qrWidth && l.qrHeight ? Math.round((l.qrHeight * boxWidth) / l.qrWidth) : boxWidth;
+      /*
+       * The meal tile, sized by the same formula off its own PNG's dimensions. Two codes in one
+       * message is the usability risk this whole block is built around, so the tiles are
+       * **captioned in the HTML as well as in the pixels**: an eyebrow above each ("Entry
+       * ticket" / "Meal coupon"), the coupon's `-M` code spelled out, and `alt` text that says
+       * which is which for the client that blocks images entirely. The baked-in caption is what
+       * survives a screenshot; this is what survives a glance.
+       */
+      const mealBoxHeight =
+        l.mealWidth && l.mealHeight
+          ? Math.round((l.mealHeight * boxWidth) / l.mealWidth)
+          : boxWidth;
+      const eyebrow = (text: string) =>
+        `<div style="margin-top:12px;font:700 11px/1.2 ${FONT};letter-spacing:.09em;text-transform:uppercase;color:#f59e0b;">${esc(text)}</div>`;
       return `
       <tr><td style="padding:18px 0;border-bottom:1px solid #23263a;">
         <div style="font:600 14px/1.4 ${FONT};color:#a8b0c0;">${esc(l.label)}</div>
         ${
           l.cid
-            ? `<div style="margin-top:12px;background:#ffffff;border-radius:12px;padding:12px;display:inline-block;">
-          <img src="cid:${esc(l.cid)}" width="${boxWidth}" height="${boxHeight}" alt="QR code for ${esc(l.label)}" style="display:block;width:${boxWidth}px;height:${boxHeight}px;border:0;outline:none;text-decoration:none;" />
+            ? `${l.mealCid ? eyebrow("Entry ticket — show at the door") : ""}
+        <div style="margin-top:12px;background:#ffffff;border-radius:12px;padding:12px;display:inline-block;">
+          <img src="cid:${esc(l.cid)}" width="${boxWidth}" height="${boxHeight}" alt="Entry QR code for ${esc(l.label)}" style="display:block;width:${boxWidth}px;height:${boxHeight}px;border:0;outline:none;text-decoration:none;" />
         </div>`
             : ""
+        }
+        ${
+          l.mealCid
+            ? `${eyebrow("Meal coupon — show at the food counter")}
+        <div style="margin-top:12px;background:#ffffff;border-radius:12px;padding:12px;display:inline-block;">
+          <img src="cid:${esc(l.mealCid)}" width="${boxWidth}" height="${mealBoxHeight}" alt="Meal coupon QR code ${esc(l.mealCode ?? "")}" style="display:block;width:${boxWidth}px;height:${mealBoxHeight}px;border:0;outline:none;text-decoration:none;" />
+        </div>
+        <div style="font:400 12px/1.5 ${FONT};color:#a8b0c0;">Coupon code ${esc(l.mealCode ?? "")} — this one is for food only; it will not open the door.</div>`
+            : // No image — either the tier's coupon could not be rendered, or the ticket changed
+              // hands and is link-only. The printed code still ships: it is what a counter types
+              // when the camera will not focus, and losing it with the picture would leave a
+              // transferred holder with no way to prove a meal they are entitled to.
+              l.mealCode
+              ? `<div style="margin-top:12px;font:400 12px/1.5 ${FONT};color:#a8b0c0;">Meal included. Coupon code ${esc(l.mealCode)} — show it, or the code on your ticket page, at the food counter.</div>`
+              : ""
         }
         <div style="margin-top:12px;">
           <a href="${esc(l.url)}" style="display:inline-block;padding:13px 24px;background:#6d28d9;color:#ffffff;font:700 15px/1 ${FONT};text-decoration:none;border-radius:999px;">${l.cid ? "Open ticket" : "View ticket &amp; QR"}</a>
@@ -549,7 +753,12 @@ function renderHtml(v: {
         ${
           v.hasQr
             ? `Show the QR code above at the door — no need to open anything. If your email app hides
-        images, use the button instead. Keep this email private; the code is the ticket.`
+        images, use the button instead. Keep this email private; the code is the ticket.${
+          v.hasMeal
+            ? ` Your meal has its own separate code, captioned “Meal coupon” and ending in -M —
+        the entry code will not work at the food counter.`
+            : ""
+        }`
             : `Open your ticket with the button above to show its QR code at the door. Keep this email
         private; the link is the ticket.`
         }

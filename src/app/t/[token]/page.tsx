@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import QRCode from "qrcode";
 import { CalendarDays, CircleCheck, Clock, MapPin, Video } from "lucide-react";
+import { brandStyle } from "@/components/brand";
 import {
   formatDayBlock,
   formatEventWindow,
@@ -10,6 +11,7 @@ import {
   zoneLabel,
 } from "@/components/format";
 import { loadWalletTicket, type WalletTicket } from "@/components/public/ticket-data";
+import { OrgMark } from "@/components/public/org-mark";
 import { TransferPanel } from "@/components/public/transfer-panel";
 import { pendingTransferForTicket } from "@/lib/transfers";
 import { PublicShell } from "@/components/public/site-chrome";
@@ -101,7 +103,13 @@ export default async function TicketPage({ params }: Props) {
 
   return (
     <PublicShell width="max-w-2xl">
-      <article className="space-y-6">
+      {/*
+        The organizer's accent colour as a custom property, scoped to this ticket — never a
+        Tailwind class built from data (`src/components/brand.ts`). It reaches only the identity
+        bar and the logo ring below; the QR plate stays solid white regardless (DESIGN.md §7.1),
+        and nothing here sets body text or the card surface with it.
+      */}
+      <article className="space-y-6" style={brandStyle(ticket.org)}>
         <TicketState ticket={ticket} />
 
         {/*
@@ -109,6 +117,7 @@ export default async function TicketPage({ params }: Props) {
           door rather than as a web page.
         */}
         <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--shadow-raised)]">
+          <div aria-hidden="true" className="h-1 w-full" style={{ backgroundColor: "var(--org-accent)" }} />
           <header className="flex items-start gap-4 border-b border-[var(--line)] p-6">
             <div className="shrink-0 rounded-[var(--radius-tight)] border border-[var(--line-strong)] px-3 py-2 text-center">
               <span className="numeric block text-[28px] leading-none font-bold">{when.day}</span>
@@ -123,7 +132,10 @@ export default async function TicketPage({ params }: Props) {
                   {ticket.event.title}
                 </Link>
               </h1>
-              <p className="text-sm text-[var(--ink-muted)]">{ticket.org.name}</p>
+              <p className="flex items-center gap-1.5 text-sm text-[var(--ink-muted)]">
+                <OrgMark org={ticket.org} size={20} />
+                {ticket.org.name}
+              </p>
             </div>
           </header>
 

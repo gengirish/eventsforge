@@ -27,6 +27,7 @@ under `src/`:
 | Check-in API | `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin`, `api/events/[id]/scanner-pin` |
 | Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/scanner-store.ts` |
 | Refund engine | `src/lib/refunds.ts`, `api/refunds/*`, `api/cron/drain-refunds`, `refund.*` webhook events |
+| Offline refund destination | `api/refunds/[id]/{request-vpa,payout}`, `api/refund-claim`, `/refund/[token]`, `refund-vpa-form.tsx` |
 | Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
 | Ticket transfer | `src/lib/transfers.ts`, `api/transfers/*`, `api/tickets/[id]/transfer`, `/transfer/[claimToken]`, `transfer-panel.tsx`, `ticket-transfer.tsx` |
 | Delivery resend | `api/orders/[id]/resend`, `delivery-panel.tsx`, `resend-button.tsx` |
@@ -322,6 +323,72 @@ rather than returning null, and `buildUpiIntentUri()` guards it. Every component
 URI is percent-encoded — the payee name is organizer-controlled and `am` is what the buyer's app
 pre-fills, so an unencoded `&` in a name is a live attack on the amount.
 
+### Refunding money that never went through the gateway
+
+An order settled outside Razorpay carries a synthesized `manual_…` reference, so
+`isGatewayRefundable()` refuses it and `processRefund()` records the refund as an **offline
+liability**: terminal, not retryable, telling a human to "pay the buyer back through the channel
+that collected it, then mark this refund settled". Neither half of that instruction was possible —
+there was nowhere to record *where* the money should go, and `settleRefund()` matches on
+`razorpayRefundId`, which such a refund never has.
+
+Three functions in `src/lib/refunds.ts` close it, and **none of them moves money**:
+
+```
+requestBuyerVpa()      organizer asks    → mints a tokenised link
+submitBuyerVpa()       the BUYER answers → records a destination
+recordOfflinePayout()  organizer records the transfer they made by hand
+```
+
+**Recording a destination is not a refund.** Nothing here touches `status`, `processedAt`,
+`Order.refundedPaise` or any ticket — that total was bumped when the refund was queued, in the same
+transaction as the void, and stays true whether or not anyone ever types a VPA. This is the mirror
+of the rule the collection side of the same rail already enforces: `claimUpiPayment()` is the buyer
+asserting they paid and mints nothing. Never add a route or cron that turns "a VPA exists" into a
+settled refund.
+
+**The destination comes from the buyer, never the organizer.** An organizer typing a VPA on a
+buyer's behalf records an address the payer never confirmed — precisely the dispute the paper trail
+exists to settle. `submitBuyerVpa()` is the only writer of `buyerVpa`.
+
+**`Refund.buyerVpa` is a third exposure class**, distinct from both org VPA columns:
+`payoutVpa` is ours-to-them and OWNER-only; `collectionVpa` is theirs and printed publicly; this
+one is the *buyer's* PII, shown to the organizer who must pay it and to nobody else.
+
+**The claim link is a higher-value bearer credential than its siblings.** `Ticket.token` and
+`TicketTransfer.claimToken` grant admission; this one decides where a payment lands. Hence a 14-day
+expiry and **submit-once** — a conditional UPDATE on `buyerVpa IS NULL`, so a leaked link cannot
+replace a destination the buyer already gave. A genuine typo is corrected by the organizer calling
+`requestBuyerVpa({ replace: true })`, which mints a fresh token and kills the old one, and which is
+refused outright once `payoutMarkedAt` is set — re-pointing a destination after the money has gone
+records a fiction.
+
+**The buyer route is `POST /api/refund-claim`, deliberately not under `/api/refunds/*`.**
+`src/middleware.ts` protects `/api/refunds(.*)`, and attendees have no accounts. The fix is a path
+outside the prefix, **not** a negative lookahead in the matcher — that file's header records why the
+patterns stay coarse, and the dangerous direction of a drifting exception here is making an
+organizer's refund endpoint public.
+
+`payoutReference` is deliberately **not** validated as a UTR. `normalizeUtr()` enforces the 12
+digits a UPI app returns, and an offline refund is often paid by IMPS or NEFT, whose references are
+neither. A stricter rule pushes organizers into inventing a number to get past the form.
+
+Two DB-level CHECKs back it: `Refund_buyer_vpa_complete` and `Refund_payout_complete` each assert
+that a value and its timestamp are written together, so a later edit cannot destroy the answer to
+"when did the buyer tell us this?".
+
+**Still missing: nothing emails the claim link to the buyer.** `refund-panel.tsx` drives both
+`request-vpa` and `payout` and renders all four states, so the rail is reachable end to end from
+the dashboard — but `requestBuyerVpa()` only *mints* the link, and handing it over is currently
+the organizer's job through some other channel.
+
+That makes the mint a one-shot moment in the UI, and the panel says so at its `justSent` state:
+the token is never read back from the row, so the link can be shown exactly once. An organizer
+who navigates away before copying it recovers only via `requestBuyerVpa({ replace: true })` —
+which mints a fresh token and **clears a destination the buyer may already have given**. Sending
+the link from `src/lib/` through `notify()` is what closes this; until then, treat the copy step
+as load-bearing.
+
 ### Fees and promos
 
 Fee components are stored per order in paise and snapshotted from `Organization` at order
@@ -614,18 +681,35 @@ nobody can use and nobody notices, which is exactly the failure PRODUCTION-HARDE
 records. Until someone claims, the original holder's link keeps working and they can still walk
 in.
 
-Three guards, all decided by Postgres rather than a read-then-write:
+Four guards, all decided by Postgres rather than a read-then-write:
 
 ```
 TicketTransfer_one_pending_per_ticket   PARTIAL unique index on (ticketId) WHERE status='PENDING'
+TicketTransfer_one_claimed_per_ticket   PARTIAL unique index on (ticketId) WHERE status='CLAIMED'
 claim   UPDATE "TicketTransfer" SET status='CLAIMED' WHERE id=$1 AND status='PENDING'
                                                        AND "expiresAt" > now()
+                                                       AND NOT EXISTS (prior CLAIMED for ticket)
 move    UPDATE "Ticket" SET ... WHERE id=$1 AND status='ISSUED' AND "checkedInAt" IS NULL
 ```
 
-The partial index means terminal rows accumulate as history while only one live offer exists.
+The partial indexes mean terminal rows accumulate as history while only one live offer exists.
 The move is re-checked *inside* the transaction because the holder can walk through the door
 between the claim page loading and its submit — a scanned ticket must not then be handed on.
+
+**A ticket may be handed on exactly once.** A → B is allowed; B → C is not. The two partial
+indexes divide the job: PENDING bounds how many offers are *live* (one), CLAIMED bounds how many
+ever *complete* (one). CANCELLED and EXPIRED rows are deliberately left unconstrained — a
+withdrawn or lapsed offer must not consume the single transfer a holder gets, or one mistyped
+address would strand the seat for good, which is the same class of permanent burn that
+`Order_org_utr_unique` inflicts when a rejected UPI claim leaves its reference in place.
+
+`initiateTransfer()` counts CLAIMED rows and refuses with `ALREADY_TRANSFERRED`, but **that read
+is ergonomics, not the guard.** The `NOT EXISTS` conjunct on the claim latch is what stops an
+offer raised *before* this rule shipped: such a row is still PENDING and still claimable, and no
+check at initiation can retroactively void it. `tests/unit/transfers.test.ts` reproduces exactly
+that state by inserting the row directly, and separately forges a second CLAIMED row to assert
+the index itself is armed — without which every application check still passes and the rule
+quietly becomes advisory.
 
 **The incoming holder re-answers the per-ticket questions, and their answers replace the
 outgoing holder's.** A t-shirt size belonging to somebody who is not coming is merely wrong; an
@@ -656,9 +740,13 @@ to the person the transfer had just taken it from, and did it again on every pre
 Nothing about the send may fall back to the buyer: a transferred ticket with no holder address is
 a **delivery failure** naming the ticket, not a copy to `buyerEmail`.
 
-The holder rule is read from `Ticket.attendeeEmail` rather than from the `TicketTransfer` row,
-because a ticket handed on twice (A → B → C) has two `CLAIMED` rows and the first one found names
-somebody who no longer holds anything.
+The holder rule is read from `Ticket.attendeeEmail` rather than from the `TicketTransfer` row.
+It was written when a ticket could chain A → B → C and carry two `CLAIMED` rows, the first of
+which named somebody who no longer held anything. One transfer per ticket makes that particular
+case unreachable — **do not now "simplify" it back to reading the transfer row.** `attendeeEmail`
+is the column the claim actually writes and the one the door and the manifest read; sourcing the
+holder from anywhere else reintroduces two places that can disagree, and the failure mode is
+mailing a live bearer token to the wrong person.
 
 **The one gap left is the name at the door.** `ManifestTicketDto.name` is snapshotted when the
 manifest is cut, so `manifest/delta` now carries **renames** as well as revocations and the
@@ -740,7 +828,7 @@ Four surfaces shipped with unit tests only and **no Playwright spec at all**:
 
 | Surface | Unit coverage | E2E |
 |---|---|---|
-| Ticket transfer | `transfers.test.ts` (17; 13 DB-gated) | none |
+| Ticket transfer | `transfers.test.ts` (22; 18 DB-gated) | none |
 | Delivery resend | `ticket-delivery.test.ts` (8) | none |
 | Order search / filters | none | none |
 | `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |

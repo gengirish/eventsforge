@@ -216,6 +216,19 @@ export const orgUpdateSchema = z
      * column only ever affects the next `POST /api/events`.
      */
     defaultPaymentMode: paymentModeSchema.optional(),
+    /**
+     * `Organization.brandColor` — mirrors the DB CHECK exactly (`^#[0-9a-fA-F]{6}$` or NULL),
+     * so a value this schema accepts can never fail the constraint at the database. `""` and
+     * `null` both clear it via `nullable()` in the route, same as every other optional text
+     * field on this schema.
+     */
+    brandColor: z
+      .union([
+        z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, "Use a 6-digit hex colour like #1F6FEB"),
+        z.literal(""),
+      ])
+      .optional()
+      .nullable(),
   })
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
 
@@ -465,6 +478,14 @@ export const checkoutHoldSchema = z.object({
     .max(1000)
     .optional(),
   promoCode: z.string().trim().max(64).optional().nullable(),
+  /**
+   * Consent to be told about FUTURE events — `NotificationPreference.marketingOptIn`, written
+   * by `recordMarketingConsent()` in `src/lib/notifications.ts`. Defaults **false** and must
+   * never be derived from any other field on this cart: a pre-ticked box, or one inferred from
+   * `whatsappOptIn`-shaped fields elsewhere, is not consent under the DPDP Act. The checkbox
+   * that sets this is the only thing that may.
+   */
+  marketingOptIn: z.boolean().default(false),
 });
 
 export type CheckoutHoldInput = z.infer<typeof checkoutHoldSchema>;
@@ -582,6 +603,26 @@ export const ticketCheckinSchema = z
   });
 
 export type TicketCheckinInput = z.infer<typeof ticketCheckinSchema>;
+
+/**
+ * `POST /api/coupons/[id]/redeem`. Mirrors `ticketCheckinSchema` exactly, field for field —
+ * same authorization dependency (`requireScannerAccess(eventId)` needs `eventId` out of the
+ * body before it can decide access), same "exactly one of a scanned payload or a typed
+ * fallback" shape. The URL `[id]` alone is never trusted as authorization for a redemption,
+ * same as it is not for a check-in.
+ */
+export const mealCouponRedeemSchema = z
+  .object({
+    eventId: z.string().min(1, "Event is required"),
+    qr: z.string().trim().min(1).max(500).optional(),
+    code: z.string().trim().min(1).max(64).optional(),
+  })
+  .refine((v) => Boolean(v.qr) || Boolean(v.code), {
+    message: "Provide a scanned QR payload or a coupon code",
+    path: ["qr"],
+  });
+
+export type MealCouponRedeemInput = z.infer<typeof mealCouponRedeemSchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Refunds — PLAN-REFUNDS-SCANNER.md §R4
@@ -732,6 +773,27 @@ export const orderListQuerySchema = z.object({
 
 export type OrderListQuery = z.infer<typeof orderListQuerySchema>;
 
+/**
+ * `GET /api/orders/stats`. Every filter optional; `eventId` narrows to one event, `from`/`to`
+ * bound `Order.createdAt`. Unlike `orderListQuerySchema` this is a MANAGER+ reporting screen,
+ * not a query string a stray browser paste can corrupt, so a bad value 400s rather than
+ * silently narrowing nothing.
+ */
+export const orderStatsQuerySchema = z.object({
+  eventId: z.string().trim().min(1).max(64).optional(),
+  from: isoDateTimeSchema.optional(),
+  to: isoDateTimeSchema.optional(),
+});
+
+export type OrderStatsQuery = z.infer<typeof orderStatsQuerySchema>;
+
+/** `GET /api/orders/export`. `type` decides which set of statuses is streamed as CSV. */
+export const orderExportQuerySchema = z.object({
+  type: z.enum(["leads", "paid"]),
+});
+
+export type OrderExportQuery = z.infer<typeof orderExportQuerySchema>;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Ticket transfers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -793,3 +855,45 @@ export const transferClaimSchema = z.object({
   answers: z.unknown().optional(),
 });
 export type TransferClaimInput = z.infer<typeof transferClaimSchema>;
+
+/**
+ * Offline refunds — the organizer asking, and the buyer answering.
+ *
+ * `replace` is opt-in and never defaulted true: overwriting a destination the buyer has already
+ * given is a deliberate correction, not something a repeated click should do.
+ */
+export const refundRequestVpaSchema = z.object({
+  replace: z.boolean().optional(),
+});
+export type RefundRequestVpaInput = z.infer<typeof refundRequestVpaSchema>;
+
+/**
+ * The buyer's own submission. The VPA rule is `isValidVpa()`'s pattern, lower-cased exactly as
+ * `payoutVpa` and `collectionVpa` are — three places storing a UPI address must agree on what one
+ * looks like, or an address accepted on one screen is refused on another.
+ */
+export const buyerVpaSubmitSchema = z.object({
+  claimToken: z.string().trim().min(20, "Invalid refund link").max(200, "Invalid refund link"),
+  vpa: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/, "Use a UPI id like name@bank"),
+});
+export type BuyerVpaSubmitInput = z.infer<typeof buyerVpaSubmitSchema>;
+
+/**
+ * The reference for a transfer the organizer made by hand.
+ *
+ * Deliberately NOT the 12-digit UTR rule `normalizeUtr()` enforces on the collection side: an
+ * offline refund is often paid by IMPS or NEFT, whose references are neither 12 characters nor all
+ * digits. A stricter rule here would push organizers into inventing a number to get past the form.
+ */
+export const refundPayoutSchema = z.object({
+  payoutReference: z
+    .string()
+    .trim()
+    .min(1, "Enter the reference your bank or UPI app gave you")
+    .max(128, "That reference is too long"),
+});
+export type RefundPayoutInput = z.infer<typeof refundPayoutSchema>;

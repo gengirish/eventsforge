@@ -3,6 +3,7 @@ import { Prisma, type FeeBearer, type OrderStatus, type PaymentMode } from "@pri
 import { prisma } from "@/lib/prisma";
 import { HOLD_TTL_MINUTES, VPA_HOLD_TTL_MINUTES } from "@/lib/constants";
 import { buildUpiIntentUri, isValidVpa, normalizeUtr } from "@/lib/upi";
+import { buildMealCouponRows } from "@/lib/meal-coupons";
 import {
   consumeHold,
   releaseHold,
@@ -80,10 +81,17 @@ import { createRazorpayOrder, getRazorpayKeyId, isRazorpayConfigured } from "@/l
  *
  *     1. claim  — one conditional UPDATE on "Order"
  *     2. mint   — ONE bulk createMany of "Ticket"
+ *    2b. meals  — ONE bulk createMany of "MealCoupon", only when a tier includes a meal
  *     3. answers— persistAnswers (a loop of upserts, deliberately *before* the tier lock)
  *     4. consumeHold(holdId, tx)  ← LAST
  *
- * Every row those four statements write is computed **before** the transaction opens: ticket
+ * Step 2b is transactional with the mint on purpose: issuing coupons after the commit would let
+ * a crash in between leave a valid ticket whose coupon does not exist, and the person that fails
+ * is a legitimate diner turned away at a counter. It adds no I/O and is skipped entirely when no
+ * tier on the order includes a meal, so the ordinary order issues exactly the statements it
+ * always has.
+ *
+ * Every row those statements write is computed **before** the transaction opens: ticket
  * ids, tokens, codes and the full `RegistrationAnswer` row set are all built up front, which is
  * why `buildAnswerRows()` is pure and why ticket ids are generated in application code rather
  * than read back from the database. No QR, no PDF, no HTTP, no email, no blob upload appears
@@ -1213,7 +1221,8 @@ type LoadedOrder = Prisma.OrderGetPayload<{ select: typeof ORDER_SELECT }>;
  *
  * ── The order of writes, which is not negotiable ──────────────────────────────
  *
- *     claim → mint (one createMany) → persistAnswers → consumeHold(tx)  ← last
+ *     claim → mint (one createMany) → meal coupons (one createMany) → persistAnswers
+ *           → consumeHold(tx)  ← last
  *
  * `consumeHold()` takes the `TicketType` row locks and holds them until this transaction
  * commits, blocking every concurrent buyer on those tiers for the duration. It goes last, and
@@ -1355,6 +1364,35 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
     mintedPerTier.set(row.ticketTypeId, (mintedPerTier.get(row.ticketTypeId) ?? 0) + 1);
   }
 
+  /**
+   * Meal coupons, resolved and built here — outside the transaction, like every other row it
+   * writes.
+   *
+   * This read is deliberately NOT folded into the transaction body. It is one extra round trip
+   * before anything is locked, which costs a buyer a few milliseconds; the same query inside the
+   * body would run while this transaction holds the `TicketType` row locks, and the lock-window
+   * note in BLUEPRINT.md §4.2 is explicit that everything in there blocks every concurrent buyer
+   * on those tiers.
+   *
+   * `includesMeal` is read at mint time and never again. A tier un-ticked tomorrow must not
+   * retract a coupon already issued — the same snapshot discipline `OrderItem` applies to price,
+   * and the reason `MealCoupon` stores no tier reference of its own.
+   */
+  const mealTiers = await prisma.ticketType.findMany({
+    where: { id: { in: [...mintedPerTier.keys()] }, includesMeal: true },
+    select: { id: true },
+  });
+  const mealCouponRows = buildMealCouponRows({
+    orgId: order.orgId,
+    eventId: order.eventId,
+    tickets: ticketRows.map((t) => ({
+      ticketId: t.id,
+      ticketTypeId: t.ticketTypeId,
+      ticketCode: t.code,
+    })),
+    mealTierIds: new Set(mealTiers.map((t) => t.id)),
+  });
+
   const holdId = order.hold.id;
 
   /**
@@ -1399,6 +1437,18 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
       // 2. Mint. ONE bulk insert — a loop of inserts here is what the lock-window note in
       //    BLUEPRINT.md §4.2 explicitly forbids.
       await tx.ticket.createMany({ data: ticketRows });
+
+      // 2b. Meal coupons. ONE more bulk insert, and transactional with the mint ON PURPOSE.
+      //     Issuing them after the commit (in `fulfillOrder()`, where delivery lives) would let a
+      //     crash in between leave a valid ticket whose meal coupon does not exist — and the
+      //     person that fails is a legitimate diner being turned away at a counter, with nothing
+      //     in the data to show they were owed anything.
+      //
+      //     Skipped entirely when no tier on the order includes a meal, so the overwhelming
+      //     majority of orders issue the exact same statements they always have.
+      if (mealCouponRows.length > 0) {
+        await tx.mealCoupon.createMany({ data: mealCouponRows });
+      }
 
       // 3. Answers. A loop of upserts, and therefore deliberately placed *before* the tier
       //    lock is taken rather than after it.

@@ -3,9 +3,11 @@ import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireScannerAccess, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getSigningKeys, manifestHmacFor } from "@/lib/tickets";
+import { manifestHmacForMeal } from "@/lib/meal-coupons";
 import { firstIssueMessage, manifestDeltaQuerySchema } from "@/lib/validations";
 import type {
   EventManifestDeltaDto,
+  ManifestMealDto,
   ManifestRevocationDto,
   ManifestTicketDto,
 } from "@/app/api/_dto";
@@ -89,7 +91,13 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
       status: "ISSUED",
       transfers: { some: { status: "CLAIMED", claimedAt: { gt: since } } },
     },
-    select: { id: true, code: true, attendeeName: true, ticketType: { select: { name: true } } },
+    select: {
+      id: true,
+      code: true,
+      attendeeName: true,
+      ticketType: { select: { name: true } },
+      mealCoupons: { select: { id: true, code: true } },
+    },
     orderBy: { id: "asc" },
     take: DELTA_LIMIT,
   });
@@ -114,7 +122,13 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
    */
   const addedRows = await prisma.ticket.findMany({
     where: { eventId, status: "ISSUED", createdAt: { gt: since } },
-    select: { id: true, code: true, attendeeName: true, ticketType: { select: { name: true } } },
+    select: {
+      id: true,
+      code: true,
+      attendeeName: true,
+      ticketType: { select: { name: true } },
+      mealCoupons: { select: { id: true, code: true } },
+    },
     orderBy: { id: "asc" },
     take: DELTA_LIMIT,
   });
@@ -127,8 +141,53 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     tierName: t.ticketType.name,
   }));
 
+  /*
+   * Meal coupons — the `MealCoupon` analogue of `added`/`renamed`/`revoked` above.
+   *
+   * `mealsAdded` covers both a genuinely new ticket's coupon (mirrors `added`) and a renamed
+   * ticket's coupon whose `name` snapshot just went stale the same way the ticket's did (mirrors
+   * `renamed`) — a single upsert-by-`couponId` list, same shape as `ManifestMealDto` on the
+   * parent manifest, so the scanner's merge code needs no second case.
+   */
+  const mealsAdded: ManifestMealDto[] = [...addedRows, ...renamedRows].flatMap((t) =>
+    t.mealCoupons.map((coupon) => ({
+      couponId: coupon.id,
+      code: coupon.code,
+      ticketId: t.id,
+      name: t.attendeeName,
+      hmac: manifestHmacForMeal(coupon.id, signingKey.version),
+    }))
+  );
+
+  /*
+   * Coupons collected since `since` — mirrors `revoked` for tickets. A coupon redeemed at one
+   * food stall must show as gone at every other stall's cached manifest within seconds of
+   * reconnecting, the same stale-cache problem `revoked` exists to shorten for a refunded ticket.
+   */
+  const redeemedRows = await prisma.mealCoupon.findMany({
+    where: { eventId, redeemedAt: { gt: since } },
+    select: { id: true, redeemedAt: true },
+    orderBy: { redeemedAt: "asc" },
+    take: DELTA_LIMIT,
+  });
+  // `redeemedAt: { gt: since }` guarantees every row here has a non-null `redeemedAt` — the
+  // `!` documents that filter rather than working around a real possibility of null.
+  const redeemed = redeemedRows.map((c) => ({
+    couponId: c.id,
+    redeemedAt: c.redeemedAt!.toISOString(),
+  }));
+
   const issuedAt = new Date().toISOString();
-  const unsigned = { eventId, keyVersion: signingKey.version, issuedAt, added, revoked, renamed };
+  const unsigned = {
+    eventId,
+    keyVersion: signingKey.version,
+    issuedAt,
+    added,
+    revoked,
+    renamed,
+    mealsAdded,
+    redeemed,
+  };
 
   return apiOk<EventManifestDeltaDto>({
     ...unsigned,

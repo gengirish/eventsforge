@@ -43,6 +43,10 @@ const DEAD: Record<
     title: "This ticket is no longer available",
     body: "It has been refunded, or it was already scanned at the door. Nothing was transferred, and there is nothing to claim.",
   },
+  ALREADY_TRANSFERRED: {
+    title: "This ticket has already been passed on",
+    body: "A ticket can only be transferred once, and this one has been transferred already — so this offer can no longer be claimed. Nothing has changed for whoever holds it now. If the ticket was meant to reach you, ask the person who bought it to sort it out with them directly.",
+  },
   // Unreachable from loadClaim — kept so a new reason cannot be added without a message.
   NOT_FOUND: { title: "This transfer link is not valid", body: "Check the link in your email." },
   FORM_INVALID: { title: "Something needs fixing", body: "Please try again." },

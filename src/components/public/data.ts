@@ -54,6 +54,7 @@ const ORG_SELECT = {
   slug: true,
   about: true,
   logoUrl: true,
+  brandColor: true,
   website: true,
   verified: true,
 } satisfies Prisma.OrganizationSelect;

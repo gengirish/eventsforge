@@ -18,6 +18,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 const state = vi.hoisted(() => ({
+  /** Meal coupons the fake Prisma should return. Empty unless a case opts in. */
+  mealCoupons: [] as { id: string; code: string; ticketId: string }[],
   captured: [] as {
     /** Who `notify()` was asked to send to — the assertion the transfer tests turn on. */
     to: string;
@@ -76,6 +78,15 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     ticket: {
       findMany: vi.fn(async () => state.tickets),
+    },
+    // `deliverOrder()` looks up meal coupons to decide whether a second QR belongs in the email.
+    // Empty by default so every pre-existing case in this file describes an order with no meal —
+    // which is what they were written against. A case that wants one pushes onto
+    // `state.mealCoupons` first.
+    mealCoupon: {
+      findMany: vi.fn(async () =>
+        state.mealCoupons.filter((c) => state.tickets.some((t) => t.id === c.ticketId))
+      ),
     },
     event: {
       findUnique: vi.fn(async () => ({
@@ -307,7 +318,10 @@ describe("deliverOrder — the QR travels in the email", () => {
   it("carries the ticket label in alt text for a blocked image", async () => {
     // When images are off, alt text is what the attendee reads out at the door.
     const sent = await deliver(null);
-    expect(sent.html).toContain("alt=\"QR code for Asha Menon");
+    // "Entry", not a bare "QR code": an order can now carry a second QR for a meal coupon, and
+    // with images off the alt text is the only thing telling the attendee which one they are
+    // being asked for. `meal-coupons` added the distinction; this assertion pins it.
+    expect(sent.html).toContain("alt=\"Entry QR code for Asha Menon");
   });
 
   it("omits the QR for a ticket that has changed hands", async () => {

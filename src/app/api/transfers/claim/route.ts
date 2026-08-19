@@ -28,6 +28,7 @@ const FAILURE_STATUS: Record<ClaimFailureReason, number> = {
   EXPIRED: 410,
   TICKET_UNAVAILABLE: 409,
   FORM_INVALID: 400,
+  ALREADY_TRANSFERRED: 409,
 };
 
 export type TransferClaimErrorDto = {

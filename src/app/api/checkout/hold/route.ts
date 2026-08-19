@@ -10,6 +10,7 @@ import {
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { checkoutHoldSchema, firstIssueMessage } from "@/lib/validations";
 import type { TierAvailability } from "@/lib/inventory";
+import { recordMarketingConsent } from "@/lib/notifications";
 
 /**
  * POST /api/checkout/hold — reserve seats and open a PENDING order.
@@ -121,6 +122,17 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     return apiError(firstIssueMessage(parsed.error), 400);
   }
   const input = parsed.data;
+
+  // Marketing consent is recorded independent of whether the cart itself can be honoured — a
+  // sold-out tier does not un-say what the buyer just told us about future events. `optIn` is
+  // exactly `input.marketingOptIn` (default false), never inferred from anything else on the
+  // cart. `recordMarketingConsent()` never throws — it reports `{ ok: false }` on its own
+  // failures — so this cannot turn a marketing-consent write into a failed checkout.
+  await recordMarketingConsent({
+    email: input.buyer.email,
+    phone: input.buyer.phone ?? null,
+    optIn: input.marketingOptIn,
+  });
 
   const result = await createPendingOrder({
     eventId: input.eventId,

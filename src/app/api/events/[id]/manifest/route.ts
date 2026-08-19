@@ -3,8 +3,9 @@ import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireScannerAccess, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getSigningKeys, manifestHmacFor } from "@/lib/tickets";
+import { manifestHmacForMeal } from "@/lib/meal-coupons";
 import { firstIssueMessage, manifestQuerySchema } from "@/lib/validations";
-import type { EventManifestDto, ManifestTicketDto } from "@/app/api/_dto";
+import type { EventManifestDto, ManifestMealDto, ManifestTicketDto } from "@/app/api/_dto";
 
 /**
  * GET /api/events/[id]/manifest — the scanner's offline verification set.
@@ -43,6 +44,9 @@ const MANIFEST_TICKET_SELECT = {
   code: true,
   attendeeName: true,
   ticketType: { select: { name: true } },
+  // One meal coupon per ticket at most (`MealCoupon_ticketId_key`) — only tickets on a tier with
+  // `includesMeal` ever have one, so this is empty for most rows.
+  mealCoupons: { select: { id: true, code: true } },
 } as const;
 
 export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Response> => {
@@ -88,6 +92,18 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     tierName: ticket.ticketType.name,
   }));
 
+  // Scoped to the same page of tickets as `tickets` above — a scanner paging through
+  // `nextCursor` accumulates both lists across pages exactly as it already does for `tickets`.
+  const meals: ManifestMealDto[] = page.flatMap((ticket) =>
+    ticket.mealCoupons.map((coupon) => ({
+      couponId: coupon.id,
+      code: coupon.code,
+      ticketId: ticket.id,
+      name: ticket.attendeeName,
+      hmac: manifestHmacForMeal(coupon.id, signingKey.version),
+    }))
+  );
+
   const issuedAt = new Date().toISOString();
   const unsigned = {
     eventId,
@@ -95,6 +111,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     issuedAt,
     ttlSeconds: MANIFEST_TTL_SECONDS,
     tickets,
+    meals,
     nextCursor,
   };
 

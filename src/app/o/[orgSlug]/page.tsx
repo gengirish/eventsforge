@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { BadgeCheck } from "lucide-react";
+import { brandStyle } from "@/components/brand";
 import { loadOrgProfile } from "@/components/public/data";
 import { EventGrid } from "@/components/public/event-card";
 import { absoluteUrl } from "@/components/public/model";
+import { OrgMark } from "@/components/public/org-mark";
 import { PublicShell } from "@/components/public/site-chrome";
 import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE } from "@/lib/constants";
 
@@ -70,11 +72,23 @@ export default async function OrgPage({ params }: Props) {
 
   return (
     <PublicShell>
-      <div className="space-y-16">
+      {/*
+        The organizer's accent colour, as a custom property on this wrapper — never a Tailwind
+        class built from data (`src/components/brand.ts`). Everything below that wants it reads
+        `var(--org-accent)`, and it never sets body text or a surface: only the logo ring and the
+        thin identity bar under the masthead.
+      */}
+      <div className="space-y-16" style={brandStyle(org)}>
         {/* The organizer's name is the page. Set at display scale on an ink rule so a profile
             reads as a masthead rather than as a section heading on a listings page. */}
         <header className="space-y-3 border-b border-[var(--line)] pb-8">
-          <h1 className="flex flex-wrap items-baseline gap-x-3 gap-y-2 text-[clamp(2rem,6vw,3.5rem)] leading-[1.02] tracking-[-0.03em] text-balance [overflow-wrap:anywhere]">
+          <div
+            aria-hidden="true"
+            className="h-1 w-16 rounded-[var(--radius-pill)]"
+            style={{ backgroundColor: "var(--org-accent)" }}
+          />
+          <h1 className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[clamp(2rem,6vw,3.5rem)] leading-[1.02] tracking-[-0.03em] text-balance [overflow-wrap:anywhere]">
+            <OrgMark org={org} size={48} />
             {org.name}
             {org.verified ? (
               <span className="label-caps inline-flex items-center gap-1.5 rounded-[var(--radius-tight)] border border-[var(--positive)] px-2 py-1 text-[var(--positive)]">

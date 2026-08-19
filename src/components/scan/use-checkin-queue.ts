@@ -3,21 +3,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   acknowledgeRejection,
+  countLocal,
   enqueueCheckin,
+  enqueueRedemption,
   findLocalCheckin,
+  findLocalRedemption,
   listQueue,
   listRejections,
   markQueued,
   pendingCount,
   purgeSent,
+  queueKind,
   type CheckinMode,
   type QueuedCheckin,
 } from "@/lib/scanner-store";
 import { authHeaders, type ScannerSession } from "@/components/scan/session";
 
 /**
- * Owns the check-in queue: records every scan locally, then drains to the server whenever the
+ * Owns the scanner's queue: records every scan locally, then drains to the server whenever the
  * network allows.
+ *
+ * **One queue, two latches.** A door check-in and a meal redemption are the same shape of fact —
+ * a one-shot conditional UPDATE that answers 409 with when and by whom — so they share this
+ * queue, this drain and this retention policy. A second queue would be a second place to get
+ * the record-before-send ordering right, and the one that got it wrong would be discovered at a
+ * food counter with no signal.
  *
  * ── The ordering that matters ────────────────────────────────────────────────
  *
@@ -52,6 +62,8 @@ export type QueueState = {
   draining: boolean;
   online: boolean;
   rejections: QueuedCheckin[];
+  /** Meals this device has recorded. Shown as "served from this phone", never as "remaining". */
+  mealsServed: number;
 };
 
 /**
@@ -70,6 +82,7 @@ export function useCheckinQueue(session: ScannerSession | null) {
     draining: false,
     online: true,
     rejections: [],
+    mealsServed: 0,
   });
   // Guards against two drains overlapping — the online listener and the interval can fire
   // together, and a double drain doubles the requests for no benefit.
@@ -77,11 +90,12 @@ export function useCheckinQueue(session: ScannerSession | null) {
 
   const refresh = useCallback(async () => {
     if (!session) return;
-    const [pending, rejections] = await Promise.all([
+    const [pending, rejections, mealsServed] = await Promise.all([
       pendingCount(session.eventId),
       listRejections(session.eventId),
+      countLocal(session.eventId, "meal"),
     ]);
-    setState((s) => ({ ...s, pending, rejections }));
+    setState((s) => ({ ...s, pending, rejections, mealsServed }));
   }, [session]);
 
   /**
@@ -97,7 +111,22 @@ export function useCheckinQueue(session: ScannerSession | null) {
           ? { eventId: entry.eventId, code: entry.code }
           : { eventId: entry.eventId, qr: entry.qr };
 
-      const res = await fetch(`/api/tickets/${encodeURIComponent(entry.ticketId)}/checkin`, {
+      /*
+       * Two endpoints, one drain. Both are the same conditional UPDATE behind the same
+       * `requireScannerAccess()`, so everything below — 409 is success, 403 is permanent, 5xx
+       * stays pending — is identical for either.
+       *
+       * The subject is **the coupon** for a meal, not the ticket it hangs off. Posting
+       * `entry.ticketId` to the coupon route would 404 on every redemption in the queue, and the
+       * drain would report it as a permanent refusal: a whole service's meals marked failed and
+       * paraded in front of staff as "served on a coupon the server refused".
+       */
+      const url =
+        queueKind(entry) === "meal"
+          ? `/api/coupons/${encodeURIComponent(entry.couponId ?? "")}/redeem`
+          : `/api/tickets/${encodeURIComponent(entry.ticketId)}/checkin`;
+
+      const res = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders(session_) },
         body: JSON.stringify(body),
@@ -108,15 +137,38 @@ export function useCheckinQueue(session: ScannerSession | null) {
 
       if (res.ok) {
         await markQueued(entry.id, { status: "sent", attempts: entry.attempts + 1 });
-        return { kind: "confirmed", checkedInAt: payload?.data?.checkedInAt ?? entry.scannedAt };
+        // `checkedInAt` from the door route, `redeemedAt` from the redeem route — the server's
+        // clock beats this phone's, which may be minutes out and is what a dispute gets settled
+        // against later.
+        return {
+          kind: "confirmed",
+          checkedInAt: payload?.data?.checkedInAt ?? payload?.data?.redeemedAt ?? entry.scannedAt,
+        };
       }
 
       if (res.status === 409) {
-        // Already checked in — very often this same entry on a previous drain. The person is
-        // admitted either way, so the queue's job is done and this is `sent`, not `failed`.
-        // The *when* and *by whom* are kept because that is what settles a dispute at the door.
-        const alreadyCheckedInAt: string | null = payload?.alreadyCheckedInAt ?? null;
-        const by: string = payload?.by ?? "a scanner";
+        /*
+         * Already checked in — or already redeemed; the two are the same fact about the same
+         * kind of latch. Very often it is this same entry on a previous drain. The person was
+         * admitted (or fed) either way, so the queue's job is done and this is `sent`, not
+         * `failed`. Marking it failed would retry a correct server answer forever *and* put a
+         * working system in front of staff as an incident.
+         *
+         * The *when* and *by whom* are kept because that is what settles a dispute at a door or
+         * a counter. Both key spellings are read: the check-in route answers
+         * `alreadyCheckedInAt` and the redeem route is another agent's file — a missing time
+         * degrades the amber card from "collected at 19:42 by Priya" to "already collected",
+         * which is a worse card but not a wrong one, and it must not degrade to a crash.
+         */
+        const alreadyCheckedInAt: string | null =
+          payload?.alreadyCheckedInAt ??
+          payload?.alreadyRedeemedAt ??
+          payload?.redeemedAt ??
+          payload?.data?.alreadyRedeemedAt ??
+          payload?.data?.redeemedAt ??
+          null;
+        const by: string =
+          payload?.by ?? payload?.redeemedBy ?? payload?.data?.by ?? "a scanner";
         await markQueued(entry.id, {
           status: "sent",
           attempts: entry.attempts + 1,
@@ -188,24 +240,21 @@ export function useCheckinQueue(session: ScannerSession | null) {
   }, [session, refresh, send]);
 
   /**
-   * Record a scan, then give the server a brief chance to overrule the local verdict.
+   * Make the entry durable, then give the server a brief chance to overrule the local verdict.
    *
-   * The local manifest check knows whether a ticket is *real*; only the server knows whether it
-   * has already been used, because check-in state is not in the manifest and cannot be. So the
-   * screen asks — but with a hard deadline, because the alternative is a door that stops moving
-   * whenever the wifi does.
+   * `write` runs **first and unconditionally** — before the online check, before any fetch.
+   * That ordering is the whole durability guarantee, which is why it lives in one function and
+   * both kinds of scan are handed to it rather than each repeating the rule and one of them
+   * eventually not.
    */
-  const record = useCallback(
-    async (input: {
-      ticketId: string;
-      mode: CheckinMode;
-      qr?: string;
-      code?: string;
-      name?: string;
-    }): Promise<ServerVerdict> => {
+  const submit = useCallback(
+    async (
+      eventId: string,
+      write: (eventId: string) => Promise<QueuedCheckin>
+    ): Promise<ServerVerdict> => {
       if (!session) return { kind: "queued" };
 
-      const entry = await enqueueCheckin({ eventId: session.eventId, ...input });
+      const entry = await write(eventId);
       void refresh();
 
       // Every path that returns `queued` is a path where the screen is about to show green on
@@ -237,11 +286,66 @@ export function useCheckinQueue(session: ScannerSession | null) {
     [session, refresh, send]
   );
 
+  /**
+   * Record a check-in.
+   *
+   * The local manifest check knows whether a ticket is *real*; only the server knows whether it
+   * has already been used, because check-in state is not in the manifest and cannot be. So the
+   * screen asks — but with a hard deadline, because the alternative is a door that stops moving
+   * whenever the wifi does.
+   */
+  const record = useCallback(
+    async (input: {
+      ticketId: string;
+      mode: CheckinMode;
+      qr?: string;
+      code?: string;
+      name?: string;
+    }): Promise<ServerVerdict> => {
+      if (!session) return { kind: "queued" };
+      return submit(session.eventId, (eventId) => enqueueCheckin({ eventId, ...input }));
+    },
+    [session, submit]
+  );
+
+  /**
+   * Record a meal redemption, through exactly the same discipline.
+   *
+   * Not a second implementation: a food counter's phone dies mid-request for the same reasons a
+   * door's does, and "it's only a coupon" is how a service ends with no record of who was fed.
+   * Everything after the write — the offline short-circuit, the 900 ms server window, the
+   * `admittedLocally` flag that decides whether a later refusal is reported as "we handed one
+   * over on this" — is shared with check-in.
+   */
+  const recordRedemption = useCallback(
+    async (input: {
+      couponId: string;
+      ticketId: string;
+      mode: CheckinMode;
+      qr?: string;
+      code?: string;
+      name?: string;
+    }): Promise<ServerVerdict> => {
+      if (!session) return { kind: "queued" };
+      return submit(session.eventId, (eventId) => enqueueRedemption({ eventId, ...input }));
+    },
+    [session, submit]
+  );
+
   /** Has this device already recorded this ticket? The offline half of duplicate detection. */
   const localDuplicate = useCallback(
     async (ticketId: string) => {
       if (!session) return null;
       return findLocalCheckin(session.eventId, ticketId);
+    },
+    [session]
+  );
+
+  /** The same question about a coupon, keyed on the coupon so a door scan cannot answer it. */
+  const localRedemption = useCallback(
+    async (couponId: string) => {
+      if (!session) return null;
+      return findLocalRedemption(session.eventId, couponId);
     },
     [session]
   );
@@ -290,5 +394,14 @@ export function useCheckinQueue(session: ScannerSession | null) {
     };
   }, [refresh, drain]);
 
-  return { ...state, record, drain, refresh, localDuplicate, dismissRejection };
+  return {
+    ...state,
+    record,
+    recordRedemption,
+    drain,
+    refresh,
+    localDuplicate,
+    localRedemption,
+    dismissRejection,
+  };
 }

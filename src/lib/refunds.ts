@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Prisma, type FeeBearer, type OrderStatus, type RefundStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
@@ -9,6 +10,7 @@ import {
 } from "@/lib/inventory";
 import { isGatewayRefundable } from "@/lib/checkout";
 import { createRazorpayRefund } from "@/lib/razorpay";
+import { isValidVpa } from "@/lib/upi";
 
 /**
  * Refunds. BLUEPRINT.md §4.4 and §4.6; PLAN-REFUNDS-SCANNER.md R2 and its RESOLVED decisions.
@@ -1737,6 +1739,303 @@ export async function getOrderRefundSummary(
       retainedAfterPaise: Math.max(0, order.platformFeePaise - alreadyReturnedPaise),
     },
     refunds: refunds.map(toQueuedRefund),
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Offline refunds — where the money goes, and whether it went
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * An order settled outside Razorpay cannot be refunded through it. `processRefund()` says exactly
+ * that and tells the organizer to "pay the buyer back through the channel that collected it, then
+ * mark this refund settled" — and until now neither half of that instruction was possible. There
+ * was nowhere to record where the money should go, and `settleRefund()` matches on
+ * `razorpayRefundId`, which an offline refund never has.
+ *
+ * Three functions close it, and none of them moves money:
+ *
+ *   requestBuyerVpa()      organizer asks; mints a tokenised link
+ *   submitBuyerVpa()       the BUYER answers; records a destination
+ *   recordOfflinePayout()  organizer records the transfer they made by hand
+ *
+ * **Recording a destination is not a refund.** Nothing here touches `status`, `processedAt`,
+ * `Order.refundedPaise` or any ticket. That total was bumped when the refund was queued, in the
+ * same transaction as the void, and it stays true whether or not anyone ever types a VPA. This is
+ * the mirror of the rule the collection side of this rail already enforces — `claimUpiPayment()`
+ * is the buyer asserting they paid and mints nothing; `verifyUpiPayment()` is the only path to a
+ * ticket. Here the asymmetry runs the other way (the buyer asserts *where*, and a human moves it)
+ * but the shape is the same and for the same reason. Never add a route or cron that turns "a VPA
+ * exists" into a settled refund.
+ *
+ * **The destination comes from the buyer, never from the organizer.** An organizer typing a VPA on
+ * a buyer's behalf records a destination the payer never confirmed, which is precisely the dispute
+ * this paper trail exists to settle.
+ */
+
+/** How long a claim link stays open. Longer than a transfer offer, which is clamped to the event:
+ *  a refund has no such deadline, and expiring it aggressively only means re-issuing it. */
+export const VPA_CLAIM_TTL_DAYS = 14;
+
+export type OfflineRefundFailureReason =
+  | "NOT_FOUND"
+  | "GATEWAY_REFUND"
+  | "ALREADY_COLLECTED"
+  | "ALREADY_PAID"
+  | "EXPIRED"
+  | "ALREADY_SUBMITTED"
+  | "INVALID_VPA"
+  | "ALREADY_MARKED"
+  | "NO_DESTINATION"
+  | "INVALID_REFERENCE";
+
+export type RequestBuyerVpaResult =
+  | { ok: true; refundId: string; claimToken: string; expiresAt: Date; replaced: boolean }
+  | {
+      ok: false;
+      reason: "NOT_FOUND" | "GATEWAY_REFUND" | "ALREADY_COLLECTED" | "ALREADY_PAID";
+      message: string;
+    };
+
+export type SubmitBuyerVpaResult =
+  | { ok: true; refundId: string; orgId: string; orderId: string; buyerVpa: string }
+  | {
+      ok: false;
+      reason: "NOT_FOUND" | "EXPIRED" | "ALREADY_SUBMITTED" | "INVALID_VPA";
+      message: string;
+    };
+
+export type RecordOfflinePayoutResult =
+  | { ok: true; refundId: string; payoutReference: string; markedAt: Date }
+  | {
+      ok: false;
+      reason: "NOT_FOUND" | "ALREADY_MARKED" | "NO_DESTINATION" | "INVALID_REFERENCE";
+      message: string;
+    };
+
+const OFFLINE_FAIL: Record<OfflineRefundFailureReason, string> = {
+  NOT_FOUND: "Refund not found",
+  GATEWAY_REFUND: "This refund goes back through Razorpay on its own; no UPI address is needed",
+  ALREADY_COLLECTED: "The buyer has already given a UPI address for this refund",
+  ALREADY_PAID: "This refund has already been paid back by hand",
+  EXPIRED: "This link has expired. Ask the organizer to send a new one",
+  ALREADY_SUBMITTED: "A UPI address has already been submitted for this refund",
+  INVALID_VPA: "That does not look like a UPI ID — it should look like name@bank",
+  ALREADY_MARKED: "This refund is already recorded as paid",
+  NO_DESTINATION: "No UPI address has been collected for this refund yet",
+  INVALID_REFERENCE: "Enter the reference your bank or UPI app gave you for the transfer",
+};
+
+function offlineFail<R extends OfflineRefundFailureReason>(
+  reason: R
+): { ok: false; reason: R; message: string } {
+  return { ok: false, reason, message: OFFLINE_FAIL[reason] };
+}
+
+/**
+ * Mint a link the buyer can use to say where their money should go.
+ *
+ * Org-scoped from the session, never from a request body. Refused for a refund Razorpay will
+ * return on its own: asking a buyer for a UPI address when the money is already coming back
+ * generates a support conversation, and it trains people to type payment details into links.
+ */
+export async function requestBuyerVpa(input: {
+  orgId: string;
+  refundId: string;
+  /** Required to overwrite a destination the buyer has already given, so a mis-click cannot
+   *  silently discard it. A genuine typo is corrected this way. The old value is not preserved —
+   *  a wrong address is not an audit record, and `payoutReference` is. */
+  replace?: boolean;
+  now?: Date;
+}): Promise<RequestBuyerVpaResult> {
+  const now = input.now ?? new Date();
+
+  const refund = await prisma.refund.findFirst({
+    where: { id: input.refundId, orgId: input.orgId },
+    select: {
+      id: true,
+      buyerVpa: true,
+      payoutMarkedAt: true,
+      order: { select: { razorpayPaymentId: true } },
+    },
+  });
+  if (!refund) return offlineFail("NOT_FOUND");
+
+  // Money already sent. Changing the destination afterwards records a fiction.
+  if (refund.payoutMarkedAt) return offlineFail("ALREADY_PAID");
+
+  // The same predicate `voidAndQueueRefund()` and `processRefund()` both use, so the three cannot
+  // drift about which rail a refund is on.
+  if (isGatewayRefundable(refund.order?.razorpayPaymentId ?? null)) {
+    return offlineFail("GATEWAY_REFUND");
+  }
+
+  const replacing = refund.buyerVpa !== null;
+  if (replacing && !input.replace) return offlineFail("ALREADY_COLLECTED");
+
+  const claimToken = crypto.randomBytes(32).toString("base64url");
+  const expiresAt = new Date(now.getTime() + VPA_CLAIM_TTL_DAYS * 24 * 60 * 60 * 1000);
+
+  await prisma.refund.update({
+    where: { id: refund.id },
+    data: {
+      vpaClaimToken: claimToken,
+      vpaClaimExpiresAt: expiresAt,
+      // Nulled together — `Refund_buyer_vpa_complete` rejects one without the other, and issuing a
+      // fresh link while a stale destination sits on the row is how an organizer ends up paying
+      // the address the buyer just told them was wrong.
+      buyerVpa: null,
+      buyerVpaCollectedAt: null,
+    },
+  });
+
+  return { ok: true, refundId: refund.id, claimToken, expiresAt, replaced: replacing };
+}
+
+/**
+ * The buyer's answer. Public, token-authenticated, and the only writer of `buyerVpa`.
+ *
+ * Submit-once by a conditional UPDATE rather than a read-then-write. The link is a bearer
+ * credential, and a higher-value one than its siblings: `Ticket.token` and
+ * `TicketTransfer.claimToken` grant admission, this one decides where a payment lands. If it
+ * leaks, the holder must not be able to replace a destination the buyer already gave. Correcting a
+ * genuine mistake goes back through `requestBuyerVpa({ replace: true })`, which is an organizer
+ * action and therefore leaves a trace.
+ */
+export async function submitBuyerVpa(input: {
+  claimToken: string;
+  vpa: string;
+  now?: Date;
+}): Promise<SubmitBuyerVpaResult> {
+  const now = input.now ?? new Date();
+  // Trimmed and lower-cased, matching how `validations.ts` already stores `payoutVpa` and
+  // `collectionVpa`. UPI handles are case-insensitive, and one module folding case while another
+  // does not is how the same address ends up looking like two.
+  const vpa = input.vpa.trim().toLowerCase();
+  if (!isValidVpa(vpa)) return offlineFail("INVALID_VPA");
+
+  const claimed = await prisma.$queryRaw<{ id: string; orgId: string; orderId: string }[]>(
+    Prisma.sql`
+      UPDATE "Refund"
+         SET "buyerVpa" = ${vpa},
+             "buyerVpaCollectedAt" = ${now}
+       WHERE "vpaClaimToken" = ${input.claimToken}
+         AND "buyerVpa" IS NULL
+         AND "vpaClaimExpiresAt" > ${now}
+      RETURNING "id", "orgId", "orderId"
+    `
+  );
+
+  if (claimed.length > 0) {
+    const row = claimed[0];
+    return { ok: true, refundId: row.id, orgId: row.orgId, orderId: row.orderId, buyerVpa: vpa };
+  }
+
+  // Zero rows has three meanings and they read very differently to the person holding the link.
+  // This read only chooses the message; nothing was written on either path.
+  const row = await prisma.refund.findUnique({
+    where: { vpaClaimToken: input.claimToken },
+    select: { buyerVpa: true, vpaClaimExpiresAt: true },
+  });
+  if (!row) return offlineFail("NOT_FOUND");
+  if (row.buyerVpa !== null) return offlineFail("ALREADY_SUBMITTED");
+  return offlineFail("EXPIRED");
+}
+
+/**
+ * Record the transfer the organizer made by hand.
+ *
+ * **Deliberately not validated as a UTR.** `normalizeUtr()` enforces the 12 digits a UPI app
+ * returns, and an offline refund is often paid by IMPS or NEFT instead, whose references are
+ * neither 12 characters nor all digits. Refusing those would push an organizer into inventing a
+ * number to get past the form, which is worse than storing what their bank actually gave them.
+ *
+ * Does not change `status`. An offline refund is terminal at `FAILED`, meaning "the gateway cannot
+ * do this", and that stays true after a human has paid it. What changes is that the row can now
+ * answer whether the money went — which is what the dashboard reads.
+ */
+export async function recordOfflinePayout(input: {
+  orgId: string;
+  refundId: string;
+  payoutReference: string;
+  adminId?: string | null;
+  now?: Date;
+}): Promise<RecordOfflinePayoutResult> {
+  const now = input.now ?? new Date();
+  const reference = input.payoutReference.trim();
+  if (!reference || reference.length > 128) return offlineFail("INVALID_REFERENCE");
+
+  const marked = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+    UPDATE "Refund"
+       SET "payoutReference" = ${reference},
+           "payoutMarkedAt" = ${now},
+           "payoutMarkedByAdminId" = ${input.adminId ?? null}
+     WHERE "id" = ${input.refundId}
+       AND "orgId" = ${input.orgId}
+       AND "payoutMarkedAt" IS NULL
+       AND "buyerVpa" IS NOT NULL
+    RETURNING "id"
+  `);
+
+  if (marked.length > 0) {
+    return { ok: true, refundId: marked[0].id, payoutReference: reference, markedAt: now };
+  }
+
+  const row = await prisma.refund.findFirst({
+    where: { id: input.refundId, orgId: input.orgId },
+    select: { payoutMarkedAt: true, buyerVpa: true },
+  });
+  if (!row) return offlineFail("NOT_FOUND");
+  if (row.payoutMarkedAt !== null) return offlineFail("ALREADY_MARKED");
+  return offlineFail("NO_DESTINATION");
+}
+
+/**
+ * What the buyer's claim page needs.
+ *
+ * Deliberately narrow: an amount, an event name and who is asking. No ticket ids, no other
+ * refunds, no buyer contact details — the page is reachable by anyone holding the link, so it
+ * shows only what somebody deciding "is this really my refund?" needs in order to answer.
+ */
+export type BuyerVpaClaimView = {
+  refundId: string;
+  amountPaise: number;
+  orderReference: string;
+  eventTitle: string;
+  organizationName: string;
+  expiresAt: Date;
+  /** Already answered — the page renders a confirmation instead of a form. */
+  submittedVpa: string | null;
+};
+
+export async function loadBuyerVpaClaim(
+  claimToken: string,
+  now: Date = new Date()
+): Promise<BuyerVpaClaimView | { expired: true } | null> {
+  const row = await prisma.refund.findUnique({
+    where: { vpaClaimToken: claimToken },
+    select: {
+      id: true,
+      amountPaise: true,
+      buyerVpa: true,
+      vpaClaimExpiresAt: true,
+      order: { select: { reference: true, event: { select: { title: true } } } },
+      org: { select: { name: true } },
+    },
+  });
+  if (!row || !row.vpaClaimExpiresAt) return null;
+  // An answered link stays readable so the buyer can confirm what they sent; only an unanswered
+  // one goes dead on expiry.
+  if (row.buyerVpa === null && row.vpaClaimExpiresAt <= now) return { expired: true };
+
+  return {
+    refundId: row.id,
+    amountPaise: row.amountPaise,
+    orderReference: row.order?.reference ?? "",
+    eventTitle: row.order?.event?.title ?? "",
+    organizationName: row.org?.name ?? "",
+    expiresAt: row.vpaClaimExpiresAt,
+    submittedVpa: row.buyerVpa,
   };
 }
 

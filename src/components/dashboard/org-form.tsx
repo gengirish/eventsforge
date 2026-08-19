@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { AlertTriangle } from "lucide-react";
 import type { FeeBearer, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
 import {
@@ -44,13 +45,64 @@ import { isValidVpa } from "@/lib/upi";
  * CLAUDE.md is explicit that the two must never be conflated, which is why they do not even share
  * a `Field` row here despite both holding a UPI id in the same shape.
  *
- * `collectionVpa` / `collectionVpaName` / `defaultPaymentMode` are not yet in `OrgDto` /
- * `orgUpdateSchema` (`src/app/api/_dto.ts`, `src/lib/validations.ts` — `ef-api`'s, not this
- * agent's to edit this wave). This form validates their shape itself with `isValidVpa` (the same
- * regex `src/lib/upi.ts` uses server-side) and sends them alongside `orgUpdateSchema`'s own
- * fields on `PUT /api/org`; `ef-api` needs to accept exactly these field names, matching the
- * Prisma columns verbatim.
+ * `collectionVpa` / `collectionVpaName` / `defaultPaymentMode` / `brandColor` all now live in
+ * `OrgDto` and `orgUpdateSchema` (`src/app/api/_dto.ts`, `src/lib/validations.ts` — `ef-api`'s).
+ * `brandColor` is validated through `orgUpdateSchema` itself, the same as every other field in
+ * this form. `collectionVpa` still gets its own `isValidVpa` check below and is merged into the
+ * request body by hand rather than routed through `orgUpdateSchema.safeParse()` — that predates
+ * `ef-api` widening the schema to include it and is safe to leave as is (the two checks agree on
+ * the identical regex), but a future edit collapsing it into the schema call is not wrong either.
  */
+
+/**
+ * Contrast math for the brand-colour preview below, mirroring `src/components/brand.ts`'s WCAG
+ * relative-luminance calculation exactly — but a separate, self-contained copy rather than an
+ * import. `brand.ts` only exports `brandStyle()` / `brandForeground()` (a colour, not a ratio),
+ * and it belongs to a different agent's ownership this wave; duplicating a dozen lines of pure
+ * arithmetic here is cheaper than widening that file's exports for one advisory warning. If the
+ * two ever need to be a single source of truth, `brand.ts` is where a shared `contrastRatio()`
+ * export should land — not here.
+ */
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const n = parseInt(hex.slice(1), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const channel = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function luminanceOf(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  return relativeLuminance(r, g, b);
+}
+
+/** WCAG contrast ratio between two hex colours, 1 (identical) to 21 (black on white). */
+function contrastRatio(hexA: string, hexB: string): number {
+  const a = luminanceOf(hexA);
+  const b = luminanceOf(hexB);
+  const lighter = Math.max(a, b);
+  const darker = Math.min(a, b);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/** The two overlay colours the product actually renders text in on top of an accent fill — a
+ *  badge or avatar initial in pure white, or in the product's own canvas-dark ink (`#0a0b1e`,
+ *  matching `brandForeground()`'s dark branch in `brand.ts` rather than pure black, so this
+ *  warning is honest about what an attendee would actually see). */
+const LIGHT_OVERLAY = "#ffffff";
+const DARK_OVERLAY = "#0a0b1e";
+
+/** WCAG 2.x's floor for large text / non-text UI contrast (§1.4.11) — the right bar for an
+ *  *accent* colour that CLAUDE.md and `brand.ts` are both explicit never carries body text,
+ *  rather than the 4.5:1 floor for small body copy this colour will never be used as. */
+const MIN_ACCENT_CONTRAST = 3;
 
 type Draft = {
   name: string;
@@ -69,6 +121,7 @@ type Draft = {
   collectionVpa: string;
   collectionVpaName: string;
   defaultPaymentMode: PaymentMode;
+  brandColor: string;
 };
 
 type FieldErrors = Partial<Record<keyof Draft, string>>;
@@ -94,6 +147,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     collectionVpa: org.collectionVpa ?? "",
     collectionVpaName: org.collectionVpaName ?? "",
     defaultPaymentMode: org.defaultPaymentMode,
+    brandColor: org.brandColor ?? "",
   }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -123,6 +177,9 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
       payoutAccountLast4: draft.payoutAccountLast4.trim(),
       payoutIfsc: draft.payoutIfsc.trim(),
       payoutVpa: draft.payoutVpa.trim(),
+      // Validated by `orgUpdateSchema` itself against the identical `^#[0-9a-fA-F]{6}$` the DB
+      // CHECK enforces, so a value accepted here can never fail at the database.
+      brandColor: draft.brandColor.trim(),
     });
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -132,10 +189,9 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
       return;
     }
 
-    // `collectionVpa` / `collectionVpaName` / `defaultPaymentMode` are not in `orgUpdateSchema`
-    // yet (see the file header), so they are validated here with the same shape check
-    // `src/lib/upi.ts` runs server-side and merged into the request body by hand rather than
-    // lost to `.safeParse()` stripping unrecognised keys.
+    // Validated here rather than through the `orgUpdateSchema.safeParse()` call above (see the
+    // file header) with the same shape check `src/lib/upi.ts` runs server-side, then merged into
+    // the request body by hand.
     const collectionVpa = draft.collectionVpa.trim().toLowerCase();
     if (collectionVpa && !isValidVpa(collectionVpa)) {
       setFieldErrors({ collectionVpa: "Use a UPI id like name@bank" });
@@ -163,6 +219,25 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     toast.success("Organization updated");
     router.refresh();
   }
+
+  const normalizedBrandColor = draft.brandColor.trim().toLowerCase();
+  const brandColorValid = HEX_COLOR_RE.test(normalizedBrandColor);
+  // The contrast a badge fill in this colour would actually have, against whichever of the two
+  // real overlay colours the product would pick — the same choice `brandForeground()` makes.
+  // Warned here, at the point of choosing, rather than left for an attendee squinting at a
+  // page to discover — this field's whole reason for existing per the task brief.
+  const brandContrast = brandColorValid
+    ? Math.max(
+        contrastRatio(normalizedBrandColor, LIGHT_OVERLAY),
+        contrastRatio(normalizedBrandColor, DARK_OVERLAY)
+      )
+    : null;
+  const brandContrastLow = brandContrast !== null && brandContrast < MIN_ACCENT_CONTRAST;
+  const brandOverlayText =
+    brandColorValid &&
+    contrastRatio(normalizedBrandColor, LIGHT_OVERLAY) >= contrastRatio(normalizedBrandColor, DARK_OVERLAY)
+      ? LIGHT_OVERLAY
+      : DARK_OVERLAY;
 
   return (
     <form
@@ -223,6 +298,59 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               />
             </Field>
           </div>
+
+          <Field
+            id="org-form-brand-color"
+            label="Brand colour"
+            hint="An accent colour for your public pages — badges, borders, highlights. Never used for body text. #rrggbb, e.g. #f59e0b."
+            error={fieldErrors.brandColor}
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <Input
+                {...fieldA11y("org-form-brand-color", true, fieldErrors.brandColor)}
+                value={draft.brandColor}
+                onChange={(e) => set("brandColor", e.target.value)}
+                placeholder="#f59e0b"
+                maxLength={7}
+                spellCheck={false}
+                autoComplete="off"
+                disabled={pending}
+                className="max-w-[10rem] font-mono"
+              />
+              {/* A literal preview of organizer-supplied data, not a design token — the same
+                  posture `brand.ts`'s `brandStyle()` takes for setting this colour on a real
+                  page, so this is not the "no inline style for anything themeable" rule CLAUDE.md
+                  sets for the app's own tokens. Guarded on `brandColorValid` so an in-progress,
+                  not-yet-valid keystroke never paints a swatch from a string that is not a colour. */}
+              <span
+                aria-hidden="true"
+                title="Preview"
+                className="size-9 shrink-0 rounded-[var(--radius-base)] border border-[var(--line)]"
+                style={{ backgroundColor: brandColorValid ? normalizedBrandColor : "transparent" }}
+              />
+              {brandColorValid ? (
+                <span
+                  aria-hidden="true"
+                  title="Text on this colour, as the product would actually render it"
+                  className="flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-base)] text-xs font-semibold"
+                  style={{ backgroundColor: normalizedBrandColor, color: brandOverlayText }}
+                >
+                  Aa
+                </span>
+              ) : null}
+            </div>
+            {brandContrastLow ? (
+              <p
+                role="alert"
+                className="mt-1.5 flex items-start gap-1.5 text-xs text-[var(--warning)]"
+              >
+                <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                This colour is hard to read against both light and dark text (contrast{" "}
+                {brandContrast?.toFixed(1)}:1, WCAG wants at least {MIN_ACCENT_CONTRAST}:1) —
+                attendees may struggle to read anything it highlights. Consider a stronger colour.
+              </p>
+            ) : null}
+          </Field>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <Field

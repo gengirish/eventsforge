@@ -1,5 +1,10 @@
 import type { NotificationChannel, NotificationType } from "@prisma/client";
 import { isAgentMailConfigured, sendEmail, type EmailAttachment } from "@/lib/agentmail";
+import {
+  isWhatsAppConfigured,
+  normalizePhoneE164,
+  sendWhatsAppTemplate,
+} from "@/lib/whatsapp-hub";
 import { formatPaise } from "@/components/format";
 import { prisma } from "@/lib/prisma";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
@@ -26,10 +31,22 @@ import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
  *
  * ── WhatsApp ─────────────────────────────────────────────────────────────────
  *
- * The channel is modelled here but not yet implemented: `src/lib/whatsapp-hub.ts` does not
- * exist, and the hub requires opt-in before it will send anything. `deliverWhatsApp` therefore
- * returns NOT_CONFIGURED and logs it, so the fan-out shape is real and adding the hub is a
- * matter of filling in one function rather than restructuring callers.
+ * `deliverWhatsApp()` sends through `src/lib/whatsapp-hub.ts` — the central IntelliForge hub on
+ * Fly, where EventsForge is tenant `events`. It holds no Meta secrets itself. When the hub env
+ * is unset (`isWhatsAppConfigured()` false) it still returns NOT_CONFIGURED and logs it, exactly
+ * as before — the app must boot with the integration entirely unset. Only approved templates go
+ * out; there is no free-text path, because outside Meta's 24h customer-initiated window a
+ * template is the only thing the hub can deliver. See
+ * `.claude/skills/otp-whatsapp-tenant-integration/SKILL.md`.
+ *
+ * ── Transactional vs promotional ────────────────────────────────────────────
+ *
+ * Every call defaults to `kind: "TRANSACTIONAL"` — a ticket, a refund receipt, a transfer
+ * notice — and is never gated on marketing consent. A `kind: "PROMOTIONAL"` call is refused
+ * entirely, before any channel is attempted, unless `NotificationPreference.marketingOptIn` is
+ * set for the recipient. The two consents are stored on separate columns for a reason: the
+ * checkout box that lets someone receive their ticket must never double as a newsletter
+ * sign-up, and a marketing opt-out must never take ticket delivery down with it.
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -48,9 +65,18 @@ export type NotifyRecipient = {
   whatsappOptIn?: boolean;
 };
 
+/**
+ * TRANSACTIONAL (the default) is anything the recipient must receive regardless of marketing
+ * consent — a ticket, a refund. PROMOTIONAL is gated on `NotificationPreference.marketingOptIn`
+ * and refused on every channel, with no log row, when consent is absent. Never infer this from
+ * `NotificationType` — collapsing the two is exactly the bug this flag exists to prevent.
+ */
+export type NotifyKind = "TRANSACTIONAL" | "PROMOTIONAL";
+
 export type NotifyContext = {
   orderId?: string | null;
   ticketId?: string | null;
+  kind?: NotifyKind;
 };
 
 export type RenderedMessage = {
@@ -103,6 +129,17 @@ export async function notify(
   message: RenderedMessage,
   context: NotifyContext = {}
 ): Promise<NotifyResult> {
+  if ((context.kind ?? "TRANSACTIONAL") === "PROMOTIONAL") {
+    const consented = await hasMarketingConsent(recipient);
+    if (!consented) {
+      // No row, no call, on any channel — refusing an un-opted-in promotional send is not a
+      // delivery failure, and logging it as FAILED would make a working integration look
+      // broken. Checked before email or WhatsApp is touched, the same way WhatsApp opt-in is
+      // checked below before that channel is attempted.
+      return { delivered: false, outcomes: [] };
+    }
+  }
+
   const outcomes: ChannelOutcome[] = [];
 
   if (recipient.email) {
@@ -166,8 +203,15 @@ async function deliverEmail(
 }
 
 /**
- * The WhatsApp seam. Unimplemented, and deliberately not stubbed as success — see the module
- * header. The app holds no Meta secrets; it is tenant `events` of the central hub on Fly.
+ * The WhatsApp channel, via the central hub (`src/lib/whatsapp-hub.ts`). Never throws — every
+ * failure mode (unconfigured, bad phone, no approved template, hub error) comes back as a
+ * FAILED log row and a `skipped`/`ok:false` outcome, exactly like `deliverEmail()`.
+ *
+ * The app holds no Meta secrets; it is tenant `events` of the hub on Fly, which requires opt-in
+ * before it will send to a contact — `notify()` already gates the call on
+ * `recipient.whatsappOptIn` before this function runs, but the hub keeps its own opt-in state
+ * too, and disagreement between them surfaces here as an ordinary HTTP_ERROR from the hub, not a
+ * thrown exception.
  */
 async function deliverWhatsApp(
   recipient: NotifyRecipient,
@@ -185,9 +229,56 @@ async function deliverWhatsApp(
     context,
   });
 
-  const error = "WhatsApp hub is not wired up yet (src/lib/whatsapp-hub.ts)";
-  await finishLog(log, { ok: false, error });
-  return { channel: "WHATSAPP", ok: false, skipped: true, error, logId: log };
+  if (!isWhatsAppConfigured()) {
+    const error =
+      "WhatsApp hub is not configured (WHATSAPP_HUB_URL / WHATSAPP_HUB_API_KEY — see src/lib/whatsapp-hub.ts)";
+    await finishLog(log, { ok: false, error });
+    return { channel: "WHATSAPP", ok: false, skipped: true, error: "NOT_CONFIGURED", logId: log };
+  }
+
+  const phone = normalizePhoneE164(recipient.phone);
+  if (!phone) {
+    const error = "recipient phone is not a usable E.164 / Indian number";
+    await finishLog(log, { ok: false, error });
+    return { channel: "WHATSAPP", ok: false, skipped: true, error, logId: log };
+  }
+
+  // Only approved templates, never free text — outside Meta's 24h customer-initiated window a
+  // template is the only thing that delivers. Each `NotificationType` needs its own approved
+  // template name, supplied as `WHATSAPP_TEMPLATE_{TYPE}`; a type with none configured is a
+  // logged FAILED rather than a guess at which template might apply.
+  const templateName = whatsAppTemplateNameFor(type);
+  if (!templateName) {
+    const error = `no approved WhatsApp template configured for ${type} (set WHATSAPP_TEMPLATE_${type})`;
+    await finishLog(log, { ok: false, error });
+    return { channel: "WHATSAPP", ok: false, skipped: true, error, logId: log };
+  }
+
+  // The short form carries the one thing WhatsApp can actually deliver here — a link — as a
+  // template variable. It is never interpolated into free-form text.
+  const body = (message.short ?? message.text).slice(0, 1024);
+
+  const result = await sendWhatsAppTemplate({ to: phone, templateName, bodyParams: [body] });
+
+  if (!result.ok) {
+    await finishLog(log, { ok: false, error: result.error });
+    return { channel: "WHATSAPP", ok: false, skipped: false, error: result.error, logId: log };
+  }
+
+  await finishLog(log, { ok: true, providerMessageId: result.waMessageId });
+  return {
+    channel: "WHATSAPP",
+    ok: true,
+    skipped: false,
+    providerMessageId: result.waMessageId,
+    logId: log,
+  };
+}
+
+/** `NotificationType` (a schema enum) → the env var naming an approved hub template. */
+function whatsAppTemplateNameFor(type: NotificationType): string | null {
+  const value = process.env[`WHATSAPP_TEMPLATE_${type}`];
+  return value && value.trim().length > 0 ? value.trim() : null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -272,6 +363,92 @@ export async function notifyRefundIssued(input: {
     );
   } catch (err) {
     console.error(`[notify] notifyRefundIssued failed for order ${input.orderId}`, err);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Marketing consent
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Whether *any* `NotificationPreference` row matching this recipient's email or phone has
+ * opted in to marketing. Fails closed: a lookup error means "not consented", never "assume
+ * yes" — a missed promotional send is a cheap problem, an unconsented one is a legal one.
+ *
+ * Deliberately not exported. The only legitimate caller is `notify()`'s own gate; nothing else
+ * should be deciding whether a send counts as promotional.
+ */
+async function hasMarketingConsent(recipient: NotifyRecipient): Promise<boolean> {
+  const email = recipient.email?.trim() || null;
+  const phone = recipient.phone?.trim() || null;
+  if (!email && !phone) return false;
+
+  try {
+    const rows = await prisma.notificationPreference.findMany({
+      where: {
+        OR: [
+          ...(email ? [{ email }] : []),
+          ...(phone ? [{ phone }] : []),
+        ],
+      },
+      select: { marketingOptIn: true },
+    });
+    return rows.some((r) => r.marketingOptIn);
+  } catch (err) {
+    console.error("[notify] hasMarketingConsent lookup failed", err);
+    return false;
+  }
+}
+
+/**
+ * Record (or withdraw) marketing consent for an email and/or phone. This is the only writer of
+ * `NotificationPreference.marketingOptIn` — call it from the checkout consent checkbox and any
+ * later preference-centre unsubscribe, never write the column directly.
+ *
+ * `marketingOptInAt` is set together with the flag, never independently: the DB CHECK
+ * `NotificationPreference_marketing_consent_dated` requires the timestamp whenever the flag is
+ * true, and this function is what keeps that pair atomic from the caller's point of view.
+ * Opting out clears the timestamp along with the flag — a stale "when they agreed" for a
+ * consent that is no longer active is not a record worth keeping.
+ *
+ * Upserts by email when one is given (setting phone alongside it if also given), falling back
+ * to phone alone otherwise. `email` and `phone` are independent `@unique` columns on the same
+ * model, not a composite key, so a caller that only ever has one of the two still gets a
+ * correct row rather than a failed write.
+ */
+export async function recordMarketingConsent(input: {
+  email?: string | null;
+  phone?: string | null;
+  optIn: boolean;
+  now?: Date;
+}): Promise<{ ok: boolean; error?: string }> {
+  const email = input.email?.trim() || null;
+  const phone = input.phone?.trim() || null;
+  if (!email && !phone) {
+    return { ok: false, error: "at least one of email or phone is required" };
+  }
+
+  const marketingOptInAt = input.optIn ? (input.now ?? new Date()) : null;
+
+  try {
+    if (email) {
+      await prisma.notificationPreference.upsert({
+        where: { email },
+        create: { email, phone, marketingOptIn: input.optIn, marketingOptInAt },
+        update: { marketingOptIn: input.optIn, marketingOptInAt, ...(phone ? { phone } : {}) },
+      });
+    } else if (phone) {
+      await prisma.notificationPreference.upsert({
+        where: { phone },
+        create: { phone, marketingOptIn: input.optIn, marketingOptInAt },
+        update: { marketingOptIn: input.optIn, marketingOptInAt },
+      });
+    }
+    return { ok: true };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    console.error("[notify] recordMarketingConsent failed", err);
+    return { ok: false, error };
   }
 }
 

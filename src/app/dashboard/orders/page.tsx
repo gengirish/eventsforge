@@ -8,6 +8,7 @@ import {
   loadOrders,
 } from "@/components/dashboard/data";
 import { OrderFilters } from "@/components/dashboard/order-filters";
+import { OrderStatsPanel } from "@/components/dashboard/order-stats-panel";
 import { OrderTable } from "@/components/dashboard/order-table";
 import { EmptyState, NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
 import { orderListQuerySchema } from "@/lib/validations";
@@ -76,6 +77,8 @@ export default async function OrdersPage({ searchParams }: Props) {
   return (
     <div className="space-y-6">
       <PageHeader title="Orders" description="Ticket sales across all of your events." />
+
+      <OrderStatsPanel />
 
       {/* Visible regardless of the filters above — money waiting on a human is the one thing
           this page must not let an organizer scroll past. */}
