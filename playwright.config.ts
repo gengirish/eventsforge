@@ -114,6 +114,62 @@ if (localEnv.BLOB_READ_WRITE_TOKEN) {
   console.warn("[e2e] Vercel Blob credentials withheld from the dev server. No real blob is written.");
 }
 
+/**
+ * The database, which is the one credential this file used to hand straight through.
+ *
+ * Razorpay, AgentMail and Blob are all withheld above. `DATABASE_URL` was not — and CLAUDE.md
+ * has carried the warning in prose ever since: *"`npm run test:e2e` runs against whatever
+ * `DATABASE_URL` is in `.env.local`, and that is production."* That is not a hypothetical. 33 of
+ * 34 organizations in the production database were once `checkout-test-…` throwaways, a dozen of
+ * them PUBLISHED and publicly listed.
+ *
+ * Two changes turn that documented footgun into an enforced one.
+ *
+ * **1. An already-set `DATABASE_URL` wins over `.env.local`.** Everywhere else in this file
+ * `localEnv` deliberately overrides `process.env`, because the point is to *withhold* what is on
+ * disk. Here the precedence has to invert, and `tests/e2e/helpers.ts` already inverts it
+ * (`if (!(key in process.env))`) — so before this, exporting a safe URL protected the spec
+ * process while the dev server quietly kept using production. The two halves pointing at
+ * different databases is worse than either alone: fixtures are written to one and read from the
+ * other, and the failures read as flakiness rather than as the misconfiguration they are.
+ *
+ * **2. A remote host aborts the run.** Anything that is not loopback is refused unless
+ * `E2E_ALLOW_REMOTE_DB=1` says otherwise. The specs seed organizations, take holds and mint
+ * tickets; `scripts/purge-e2e-records.mjs` exists precisely because cleaning that up afterwards
+ * is not automatic. CI is unaffected — its Postgres service container is `localhost`.
+ */
+const E2E_LOOPBACK_DB_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0", "postgres", "db"]);
+
+function dbHostOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+}
+
+// Precedence inverted for these two keys only — see (1) above.
+if (process.env.DATABASE_URL) localEnv.DATABASE_URL = process.env.DATABASE_URL;
+if (process.env.DIRECT_URL) localEnv.DIRECT_URL = process.env.DIRECT_URL;
+
+const e2eDbHost = dbHostOf(localEnv.DATABASE_URL ?? process.env.DATABASE_URL);
+if (e2eDbHost && !E2E_LOOPBACK_DB_HOSTS.has(e2eDbHost) && process.env.E2E_ALLOW_REMOTE_DB !== "1") {
+  throw new Error(
+    `[e2e] Refusing to run against a non-local database (${e2eDbHost}).\n` +
+      "These specs create organizations, orders and tickets, and nothing removes them for you.\n\n" +
+      "Point them at a throwaway instead:\n" +
+      "  docker run -d --name ef-e2e -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=eventsforge \\\n" +
+      "    -p 55432:5432 postgres:17 -c max_connections=500\n" +
+      '  export DATABASE_URL="postgresql://postgres:postgres@localhost:55432/eventsforge?schema=public"\n' +
+      '  export DIRECT_URL="$DATABASE_URL"\n' +
+      "  npx prisma migrate deploy && npm run test:e2e\n\n" +
+      "If you really mean to use a remote database, set E2E_ALLOW_REMOTE_DB=1 — and read\n" +
+      "scripts/purge-e2e-records.mjs first, including why it deletes the ORGANIZATION rather\n" +
+      "than the orders."
+  );
+}
+
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: true,

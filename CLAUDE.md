@@ -974,7 +974,7 @@ Four surfaces shipped with unit tests only and **no Playwright spec at all**:
 
 | Surface | Unit coverage | E2E |
 |---|---|---|
-| Ticket transfer | `transfers.test.ts` (22; 18 DB-gated) | none |
+| Ticket transfer | `transfers.test.ts` (22; 18 DB-gated) | **`transfer.spec.ts` (4)** |
 | Delivery resend | `ticket-delivery.test.ts` (8) | none |
 | Order search / filters | none | none |
 | `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |
@@ -989,6 +989,26 @@ scanned in between — are likewise unreachable from a unit test.
 
 `scanner.spec.ts` is the precedent for why this matters: it exists because the truncated-HMAC
 bug passed every unit test it had.
+
+**Transfer is now covered, and the harness that runs it is no longer a footgun.**
+`tests/e2e/transfer.spec.ts` drives all four hops through the browser — offer from `/t/<token>`,
+claim at `/transfer/<claimToken>`, the old link 404ing in the same navigation that the new one
+renders — plus the three refusals no unit test can reach: a replayed claim link, a ticket scanned
+between the claim page loading and its submit, and a second hand-over refused by
+`TicketTransfer_one_claimed_per_ticket`.
+
+**`playwright.config.ts` now refuses a non-loopback `DATABASE_URL`.** The warning below used to
+live only in prose here, while the config happily handed `.env.local` straight to the dev server —
+Razorpay, AgentMail and Blob were all withheld and the database was not. Two things changed: an
+already-set `DATABASE_URL` now wins over `.env.local` (matching what `tests/e2e/helpers.ts` always
+did, so the spec process and the dev server can no longer point at *different* databases), and a
+remote host aborts the run with the docker command to use instead. `E2E_ALLOW_REMOTE_DB=1` opts
+out. CI is unaffected: its Postgres service container is `localhost`.
+
+One trap the guard does **not** catch, found while writing it: `localhost` on a developer machine
+may be some *other* project's Postgres. A port collision on 55432 sent a run at an unrelated
+database, which failed only because the credentials happened not to match. Check what is already
+bound before picking a port.
 
 ## Conventions
 
