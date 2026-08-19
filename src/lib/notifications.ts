@@ -405,11 +405,16 @@ async function hasMarketingConsent(recipient: NotifyRecipient): Promise<boolean>
  * `NotificationPreference.marketingOptIn` — call it from the checkout consent checkbox and any
  * later preference-centre unsubscribe, never write the column directly.
  *
- * `marketingOptInAt` is set together with the flag, never independently: the DB CHECK
- * `NotificationPreference_marketing_consent_dated` requires the timestamp whenever the flag is
- * true, and this function is what keeps that pair atomic from the caller's point of view.
- * Opting out clears the timestamp along with the flag — a stale "when they agreed" for a
- * consent that is no longer active is not a record worth keeping.
+ * `marketingOptInAt` is set together with the flag on the way IN, never independently: the DB
+ * CHECK `NotificationPreference_marketing_consent_dated` requires the timestamp whenever the flag
+ * is true, and this function is what keeps that pair atomic from the caller's point of view.
+ *
+ * **Opting out leaves the timestamp standing.** It is not a stale field — it is the record that
+ * this person did once agree, and when. Clearing it destroys the only evidence of consent at the
+ * exact moment somebody is most likely to later dispute having given it, and an unsubscribe is a
+ * withdrawal of permission, not a retraction of history. The CHECK is deliberately asymmetric
+ * (`flag = false OR timestamp IS NOT NULL`) to allow precisely this, and the migration that added
+ * it says so. Re-consenting overwrites it with the newer date, which is the one that matters.
  *
  * Upserts by email when one is given (setting phone alongside it if also given), falling back
  * to phone alone otherwise. `email` and `phone` are independent `@unique` columns on the same
@@ -428,20 +433,24 @@ export async function recordMarketingConsent(input: {
     return { ok: false, error: "at least one of email or phone is required" };
   }
 
-  const marketingOptInAt = input.optIn ? (input.now ?? new Date()) : null;
+  // Written only when consent is GIVEN. On withdrawal the field is omitted from the update
+  // entirely, so whatever date is already there survives — see the note above.
+  const stamp = input.optIn ? { marketingOptInAt: input.now ?? new Date() } : {};
 
   try {
     if (email) {
       await prisma.notificationPreference.upsert({
         where: { email },
-        create: { email, phone, marketingOptIn: input.optIn, marketingOptInAt },
-        update: { marketingOptIn: input.optIn, marketingOptInAt, ...(phone ? { phone } : {}) },
+        // A row created by an opt-OUT has never consented, so it correctly starts with a null
+        // timestamp; the CHECK permits that because the flag is false.
+        create: { email, phone, marketingOptIn: input.optIn, ...stamp },
+        update: { marketingOptIn: input.optIn, ...stamp, ...(phone ? { phone } : {}) },
       });
     } else if (phone) {
       await prisma.notificationPreference.upsert({
         where: { phone },
-        create: { phone, marketingOptIn: input.optIn, marketingOptInAt },
-        update: { marketingOptIn: input.optIn, marketingOptInAt },
+        create: { phone, marketingOptIn: input.optIn, ...stamp },
+        update: { marketingOptIn: input.optIn, ...stamp },
       });
     }
     return { ok: true };
