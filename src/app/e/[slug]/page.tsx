@@ -325,14 +325,38 @@ export default async function EventPage({ params }: Props) {
                 This event has ended. Tickets are no longer on sale.
               </p>
             ) : (
-              <TierPicker
-                tiers={event.tiers}
-                timezone={event.timezone}
-                eventId={event.id}
-                eventTitle={event.title}
-                fields={fields}
-                unsupportedFields={hasUnsupportedField(fields)}
-              />
+              <>
+                {/*
+                  Open the connection to the gateway host before anyone needs it.
+                  React hoists these into <head>.
+
+                  This is a DNS lookup and a TLS handshake and NOT the script — no payload, so it
+                  does not undo the rule that `/e/[slug]` must not ship a payment script to the
+                  many visitors who never buy. What it removes is the cold-start penalty on the
+                  fetch `CheckoutForm` kicks off the moment somebody opens checkout; on a mobile
+                  network that handshake alone is a few hundred milliseconds, spent at the point
+                  the buyer is least willing to wait.
+
+                  Gated on the rail and on there being something to pay for: a free event, or one
+                  collecting through the organizer's own VPA, never opens Razorpay at all.
+                */}
+                {event.paymentMode === "GATEWAY" &&
+                event.tiers.some((t) => t.pricePaise > 0) ? (
+                  <>
+                    <link rel="preconnect" href="https://checkout.razorpay.com" />
+                    <link rel="dns-prefetch" href="https://checkout.razorpay.com" />
+                  </>
+                ) : null}
+                <TierPicker
+                  tiers={event.tiers}
+                  timezone={event.timezone}
+                  eventId={event.id}
+                  eventTitle={event.title}
+                  fields={fields}
+                  unsupportedFields={hasUnsupportedField(fields)}
+                  paymentMode={event.paymentMode}
+                />
+              </>
             )}
           </aside>
         </div>

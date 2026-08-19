@@ -64,6 +64,33 @@ function loadScript(): Promise<boolean> {
 }
 
 /**
+ * Start fetching the gateway script without waiting for it.
+ *
+ * **Why this exists.** The buyer's click used to begin a strictly serial pair: `/api/checkout/hold`
+ * round-trips (a DB write and an inventory hold), and only *then* does a ~200KB third-party script
+ * start downloading over DNS + TLS to a host the browser has never spoken to. On an Indian mobile
+ * connection that is comfortably one to three seconds of nothing happening, and it lands at the
+ * single worst moment — after the buyer has committed to pay, when abandoning is most expensive.
+ *
+ * Calling this when the checkout form opens overlaps the download with the buyer typing their name
+ * and with the hold request itself, so by the time there is an order to pay for, `loadScript()`
+ * resolves from `window.Razorpay` immediately.
+ *
+ * **It does not weaken the on-demand rule this module was built around.** That rule is about
+ * `/e/[slug]`, which most visitors never buy from; the form this fires from renders only after
+ * someone has clicked into checkout. Gate it further at the call site — a free order or an event
+ * on the direct-UPI rail never opens Razorpay and must not pay for it.
+ *
+ * Deliberately returns void and swallows everything. A prewarm that fails is not an error: the
+ * real `openRazorpayCheckout()` will retry (a failed load clears `loading`) and report properly.
+ * Nothing may be shown to the buyer on the strength of this call.
+ */
+export function prewarmRazorpay(): void {
+  if (typeof window === "undefined") return;
+  void loadScript().catch(() => {});
+}
+
+/**
  * Open the gateway and resolve once the buyer is done with it.
  *
  * Resolves rather than rejects on every outcome including dismissal, because "the buyer closed

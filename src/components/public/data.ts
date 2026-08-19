@@ -154,6 +154,7 @@ export const loadPublicEvent = cache(
 
     return {
       ...toCard({ ...row, org: { name: org.name, slug: org.slug } }, nowMs),
+      paymentMode: row.paymentMode,
       description: row.description,
       venueAddress: row.venueAddress,
       state: row.state,

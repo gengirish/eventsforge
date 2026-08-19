@@ -1,4 +1,4 @@
-import type { EventCategory } from "@prisma/client";
+import type { EventCategory, PaymentMode } from "@prisma/client";
 import { formatPaise } from "@/components/format";
 
 /**
@@ -144,6 +144,16 @@ export type PublicEventCard = {
 };
 
 export type PublicEvent = PublicEventCard & {
+  /**
+   * Which rail this event sells on. Exposed to the client for ONE reason: so the checkout form
+   * knows whether the Razorpay script is worth fetching before the buyer commits. It reveals
+   * nothing — the rail is visible on the checkout screen a moment later either way.
+   *
+   * Do NOT let anything downstream decide money behaviour from this. `Order.paymentModeSnapshot`
+   * is the only legitimate discriminator, because an organizer can switch rails between this page
+   * rendering and the order being paid.
+   */
+  paymentMode: PaymentMode;
   description: string | null;
   venueAddress: string | null;
   state: string | null;

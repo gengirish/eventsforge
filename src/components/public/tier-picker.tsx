@@ -3,6 +3,7 @@
 import { useId, useMemo, useState } from "react";
 import { Minus, Plus } from "lucide-react";
 import { formatDateTime } from "@/components/format";
+import type { PaymentMode } from "@prisma/client";
 import { CheckoutForm } from "@/components/public/checkout-form";
 import { priceLabel, quantityRange, type PublicTier } from "@/components/public/model";
 import type { FormFieldDef } from "@/lib/registration-forms";
@@ -58,6 +59,7 @@ export function TierPicker({
   eventTitle,
   fields = [],
   unsupportedFields = false,
+  paymentMode,
 }: {
   tiers: PublicTier[];
   timezone: string;
@@ -65,6 +67,9 @@ export function TierPicker({
   eventTitle: string;
   fields?: FormFieldDef[];
   unsupportedFields?: boolean;
+  /** Forwarded to the checkout form so it can decide whether the Razorpay script is worth
+   *  fetching ahead of the buyer committing. Not used for any money decision here. */
+  paymentMode: PaymentMode;
 }) {
   const groupId = useId();
   const buyable = useMemo(() => tiers.filter((t) => t.sale.kind === "on-sale"), [tiers]);
@@ -193,6 +198,8 @@ export function TierPicker({
             <span className="font-semibold text-[var(--ink)]">{selected.name}</span>
           </p>
           <CheckoutForm
+            paymentMode={paymentMode}
+            unitPricePaise={selected.pricePaise}
             eventId={eventId}
             eventTitle={eventTitle}
             ticketTypeId={selected.id}

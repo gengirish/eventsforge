@@ -1,13 +1,14 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
+import type { PaymentMode } from "@prisma/client";
 import type { FormFieldDef } from "@/lib/registration-forms";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
-import { openRazorpayCheckout } from "@/components/public/razorpay-checkout";
+import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
 import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout-panel";
 
 /**
@@ -76,6 +77,8 @@ export function CheckoutForm({
   fields,
   unsupported,
   timezone,
+  paymentMode,
+  unitPricePaise,
   onCancel,
 }: {
   eventId: string;
@@ -89,9 +92,33 @@ export function CheckoutForm({
   /** The event's own IANA zone — passed through to the UPI panel so the hold deadline reads in
    * the venue's clock, not the viewer's. */
   timezone: string;
+  /** The event's rail, and the price of what is in the cart. Used for exactly one thing: deciding
+   *  whether it is worth fetching the Razorpay script before the buyer commits. */
+  paymentMode: PaymentMode;
+  unitPricePaise: number;
   onCancel: () => void;
 }) {
   const formId = useId();
+
+  /**
+   * Start fetching the gateway script now, while the buyer is still typing.
+   *
+   * This form only mounts once somebody has clicked into checkout, so it is already a strong
+   * signal of intent — the "don't ship a payment script to every `/e/[slug]` visitor" rule that
+   * `razorpay-checkout.ts` is built around is untouched.
+   *
+   * Without this the download begins only after `/api/checkout/hold` has round-tripped, so a
+   * ~200KB third-party fetch over a cold DNS + TLS path lands *after* the buyer has committed to
+   * pay. Warming here overlaps it with the form-filling and with the hold request itself.
+   *
+   * Gated deliberately: a free tier never opens the gateway, and an event on the direct-UPI rail
+   * has no gateway to open. Neither should pay for a script they will not use. `paymentMode` is a
+   * hint for this decision only — `Order.paymentModeSnapshot` remains the one legitimate
+   * discriminator for anything that touches money.
+   */
+  useEffect(() => {
+    if (paymentMode === "GATEWAY" && unitPricePaise > 0) prewarmRazorpay();
+  }, [paymentMode, unitPricePaise]);
   const [step, setStep] = useState<Step>("details");
   const [error, setError] = useState<string | null>(null);
   const [reference, setReference] = useState<string | null>(null);
