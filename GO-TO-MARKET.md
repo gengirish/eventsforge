@@ -214,7 +214,7 @@ Stripped of aspiration, four assets are real. Two of them are differentiating.
 |---|---|---|
 | **Offline door scanner with a signed manifest** | Built and proven on hardware — **attempted and failed at the one real door we have run** (§1a) | **Cannot be sold until it is fixed.** The engineering claim still holds on paper: the scanner never holds `TICKET_SIGNING_SECRET`, scans in airplane mode, queues to IndexedDB. But at our own event two manual check-in attempts were refused and nobody was admitted through it, and we cannot reconstruct why. Selling "the door that always works" on this evidence would be selling something we have never seen work for an attendee. Fix, then re-test, then sell. |
 | **Custom registration forms with per-order snapshotting** | Built | **Partly.** Townscript and KonfHub both have forms. Snapshotting so a three-month-old export renders the form the attendee actually saw is better engineering, but it is invisible at the point of sale. It is a retention feature, not an acquisition one. |
-| **WhatsApp ticket delivery** | **Not built.** `deliverWhatsApp()` returns `NOT_CONFIGURED`; `whatsapp-hub.ts` does not exist | **Yes, and it is the highest-leverage thing not yet built.** See below. |
+| **WhatsApp ticket delivery** | **Half of it is built, and the wrong half is missing.** The hub client exists and the `deliverWhatsApp()` seam is filled (2026-08-18), but no `WHATSAPP_HUB_*` variable is set, so every automated send still returns `NOT_CONFIGURED`. What *does* work today is the **manual forward** (2026-08-19): one tap on `/t/<token>` puts the ticket in the holder's own WhatsApp, and an organizer can forward one from theirs. | **Yes, and it is still the highest-leverage thing left.** But the claim has changed shape — see below. |
 | **Self-service ticket transfer** | Built 2026-08-08 | **Modestly, and it punches above its cost.** Not a reason anyone switches, but it removes a support burden the organizer feels every single event — "my colleague is going instead" is the most common message an organizer gets, and on Google Forms it is a manual edit nobody trusts. Townscript charges for transfers on some plans; ours is free and the attendee does it themselves. Good demo material, weak moat. |
 | **Import a registration list into real, delivered tickets** | Built, and it is what actually carried the first event — 50 of 51 tickets, zero delivery failures | **Yes, and it was not on this list two days ago.** Our first paying event used us as a fulfilment layer behind a Google Form: import a list, mint tickets, email a working QR, keep the ledger straight. That is a much shorter adoption path than "switch your ticketing", because the organizer changes nothing about how they collect registrations. It is also unglamorous, easy to copy, and sells to exactly one pain — so treat it as a *door-opener*, not a moat. |
 | **0% platform fee** | Live, promotional, expires 2026-09-03 | **No.** Rented, not owned. Note the first event earned **₹0** on ₹20,000 gross. |
@@ -231,6 +231,21 @@ Fly, and `.claude/skills/otp-whatsapp-tenant-integration/SKILL.md` documents the
 sequence including the opt-in and approved-template gates. This converts "we have a ticketing
 tool" into "your attendees get their pass on WhatsApp and it scans without internet" — which
 is a sentence an organizer repeats to another organizer.
+
+**Amended 2026-08-19 — the seam is closed, and what remains is provisioning, not engineering.**
+`whatsapp-hub.ts` is written and `deliverWhatsApp()` sends through it. Nothing is configured, so
+nothing is delivered: the remaining work is a hub key, the tenant registration, approved templates
+and a per-number opt-in. Do not put "we deliver tickets on WhatsApp" in front of an organizer until
+a message has actually landed on a phone — that sentence is the pitch, and it is the one thing here
+we have never once seen work end to end.
+
+**What can be said today, without a single Meta credential:** the ticket page and the order page
+each have a one-tap forward into *your own* WhatsApp. It is a `wa.me` link, so the sender is the
+human. That is materially weaker than delivery — it needs somebody to press send, so it does not
+scale to a 500-person event, and nothing is logged, so we cannot report on it — but it is honest,
+it is live, and for the fulfilment-layer motion (import a list, mint tickets) it covers the case
+that actually bites: one attendee at the gate who cannot find the email. Sell it as "the pass
+lands in their chat in one tap", never as "we send it to them".
 
 ### The positioning that follows
 
@@ -327,7 +342,7 @@ else's money through the system on a promise.
 | Set `SENTRY_DSN` | Turns every failure below from "found by SQL" into "found by alert". One variable. | PH §3.1 |
 | Provision Upstash | `/api/checkout/hold` mutates inventory before payment and its limiter currently resets on every cold start. | PH §1.3 |
 | Build `cron/reconcile-orders` | Money captured with no ticket minted and no recovery path. The single highest-value gap. | PH §1.1 |
-| Build `whatsapp-hub.ts` + fill the `deliverWhatsApp()` seam | The headline feature of the pitch. Skill doc already exists. | §4 above |
+| **Provision** the WhatsApp hub — key, tenant, templates, opt-in — and land one real message on a real phone | The headline feature of the pitch. The code is written (2026-08-18); nothing is configured, so nothing has ever been delivered. Manual forwarding covers the gate case in the meantime. | §4 above |
 | Move `platformFeeBps` / `platformFeeFlatPaise` behind `ADMIN_SECRET` | Revenue is not enforceable while any organizer can zero their own fee. | PH §1.4 |
 | Build `admin/retry-delivery` | Otherwise a failed ticket email stays failed until a human queries the database. | PH §1.2 |
 | **Make a door failure diagnosable** — distinguish an unknown code from a forged one, and leave some server-side trace of a scanner session | **Blocks selling the scanner at all.** §1a: the one door we ran refused two attempts and we cannot say why. Zero check-ins and fifty unsynced check-ins are indistinguishable from the server, so every future event fails the same way, silently. | §1a |

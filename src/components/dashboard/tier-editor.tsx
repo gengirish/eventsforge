@@ -52,6 +52,7 @@ type TierDraft = {
   maxPerOrder: string;
   salesStartAt: string;
   salesEndAt: string;
+  includesMeal: boolean;
 };
 
 type TierFieldErrors = Partial<Record<keyof TierDraft, string>>;
@@ -66,6 +67,7 @@ function draftFrom(tier: TierDto | undefined, timezone: string): TierDraft {
     maxPerOrder: String(tier?.maxPerOrder ?? 10),
     salesStartAt: tier?.salesStartAt ? isoToZonedInput(tier.salesStartAt, timezone) : "",
     salesEndAt: tier?.salesEndAt ? isoToZonedInput(tier.salesEndAt, timezone) : "",
+    includesMeal: tier?.includesMeal ?? false,
   };
 }
 
@@ -141,6 +143,7 @@ function TierForm({
       maxPerOrder: maxPerOrder!,
       salesStartAt,
       salesEndAt,
+      includesMeal: draft.includesMeal,
     };
 
     const parsed = (isEdit ? tierUpdateSchema : tierCreateSchema).safeParse(payload);
@@ -309,6 +312,36 @@ function TierForm({
           />
         </Field>
       </div>
+
+      {/*
+        The meal rail. Ticking this mints one coupon per ticket sold on this tier, at payment
+        time, with its own QR redeemed once at a food counter.
+
+        It is NOT the same as selling a separate free "food" tier — that mints an ordinary
+        ticket with an *entry* QR, consumes inventory, and creates no coupon, so the counter
+        refuses it while the door lets it through.
+
+        Read at mint time only: un-ticking it later stops new coupons and cannot retract ones
+        already issued, which is why the hint says so rather than leaving an organizer to
+        discover it after a refund argument.
+      */}
+      <label className="flex items-start gap-3 rounded-[var(--radius-base)] border border-[var(--line)] p-3">
+        <input
+          type="checkbox"
+          className="mt-1 size-4 accent-[var(--accent)]"
+          checked={draft.includesMeal}
+          onChange={(e) => set("includesMeal", e.target.checked)}
+          disabled={pending}
+        />
+        <span className="text-sm">
+          <span className="font-medium">Includes a meal</span>
+          <span className="block text-[var(--ink-muted)]">
+            Every ticket on this tier gets a separate meal coupon QR, collected once at the food
+            counter. Turning this off later stops new coupons but does not cancel ones already
+            issued.
+          </span>
+        </span>
+      </label>
 
       <div className="flex flex-wrap gap-2">
         <SubmitButton pending={pending}>
