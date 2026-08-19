@@ -160,3 +160,37 @@ export const VPA_HOLD_TTL_MINUTES = 180;
  */
 export const OG_DEFAULT_IMAGE = "/og-default.png";
 export const OG_DEFAULT_ALT = "EventsForge — ticketing and registrations for events in India";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Branding image uploads — shared by the client control and the server
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The upload cap, in bytes. BLUEPRINT.md §4.5 and `.claude/agents/ef-forms.md`: "Cap at 5 MB
+ * and a fixed extension allowlist; an unbounded upload field is a liability."
+ *
+ * **This lives here rather than in `src/lib/blob.ts` because both halves need it.** The upload
+ * control pre-checks a file before spending a 5 MB round trip on something the server will
+ * refuse; the server re-checks because a client check is a convenience and never a guard. Two
+ * copies of the number is exactly the drift CLAUDE.md's "five things have exactly one
+ * definition" section exists to stop — and a client component cannot import `blob.ts`, which
+ * pulls `@vercel/blob` and its Node dependencies into the browser bundle.
+ */
+export const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+/**
+ * What an organizer may upload for a logo or an event banner.
+ *
+ * The server decides the real answer from the file's magic bytes (`sniffImageFormat()` in
+ * `src/lib/blob.ts`) — this list is the `accept` attribute and the client-side pre-check, both
+ * of which the uploader controls and neither of which is evidence of anything.
+ *
+ * **SVG is absent on purpose.** It is XML text with no magic number, so it would defeat the
+ * server's one real control, and it can carry `<script>` that runs if the stored URL is opened
+ * directly. It is also not rendered by WhatsApp, Slack or iMessage share cards, and both of
+ * these fields feed OpenGraph images — so an SVG logo would silently produce a blank preview.
+ */
+export const UPLOADABLE_IMAGE_MIME = ["image/png", "image/jpeg", "image/webp"] as const;
+
+/** The `accept` attribute for the file input. Derived, never written out a second time. */
+export const UPLOAD_ACCEPT_ATTR = UPLOADABLE_IMAGE_MIME.join(",");

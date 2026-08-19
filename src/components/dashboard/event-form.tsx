@@ -16,6 +16,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { EventWithPaymentMode } from "@/components/dashboard/data";
 import { CATEGORIES, CITIES, DEFAULT_TIMEZONE } from "@/lib/constants";
 import { eventCreateSchema, eventUpdateSchema } from "@/lib/validations";
@@ -91,6 +92,11 @@ export function EventForm({
   const isEdit = Boolean(event);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(event, orgDefaultPaymentMode));
   const [pending, setPending] = useState(false);
+  /**
+   * True while banner bytes are in flight — gates Save so the form cannot persist the previous
+   * URL a moment before the upload overwrites `draft` with the new one. See `ImageUploadField`.
+   */
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
@@ -369,23 +375,20 @@ export function EventForm({
             ) : null}
           </Field>
 
-          <Field
+          <ImageUploadField
             id="event-banner"
-            label="Banner image URL"
-            hint="A wide image, 1200×630 or larger."
+            label="Banner image"
+            hint="A wide image, 1200×630 or larger. Upload a PNG, JPEG or WebP — or paste a URL."
+            value={draft.bannerUrl}
+            onChange={(url) => set("bannerUrl", url)}
+            endpoint="/api/org/event-banner"
             error={fieldErrors.bannerUrl}
-          >
-            <Input
-              {...fieldA11y("event-banner", true, fieldErrors.bannerUrl)}
-              type="url"
-              value={draft.bannerUrl}
-              onChange={(e) => set("bannerUrl", e.target.value)}
-              placeholder="https://…"
-              disabled={pending}
-            />
-          </Field>
+            disabled={pending}
+            onUploadingChange={setUploading}
+            previewShape="wide"
+          />
 
-          <SubmitButton pending={pending}>
+          <SubmitButton pending={pending || uploading}>
             {isEdit ? "Save changes" : "Create draft event"}
           </SubmitButton>
         </form>

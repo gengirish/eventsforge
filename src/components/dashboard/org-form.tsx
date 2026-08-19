@@ -16,6 +16,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { OrgWithCollection } from "@/components/dashboard/data";
 import { orgUpdateSchema } from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
@@ -150,6 +151,13 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     brandColor: org.brandColor ?? "",
   }));
   const [pending, setPending] = useState(false);
+  /**
+   * True while branding bytes are in flight. It gates the submit button, and that is not
+   * cosmetic: without it an organizer can pick a logo and hit Save a second later, the form
+   * saves the *old* URL, and the upload then writes the new one into `draft` — leaving the
+   * field showing a URL that is not in the database, with nothing to indicate the mismatch.
+   */
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
@@ -287,16 +295,18 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               />
             </Field>
 
-            <Field id="org-form-logo" label="Logo URL" error={fieldErrors.logoUrl}>
-              <Input
-                {...fieldA11y("org-form-logo", false, fieldErrors.logoUrl)}
-                type="url"
-                value={draft.logoUrl}
-                onChange={(e) => set("logoUrl", e.target.value)}
-                placeholder="https://…"
-                disabled={pending}
-              />
-            </Field>
+            <ImageUploadField
+              id="org-form-logo"
+              label="Logo"
+              hint="Upload a PNG, JPEG or WebP — or paste a URL if you host it yourself."
+              value={draft.logoUrl}
+              onChange={(url) => set("logoUrl", url)}
+              endpoint="/api/org/logo"
+              error={fieldErrors.logoUrl}
+              disabled={pending}
+              onUploadingChange={setUploading}
+              previewShape="square"
+            />
           </div>
 
           <Field
@@ -612,7 +622,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
         </CardContent>
       </Card>
 
-      <SubmitButton pending={pending}>Save organization</SubmitButton>
+      <SubmitButton pending={pending || uploading}>Save organization</SubmitButton>
     </form>
   );
 }

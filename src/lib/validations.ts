@@ -83,7 +83,35 @@ export const eventStatusSchema = z.enum([
   "COMPLETED",
 ]);
 
-const optionalUrl = z.union([z.url(), z.literal("")]).optional().nullable();
+/**
+ * An optional absolute URL — `logoUrl`, `bannerUrl`, `website`, `onlineUrl`.
+ *
+ * **`z.url()` validates parseability, not scheme.** It accepts `javascript:alert(1)`,
+ * `data:text/html,…`, `ftp://` and `mailto:` — verified against the installed Zod. Today every
+ * consumer happens to be inert against those: an `<img src>` does not execute `javascript:`, and
+ * the OpenGraph and JSON-LD sites are meta tags. It stops being inert the moment one of these
+ * values reaches an `<a href>` or a CSS `url()`, and `onlineUrl` — the meeting link shown to
+ * ticket holders — is the field most likely to.
+ *
+ * Restricting to http(s) is safe to apply retroactively precisely because no organizer can have
+ * meant to store a `javascript:` URL. Note this is deliberately *not* a restriction to our own
+ * blob host: the paste-a-URL path is retained by design, and an organizer serving their logo
+ * from their own CDN must keep working — including on a `PUT /api/org` that only touches their
+ * support phone number, since the whole object is revalidated every time.
+ *
+ * The length bound matches the column being unbounded text; a URL this long is a payload, not an
+ * address.
+ */
+const optionalUrl = z
+  .union([
+    z
+      .url()
+      .max(2048, "That URL is too long")
+      .refine((v) => /^https?:\/\//i.test(v), "Use an http:// or https:// address"),
+    z.literal(""),
+  ])
+  .optional()
+  .nullable();
 const optionalText = (max: number) => z.string().trim().max(max).optional().nullable();
 
 /**
@@ -348,6 +376,18 @@ const tierBase = {
   salesStartAt: isoDateTimeSchema.optional().nullable(),
   salesEndAt: isoDateTimeSchema.optional().nullable(),
   hidden: z.boolean().optional(),
+  /**
+   * Whether a ticket on this tier comes with a meal, which mints one `MealCoupon` per ticket at
+   * payment time (`markOrderPaid()` step 2b).
+   *
+   * Read at mint time and never again, so un-ticking it later cannot retract a coupon already
+   * issued — the same snapshot discipline `OrderItem` applies to price.
+   *
+   * This is NOT the same thing as selling a separate free "food" tier. That mints an ordinary
+   * ticket with an *entry* QR: it consumes inventory, scans green at the door, and produces no
+   * MealCoupon at all, so the food counter refuses it as UNKNOWN. The meal rail is this flag.
+   */
+  includesMeal: z.boolean().optional(),
 };
 
 /** Shared across create and update, which have different required sets but the same rules. */

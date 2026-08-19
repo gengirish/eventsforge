@@ -19,18 +19,15 @@ export type ApiResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; status: number };
 
-async function request<T>(
+async function send<T>(
   method: string,
   path: string,
-  body?: unknown
+  body: BodyInit | undefined,
+  headers?: Record<string, string>
 ): Promise<ApiResult<T>> {
   let res: Response;
   try {
-    res = await fetch(path, {
-      method,
-      headers: body === undefined ? undefined : { "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    res = await fetch(path, { method, headers, body });
   } catch {
     // Offline, DNS, or a dropped connection. Never surfaced as a validation error.
     return { ok: false, error: "Could not reach the server. Check your connection.", status: 0 };
@@ -55,10 +52,41 @@ async function request<T>(
   };
 }
 
+function request<T>(method: string, path: string, body?: unknown): Promise<ApiResult<T>> {
+  return send<T>(
+    method,
+    path,
+    body === undefined ? undefined : JSON.stringify(body),
+    body === undefined ? undefined : { "content-type": "application/json" }
+  );
+}
+
+/**
+ * A file upload. Multipart, and therefore the one call here that is not JSON.
+ *
+ * It still goes through this module rather than calling `fetch` from the component, because the
+ * two behaviours documented at the top of this file are exactly the ones an upload needs. A 401
+ * is *likelier* here than anywhere else: the user has been sitting on an edit form, possibly for
+ * a long time, which is precisely how a Clerk session expires. A component with its own `fetch`
+ * would handle that differently from every other mutation in the dashboard.
+ *
+ * **No `content-type` header.** The browser has to set it itself, because only it knows the
+ * multipart boundary it generated. Setting `multipart/form-data` by hand omits that boundary and
+ * the server then fails to parse a body that looks perfectly fine on the wire — the classic
+ * version of this bug, and the reason `send()` takes its headers as an argument rather than
+ * assuming JSON.
+ */
+function upload<T>(path: string, file: File): Promise<ApiResult<T>> {
+  const form = new FormData();
+  form.append("file", file);
+  return send<T>("POST", path, form);
+}
+
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body: unknown) => request<T>("POST", path, body),
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
   del: <T>(path: string) => request<T>("DELETE", path),
+  upload,
 };

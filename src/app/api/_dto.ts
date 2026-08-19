@@ -157,6 +157,8 @@ export type TierDto = {
   quantityAvailable: number;
   minPerOrder: number;
   maxPerOrder: number;
+  /** A ticket on this tier mints a meal coupon at payment time. */
+  includesMeal: boolean;
   salesStartAt: string | null;
   salesEndAt: string | null;
   hidden: boolean;
@@ -180,6 +182,7 @@ export function toTierDto(tier: TicketType): TierDto {
     ),
     minPerOrder: tier.minPerOrder,
     maxPerOrder: tier.maxPerOrder,
+    includesMeal: tier.includesMeal,
     salesStartAt: isoOrNull(tier.salesStartAt),
     salesEndAt: isoOrNull(tier.salesEndAt),
     hidden: tier.hidden,
@@ -759,3 +762,27 @@ export type MealCouponRedeemDto = {
  * `scanner-screen.tsx`) depends on the two routes never inventing their own reason strings.
  */
 export type MealCouponRedeemForbiddenReason = "REFUNDED" | "WRONG_EVENT" | "BAD_SIGNATURE";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Branding image uploads
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `POST /api/org/logo` and `POST /api/org/event-banner` success body.
+ *
+ * The client only strictly needs `url` — it writes that into the field the organizer was
+ * already editing. `width`/`height` let the control show what was actually stored, which is not
+ * always what was picked: the server contains a large image within a ceiling, so an organizer
+ * who uploads a 4000 px poster should be able to see it landed at 1600.
+ *
+ * **Both are `0` when `sharp` could not be loaded** (`src/lib/blob.ts` degrades to storing the
+ * original bytes on the magic-byte verdict alone). Zero is the honest answer there — the server
+ * genuinely does not know the dimensions — and the control must print nothing rather than
+ * render "0 × 0".
+ */
+export type UploadedImageDto = {
+  url: string;
+  contentType: string;
+  width: number;
+  height: number;
+};
