@@ -214,6 +214,21 @@ WHERE o."razorpayPaymentId" LIKE 'manual\_%' AND r.status <> 'PROCESSED';
   the door — see `notifyTransferCompleted()`, and do not make that send conditional.
 - **`toEmail` is not verified.** A typo sends the claim link to a stranger's inbox, and it is a
   bearer credential. The offer can be withdrawn until it is claimed, which is the only recovery.
+- **A claim page can look usable while its file upload is refused.** `loadClaim()` computes
+  `unusableReason` from the transfer's `status`/`expiresAt` and the ticket's
+  `status`/`checkedInAt` — it never consults the *event's* status. `prepareRegistrationUpload()`
+  does: it requires `PUBLISHED` and `endsAt > now`. So if an event is cancelled while an offer is
+  still `PENDING` and unexpired (offers live up to 7 days, so a cancellation of a future or
+  multi-day event is realistic), the claim page renders its questions normally but a `FILE`
+  field's upload answers `EVENT_UNAVAILABLE`, and the claimant sees a form that cannot be
+  submitted with no way to tell why. Narrow — it needs a non-PUBLISHED event *and* a FILE field on
+  that event — but the failure is indistinguishable from a bug.
+
+  Deliberately **not** fixed by loosening the upload gate: that gate is the only thing standing
+  between an anonymous endpoint and free file hosting. The honest fix is for `loadClaim()` to
+  refuse a claim on an event that is no longer live, which is a change to transfer semantics
+  (should a cancelled event's ticket still be transferable at all?) and a product decision rather
+  than a patch.
 - **No E2E coverage.** See below.
 
 ### 1.8 A mistyped code is refused as a forgery, and a door failure leaves no trace
@@ -441,15 +456,37 @@ forged local manifest changes what is *displayed*, never what is *recorded*.
 - **A deleted organization's uploaded images persist.** `Organization` cascades across every
   tenant-scoped table, but nothing cascades into Blob. Relevant if a DPDP/GDPR erasure request
   ever arrives; the prefix above is how it would be answered.
-- **EXIF is stripped only when `sharp` loads.** The re-encode is deliberately opportunistic
-  (CLAUDE.md, "Branding uploads"), so on a deploy where the native binary is missing the upload
-  still succeeds and the original bytes are stored — GPS coordinates from a phone camera
-  included. The degradation is silent by design; `width`/`height` coming back as `0` is the only
-  signal, and nothing alerts on it.
-- **An uploaded blob is public the instant it exists, before the form is saved.** A DRAFT event's
-  banner is therefore reachable at a URL while the event itself is unpublished. Harmless for a
-  poster, and worth saying out loud because the same module is the obvious place to serve `FILE`
-  registration answers later, where it would not be.
+- **EXIF is stripped only when `sharp` loads, and never from a PDF or a HEIC.** Two separate gaps
+  under one heading:
+  - *Branding images.* The re-encode is deliberately opportunistic (CLAUDE.md, "Branding
+    uploads"), so on a deploy where the native binary is missing the upload still succeeds and the
+    original bytes are stored — GPS coordinates from a phone camera included. The degradation is
+    silent by design; `width`/`height` coming back as `0` is the only signal, and nothing alerts
+    on it.
+  - *Registration `FILE` answers.* `uploadRegistrationFile()` re-encodes PNG, JPEG and WebP
+    through the same path, but **passes PDF and HEIC through untouched**, so whatever metadata
+    they carry survives. Neither is an oversight. A PDF cannot go through `sharp` at all. HEIC is
+    passed through because `reencode()` picks its output encoder from the mime and has no HEIC
+    branch — routing it there would emit JPEG bytes under a `.heic` name, which is precisely the
+    filename-lies-about-content failure `extensionMatchesBytes()` exists to prevent — and because
+    deployments vary on whether `sharp` carries libheif, so decoding would reject real iPhone
+    photos on some builds and not others. The exposure is narrower than the branding case (these
+    blobs are private and reach only the organizer who must read them) but it is real: an
+    attendee's ID photo may carry the coordinates of their home.
+- **An uploaded branding blob is public the instant it exists, before the form is saved.** A DRAFT
+  event's banner is therefore reachable at a URL while the event itself is unpublished. Harmless
+  for a poster. This entry used to warn that the same module was "the obvious place to serve
+  `FILE` registration answers later, where it would not be" — that came true, and the answer was
+  a **separate function** (`uploadRegistrationFile()`, `access: "private"`) rather than a flag on
+  the existing one, so the public default could not be inherited by accident. See CLAUDE.md,
+  "Registration file uploads".
+- **Registration attachments are orphaned on the same terms as branding, but attendee-driven.**
+  The upload fires at submit, before `/api/checkout/hold` — it has to, because
+  `createPendingOrder()` validates the answers before it takes the hold — so a buyer who uploads
+  and then abandons at the payment step leaves bytes nothing references. Bounded by the 5 MB cap
+  and a 5/min per-IP limit, and accepted for the same reasons §5 already accepts branding
+  orphans. The `event/{eventId}/reg/` prefix is the seam a retention sweep or an erasure request
+  would work on.
 
 ---
 

@@ -674,6 +674,9 @@ export type ClaimView = {
   expiresAt: Date;
   ticket: { id: string; code: string; tierName: string };
   event: {
+    /** Needed by the claim form to scope a FILE-field upload to `/api/checkout/upload`, which
+     *  is keyed on `eventId` + `fieldId` (see `prepareRegistrationUpload()`). */
+    id: string;
     title: string;
     startsAt: Date;
     endsAt: Date | null;
@@ -716,6 +719,7 @@ export async function loadClaim(claimToken: string, now: Date = new Date()): Pro
       },
       event: {
         select: {
+          id: true,
           title: true,
           startsAt: true,
           endsAt: true,
@@ -744,6 +748,7 @@ export async function loadClaim(claimToken: string, now: Date = new Date()): Pro
     expiresAt: row.expiresAt,
     ticket: { id: row.ticket.id, code: row.ticket.code, tierName: row.ticket.ticketType.name },
     event: {
+      id: row.event.id,
       title: row.event.title,
       startsAt: row.event.startsAt,
       endsAt: row.event.endsAt,

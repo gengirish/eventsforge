@@ -1,12 +1,18 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { loadDashboard, loadOfflineRefundState, loadOrder } from "@/components/dashboard/data";
+import {
+  loadDashboard,
+  loadOfflineRefundState,
+  loadOrder,
+  loadOrderRegistrationAnswers,
+} from "@/components/dashboard/data";
 import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
 import { OrderMoneyCard } from "@/components/dashboard/order-money-card";
 import { UpiVerifyPanel } from "@/components/dashboard/upi-verify-panel";
+import { RegistrationAnswersCard } from "@/components/dashboard/registration-answers";
 import {
   NoAccessPanel,
   OrderStatusBadge,
@@ -74,6 +80,7 @@ export default async function OrderDetailPage({ params }: Props) {
   // card to them anyway, and `GET /api/refunds` (the money-and-status half of the same surface)
   // enforces the identical floor.
   const offlineRefunds = isOwner ? await loadOfflineRefundState(state.session, id) : {};
+  const answersState = await loadOrderRegistrationAnswers(state.session, id);
 
   return (
     <div className="space-y-6">
@@ -167,6 +174,12 @@ export default async function OrderDetailPage({ params }: Props) {
           </div>
         </CardContent>
       </Card>
+
+      <RegistrationAnswersCard
+        orderId={order.id}
+        state={answersState}
+        tickets={order.tickets.map((t) => ({ id: t.id, attendeeName: t.attendeeName, code: t.code }))}
+      />
 
       <DeliveryPanel order={order} />
 

@@ -36,6 +36,7 @@ under `src/`:
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
+| Registration file answers | `src/lib/{blob,registration-uploads,upload-origin}.ts`, `api/checkout/upload`, `api/orders/[id]/files/[fieldId]` |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
 | Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
 | Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
@@ -651,9 +652,84 @@ before the event row exists, so an id-scoped route is unusable in half the flow.
 
 **Multipart is the first thing here that gets no CORS preflight.** Every other mutation sends
 `content-type: application/json`, which is a non-simple type a cross-origin page cannot post at
-all. `multipart/form-data` is simple, so `_upload.ts` checks `Origin` against `siteUrl()`. Clerk's
-`SameSite=Lax` cookie already blocks the attack, but that is somebody else's default defending an
-endpoint we own.
+all. `multipart/form-data` is simple, so the upload routes check `Origin`. Clerk's `SameSite=Lax`
+cookie already blocks the attack on the *branding* routes, but that is somebody else's default
+defending an endpoint we own — and the attendee upload route below has no cookie at all, which is
+why `originAllowed()` moved out of `_upload.ts` into `src/lib/upload-origin.ts` once a third caller
+appeared.
+
+### Registration file uploads — the same bytes, the opposite exposure
+
+A `RegistrationField` of type `FILE` lets an attendee attach a PDF or a photo — a medical
+declaration, an ID, a signed consent. The form engine has validated these since it shipped
+(`FIELD_VALIDATORS.FILE`, `MAX_FILE_BYTES`, `ALLOWED_FILE_EXTENSIONS`); what did not exist was
+anything that touched bytes, so checkout took the whole event off sale rather than render an
+input that could not work. That guard survives as `hasUnavailableFileField()` (renamed from
+`hasUnsupportedField()`) and now asks a **configuration** question rather than a type one: a FILE
+field is refused only where `BLOB_READ_WRITE_TOKEN` is unset, so a bare clone still degrades
+gracefully instead of pretending to collect.
+
+**`uploadRegistrationFile()` is a separate function from `uploadBrandImage()`, and the separation
+is the security control.** They differ on every axis: public vs **private** access, an
+authenticated admin vs an **anonymous attendee**, three raster formats vs five including PDF, and
+a logo the organizer publishes vs somebody's medical form. Merging them behind an `access` flag
+would put that distinction one careless edit away from publishing attendee PII at a permanent URL.
+It is the same argument `collectionVpa` and `payoutVpa` get: same string shape, opposite exposure
+class, so keep them structurally apart rather than parameterised.
+
+**One signature table, two policies.** `sniffImageFormat()` and `sniffRegistrationFormat()` filter
+the same `MAGIC` array by allowed extension. A second copy of the table is how a fix to the RIFF
+trap lands on one caller and silently misses the other. Two entries carry that trap forward:
+
+- **PDF** is `%PDF-`, five bytes, unremarkable.
+- **HEIC** needs `ftyp` at offset 4 **and** a brand of `heic`/`heix`/`hevc`/`mif1` at offset 8.
+  `ftyp` alone is the ISO base media container and matches MP4, MOV, 3GP and AVIF too — exactly as
+  bare `RIFF` matches WAV and AVI. Refusing HEIC outright was not an option: it is what every
+  recent iPhone shoots by default.
+
+**The extension must agree with the bytes.** `ALLOWED_FILE_CONTENT_TYPES` existed with no consumer
+until `extensionMatchesBytes()`; a `.pdf` holding JPEG bytes is refused rather than silently
+relabelled, because `FileAnswer.name` is what the organizer clicks and what the download is named,
+and a filename that lies is one the organizer cannot debug.
+
+**PDF and HEIC are stored as received.** A PDF cannot go through `sharp`; HEIC is passed through
+because `reencode()` picks its encoder from the mime and has no HEIC branch, so it would emit JPEG
+bytes under a `.heic` name — the very failure the check above exists to prevent — and because
+libheif is not on every deploy. **EXIF survives on both**, recorded in PRODUCTION-HARDENING §5.
+
+**The gate is not a hold, and it cannot be.** `POST /api/checkout/upload` is the second
+DoS-shaped endpoint after `/api/checkout/hold`: public, unauthenticated, spending billed storage
+before any money moves. The obvious gate — require a live `holdId` — is unreachable, because
+`createPendingOrder()` runs `validateSubmission()` *before* `takeHold()`, so the file's URL must
+already exist when the hold request is made. Gating on a hold would mean splitting answer
+validation across two requests (breaking the engine's second invariant) or reserving seats for
+anyone who merely clicks into checkout. So the gate is everything else, cheapest first: `Origin`,
+a 5/min per-IP limit, **the event is PUBLISHED and `endsAt > now`** (the same predicate `takeHold()`
+refuses on), and **the field is a live `FILE` field on that event** — which is what stops the
+endpoint being generic storage.
+
+**Its refusals are deliberately vague where every other route's are specific.** A missing event and
+a draft one give one answer; a missing field and a wrong-typed one give another. This endpoint is
+anonymous, so a precise message turns it into an oracle for walking ids and mapping unpublished
+events. The organizer-facing routes stay specific because they are already role-gated.
+
+**The upload fires once per submit, never per file pick.** `FieldInput` holds the chosen `File` and
+each surface's submit handler sends it — which is also what keeps the renderer shared with the
+transfer claim page, per the "one definition" rule.
+
+**The unconfigured refusal is a UX property, not a control — and that is fine here.**
+`hasUnavailableFileField()` is called in `checkout-data.ts` for the page and nowhere in
+`/api/checkout/hold`, so a hand-forged `FileAnswer` posted directly at an unconfigured deployment
+is not refused *for that reason*: `FIELD_VALIDATORS.FILE` takes any `z.url()`, and the row is
+written. Nothing is exploitable downstream, because `registrationPathnameFromUrl()` refuses to
+sign anything that is not a Blob URL under the registration prefix — the forged answer simply
+503s when an organizer clicks it. Worth knowing before someone "hardens" the hold route on the
+assumption the browser refusal was load-bearing.
+
+**Reading one back is `GET /api/orders/[id]/files/[fieldId]`** (MANAGER+, org-scoped), which 302s
+to a signed URL valid for minutes. The raw blob URL is never server-rendered into dashboard HTML —
+same argument as `OrderTicketRow` carrying no `Ticket.token`: a credential in the page is exposed
+on every visit, not only when somebody clicks.
 
 ### The PWA and the door scanner
 
@@ -1099,6 +1175,20 @@ may be some *other* project's Postgres. A port collision on 55432 sent a run at 
 database, which failed only because the credentials happened not to match. Check what is already
 bound before picking a port.
 
+**A cold route answers 404 in HTML, and that silently satisfies an authorization assertion.**
+Found while writing `registration-file.spec.ts`, and it generalises to every spec whose first
+assertion is a status code. Under `next dev` a route that has not been compiled yet does not 404
+*as itself* — Next serves its own not-found page, with `content-type: text/html`. A test asserting
+"an anonymous request is refused" sees 404 and passes without the handler ever having run. It
+survived at roughly one run in four, which is exactly the rate that gets written off as flake.
+
+`Promise.all` warm-up does not fix it: the warm request is itself served the HTML 404 and returns
+happily. The working shape is a **sequential** warm-up that retries each API path until the
+response is `application/json`. That works because every handler is wrapped in `withApiErrors()`,
+so a JSON body is proof the route compiled and the wrapper ran — an HTML body proves only that
+Next answered. `registration-file.spec.ts` has the helper; copy it rather than reinventing the
+diagnosis.
+
 ## Conventions
 
 - Money: stored in paise (`Int`), displayed as `₹` with `en-IN` locale. Never floats.
@@ -1145,7 +1235,7 @@ bound before picking a port.
 - **`/help` is not in the service worker's precache** (`public/sw.js` holds `/scan` and
   `/offline`). `src/app/offline/page.tsx` therefore carries no help link — it would be guaranteed
   dead for the one visitor who is certainly offline — and the e2e spec asserts the absence.
-- **Five things have exactly one definition, and each was extracted because a second copy
+- **Six things have exactly one definition, and each was extracted because a second copy
   would drift silently.** Do not reimplement any of them locally:
   - `siteUrl()` / `unusableBaseUrl()` (`src/lib/site-url.ts`) — the guard that refuses to mail
     a `localhost` link. Every module that sends a link uses it: ticket delivery *and* transfer
@@ -1172,6 +1262,12 @@ bound before picking a port.
     `RegistrationField` renders. Checkout and the transfer claim page ask the same questions;
     the field types are the contract, and `registration-forms.ts` generates the matching Zod
     schema from the same definitions.
+  - `originAllowed()` (`src/lib/upload-origin.ts`) — the `Origin` check on every multipart route.
+    Multipart is the one content type a cross-origin page can POST with no preflight, so this is
+    the only control of its kind those endpoints have. It was private to
+    `src/app/api/org/_upload.ts` until the attendee upload route became a third caller. The
+    dangerous direction of a second copy here is not that it drifts loose — it is that it drifts
+    *absent*, on the one route (`/api/checkout/upload`) with no session cookie to fall back on.
 - Styling is **Tailwind v4 only** — no CSS Modules, no CSS-in-JS, no inline `style` for
   anything themeable. Category colours are static class strings in a lookup map; a class built
   as `` `bg-cat-${slug}` `` is purged silently. See DESIGN.md.

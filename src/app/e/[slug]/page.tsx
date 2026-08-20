@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { BadgeCheck, CalendarDays, Clock, MapPin, Video } from "lucide-react";
 import { brandStyle } from "@/components/brand";
 import { formatEventWindow, zoneLabel } from "@/components/format";
-import { hasUnsupportedField, loadEventFormFields } from "@/components/public/checkout-data";
+import { hasUnavailableFileField, loadEventFormFields } from "@/components/public/checkout-data";
 import { loadPublicEvent } from "@/components/public/data";
 import { EventBanner } from "@/components/public/event-card";
 import { eventDescription, eventJsonLd, jsonLdScript } from "@/components/public/jsonld";
@@ -355,7 +355,7 @@ export default async function EventPage({ params }: Props) {
                   eventId={event.id}
                   eventTitle={event.title}
                   fields={fields}
-                  unsupportedFields={hasUnsupportedField(fields)}
+                  fileFieldsUnavailable={hasUnavailableFileField(fields)}
                   // Formatted here, on the server, in the event's own timezone — the same
                   // helpers the ticket email and `/t/[token]` use, so a buyer forwarding their
                   // confirmation to WhatsApp gets the details the email would have given them.

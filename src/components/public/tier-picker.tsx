@@ -83,7 +83,7 @@ export function TierPicker({
   eventId,
   eventTitle,
   fields = [],
-  unsupportedFields = false,
+  fileFieldsUnavailable = false,
   eventWhen,
   eventWhere,
   paymentMode,
@@ -93,7 +93,9 @@ export function TierPicker({
   eventId: string;
   eventTitle: string;
   fields?: FormFieldDef[];
-  unsupportedFields?: boolean;
+  /** True when the form asks for a FILE answer and this deployment cannot currently collect one
+   *  (`hasUnavailableFileField()` — a configuration question, not a fact about the field type). */
+  fileFieldsUnavailable?: boolean;
   /** Server-formatted event date and place, forwarded to the confirmation screen so the message
    *  a buyer forwards to themselves carries the same details the email does. */
   eventWhen: string;
@@ -255,7 +257,7 @@ export function TierPicker({
             tierName={selected.name}
             quantity={quantity}
             fields={fields}
-            unsupported={unsupportedFields}
+            fileFieldsUnavailable={fileFieldsUnavailable}
             timezone={timezone}
             onCancel={() => setCheckingOut(false)}
           />

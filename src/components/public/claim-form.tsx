@@ -5,11 +5,13 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import type { AnswerIssue, FormFieldDef } from "@/lib/registration-forms";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
+import { hasPendingFiles, resolvePendingFiles } from "@/components/public/registration-file-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ApiResponse } from "@/lib/api-response";
 import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
 import type { TransferClaimDto, TransferClaimErrorDto } from "@/app/api/transfers/claim/route";
+
 
 /**
  * Accepting a handed-over ticket.
@@ -17,7 +19,10 @@ import type { TransferClaimDto, TransferClaimErrorDto } from "@/app/api/transfer
  * The per-ticket questions are asked *here*, before the ticket moves, and the answers replace
  * the previous holder's rather than being inherited. That is a safety decision, not tidiness:
  * a t-shirt size belonging to somebody who is not coming is merely wrong, but an emergency
- * contact belonging to them is dangerous.
+ * contact belonging to them is dangerous. That is also why a FILE answer must be uploaded fresh
+ * here rather than carried over from whoever held the ticket before — an uploaded ID or medical
+ * form belonging to the previous holder is squarely the "dangerous" case the re-answer rule
+ * exists for, not merely the "wrong" one.
  *
  * On success the browser is sent straight to the new wallet link. The response deliberately
  * carries a *path* rather than the raw token in a field the page might log — the path is the
@@ -25,10 +30,14 @@ import type { TransferClaimDto, TransferClaimErrorDto } from "@/app/api/transfer
  */
 export function ClaimForm({
   claimToken,
+  eventId,
   fields,
   suggestedName,
 }: {
   claimToken: string;
+  /** Scopes a FILE-field upload to `POST /api/checkout/upload`, which validates the field
+   *  against this exact event (see `prepareRegistrationUpload()`). */
+  eventId: string;
   fields: FormFieldDef[];
   /** From `TicketTransfer.toName` when the sender supplied one — saves retyping. */
   suggestedName: string | null;
@@ -78,6 +87,31 @@ export function ClaimForm({
     setError(null);
     setIssues([]);
 
+    // ── Upload any chosen files before the claim request ──────────────────
+    //
+    // `claimTransfer()` runs `parseAnswers()` synchronously inside its own call — there is no
+    // separate hold step here to defer to — so a `{ pending: File }` reaching the route is not a
+    // valid answer to Zod's `FILE` shape at all. Resolving it to a real `FileAnswer` first is what
+    // turns "picked a file" into something the server can accept, exactly as `checkout-form.tsx`
+    // does ahead of `/api/checkout/hold`.
+    //
+    // A local copy, not `answers` itself — `setAnswers` is async, so the body built below reads
+    // from this local while the setter below only keeps an already-uploaded file out of a retry.
+    let claimAnswers: Record<string, unknown> = answers;
+    if (hasPendingFiles(answers)) {
+      const uploaded = await resolvePendingFiles(answers, eventId);
+      if (!uploaded.ok) {
+        setBusy(false);
+        setError(uploaded.message);
+        return;
+      }
+      claimAnswers = uploaded.map;
+      // Pin the successful uploads back into state so a later failure in this same submit (e.g.
+      // the claim request itself, or a second FILE field) does not force an already-uploaded file
+      // to be re-sent — and re-billed against the upload route's 5/min budget — on retry.
+      setAnswers(claimAnswers);
+    }
+
     let res: Response;
     try {
       res = await fetch("/api/transfers/claim", {
@@ -88,7 +122,7 @@ export function ClaimForm({
           attendeeName: name,
           // Already E.164 — normalised above by the schema the route parses.
           attendeePhone: normalized ?? undefined,
-          answers,
+          answers: claimAnswers,
         }),
       });
     } catch {

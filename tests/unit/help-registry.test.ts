@@ -257,7 +257,25 @@ describe("claims we must not make", () => {
   // cheaper than a reviewer remembering all five every time an article is edited.
   const FORBIDDEN: readonly (readonly [RegExp, string])[] = [
     [/\/api\/admin/, "no /api/admin/* route exists"],
-    [/\bPDF\b/i, "PDF ticket rendering is not built"],
+    /**
+     * **Narrowed 2026-08-20, and the narrowing is the point.** This used to ban the word
+     * "PDF" anywhere in any article. That was right while the only reason to write it was a
+     * ticket, but registration FILE answers now accept a PDF upload — a true, shipped, and
+     * rather important thing to tell an organizer, since it is the format a medical form or
+     * a consent slip actually arrives in.
+     *
+     * So these match PDF *near a ticket*, in either order, which is the claim that is still
+     * false: there is no PDF ticket, no download-as-PDF, nothing to print. Bounded so the
+     * pattern cannot leap a sentence boundary and pair an upload paragraph with a ticket
+     * paragraph three lines later.
+     *
+     * If an article ever needs to say "your ticket is not a PDF", rephrase it — this guard
+     * cannot tell an assertion from a denial, and a guard that argues with correct prose is
+     * one somebody eventually deletes outright.
+     */
+    [/\bPDF\b[^.]{0,60}\bticket/i, "PDF ticket rendering is not built"],
+    [/\bticket[^.]{0,60}\bPDF\b/i, "PDF ticket rendering is not built"],
+    [/\b(?:download|print|save)[^.]{0,30}\bas a PDF\b/i, "there is no PDF export"],
     [/reconcile-orders/, "the reconcile-orders cron has no handler"],
     [/platform fee of \d/i, "the platform fee is 0 bps under a launch promo — never quote a rate"],
     [/\bfee is (?:currently )?\d+(?:\.\d+)?\s*%/i, "never quote a specific fee rate"],

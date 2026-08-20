@@ -242,6 +242,16 @@ export const HELP_ARTICLES = [
     order: 14,
     updatedAt: "2026-08-19",
   },
+  {
+    id: "organizers/asking-for-a-file-upload",
+    section: "organizers",
+    slug: "asking-for-a-file-upload",
+    title: "Asking attendees for a file",
+    description:
+      "Collect a PDF or photo — an ID, a medical form, a consent slip — as part of registration, and open it later from the order.",
+    order: 15,
+    updatedAt: "2026-08-20",
+  },
 
   // ── For attendees ───────────────────────────────────────────────────────────
   {

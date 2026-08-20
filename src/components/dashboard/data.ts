@@ -13,6 +13,12 @@ import { isGatewayRefundable } from "@/lib/checkout";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
 import {
+  renderAnswers,
+  restoreForm,
+  FormEngineError,
+  type RenderedAnswer,
+} from "@/lib/registration-forms";
+import {
   toEventDto,
   toEventListItemDto,
   toOrgDto,
@@ -693,4 +699,88 @@ export async function loadOfflineRefundState(
     };
   }
   return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Registration answers — the organizer read path `/dashboard/orders/[id]` is missing
+//
+// `src/lib/registration-forms.ts` has a complete rendering engine (`restoreForm` +
+// `renderAnswers`) and, until now, zero consumers under `src/app/**` — organizers collect
+// t-shirt sizes and emergency contacts they cannot see. This closes that gap.
+//
+// Rendered **through `Order.formSnapshot`**, never the live `RegistrationField` rows — the
+// whole point of the snapshot is that archiving, renaming or re-optioning a field after this
+// order was placed must not change what it shows. `restoreForm()` throws on a snapshot version
+// this build does not understand; that is treated as a display fault local to this card, not a
+// reason to 500 an otherwise-fine order page.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type OrderAnswersState =
+  | { kind: "none" }
+  | { kind: "unreadable"; detail: string }
+  | {
+      kind: "ready";
+      perOrder: RenderedAnswer[];
+      /** Keyed by `Ticket.id`. A ticket with no per-ticket answers is simply absent here rather
+       * than mapped to `[]`, so the card can skip rendering a heading for it. */
+      perTicket: Record<string, RenderedAnswer[]>;
+    };
+
+/**
+ * One order's registration answers, rendered through its snapshot.
+ *
+ * Org-scoped the same way `loadOrder` is (`where: { id, orgId: session.orgId }`), as a
+ * standalone query rather than an extra `include` on `loadOrder` — this reads two extra
+ * relations (`Order.answers` and every `Ticket.answers`) that no other consumer of `loadOrder`
+ * needs, and `loadOrder` already has other in-flight edits landing on it this phase.
+ *
+ * Returns `"none"` only when there is genuinely nothing to show — no snapshot and no stored
+ * answer anywhere on the order — so the card can render nothing rather than an empty shell for
+ * the (still common) case of an event with no registration form at all. A snapshot that exists
+ * but whose fields the buyer left blank still renders: `renderAnswers()` keeps a stable row per
+ * field, blank or not, which is the point.
+ */
+export async function loadOrderRegistrationAnswers(
+  session: Session,
+  orderId: string
+): Promise<OrderAnswersState> {
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, orgId: session.orgId },
+    select: {
+      formSnapshot: true,
+      answers: { select: { fieldId: true, value: true, valueJson: true } },
+      tickets: {
+        orderBy: { id: "asc" },
+        select: {
+          id: true,
+          answers: { select: { fieldId: true, value: true, valueJson: true } },
+        },
+      },
+    },
+  });
+  if (!order) return { kind: "none" };
+
+  const hasAnyAnswer =
+    order.answers.length > 0 || order.tickets.some((t) => t.answers.length > 0);
+  if (order.formSnapshot === null && !hasAnyAnswer) return { kind: "none" };
+
+  let snapshot;
+  try {
+    snapshot = restoreForm(order.formSnapshot);
+  } catch (err) {
+    // A wrong `version`, or a shape `snapshotFieldSchema` cannot parse — a historical or
+    // programming fault, not something this organizer did. Surfaced as a card-local notice so
+    // the rest of the order page (money, tickets, refunds) still renders.
+    const detail = err instanceof FormEngineError ? err.message : "Unreadable form snapshot";
+    return { kind: "unreadable", detail };
+  }
+
+  const perOrder = renderAnswers(snapshot, order.answers, { scope: "PER_ORDER" });
+  const perTicket: Record<string, RenderedAnswer[]> = {};
+  for (const t of order.tickets) {
+    const rendered = renderAnswers(snapshot, t.answers, { scope: "PER_TICKET" });
+    if (rendered.length > 0) perTicket[t.id] = rendered;
+  }
+
+  return { kind: "ready", perOrder, perTicket };
 }

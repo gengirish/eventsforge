@@ -389,16 +389,33 @@ they cannot disagree.
 `FILE` fields upload to Vercel Blob and store the URL. Cap at 5 MB and a fixed extension
 allowlist; an unbounded upload field on a public checkout endpoint is a liability.
 
-**Built, but only for organizer branding.** `src/lib/blob.ts` and the two authenticated routes
-above it (`POST /api/org/logo`, `POST /api/org/event-banner`) implement that cap and allowlist —
-and enforce the type from magic bytes rather than the extension, because a filename is chosen by
-the uploader. `FILE` registration fields are still refused at checkout
-(`hasUnsupportedField()` in `src/components/public/checkout-data.ts`) and this did not change
-that: those routes take an `orgId` from an authenticated session, and checkout is public with no
-session at all. A public upload needs its own route with per-IP limits, an order-scoped pathname,
-and an answer to "what stops this being free file hosting" — none of which exists. The reusable
-seam is the layer below (`sniffImageFormat()`, the size cap, the re-encode), so that route would
-be a caller rather than a rewrite.
+**Built for organizer branding first, then for attendees.** `src/lib/blob.ts` and the two
+authenticated routes above it (`POST /api/org/logo`, `POST /api/org/event-banner`) implement that
+cap and allowlist — and enforce the type from magic bytes rather than the extension, because a
+filename is chosen by the uploader.
+
+This section used to say `FILE` registration fields were "still refused at checkout", and set out
+what a public upload would need: *its own route with per-IP limits, an order-scoped pathname, and
+an answer to "what stops this being free file hosting"*. That has been built, and each of the three
+was answered — one of them differently than predicted:
+
+- **Its own route.** `POST /api/checkout/upload`, public and unauthenticated like `/checkout/hold`
+  beside it, with an `Origin` check (multipart gets no CORS preflight and there is no session
+  cookie here) and a 5/min per-IP limit.
+- **Not an order-scoped pathname — an *event*-scoped one.** `event/{eventId}/reg/{fieldId}` with a
+  random suffix. Order scoping turned out to be impossible: `createPendingOrder()` validates the
+  answers *before* it takes the hold, so the file's URL has to exist before there is an order or a
+  hold to scope it to. The event prefix is also the better seam for a retention sweep or an
+  erasure request, which is the query that will actually be run against these one day.
+- **What stops it being free file hosting**: the event must be `PUBLISHED` and still sellable
+  (`endsAt > now`, the same predicate `takeHold()` refuses on), *and* the `fieldId` must resolve to
+  a live `FILE` field on that event. Without the second conjunct any id pair would take bytes.
+
+The reusable seam was indeed the layer below, and `uploadRegistrationFile()` is a caller of it
+rather than a rewrite — but it is a **separate function, never a flag on `uploadBrandImage()`**.
+These blobs are `access: "private"`; a branding image is public. Same bytes, opposite exposure
+class, so they are kept structurally apart for the reason `collectionVpa` and `payoutVpa` are.
+See CLAUDE.md, "Registration file uploads".
 
 ### 4.6 Fees and the payout ledger
 
@@ -654,7 +671,7 @@ TICKET_SIGNING_SECRET                         HMAC for QR payloads — rotating 
 AGENTMAIL_API_KEY / AGENTMAIL_INBOX
 WHATSAPP_HUB_URL / WHATSAPP_HUB_API_KEY / WHATSAPP_TENANT_ID=events
 UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN
-BLOB_READ_WRITE_TOKEN                         Branding uploads — optional, see below
+BLOB_READ_WRITE_TOKEN                         Branding + registration uploads — optional, see below
 SENTRY_DSN / NEXT_PUBLIC_SENTRY_DSN
 CRON_SECRET / ADMIN_SECRET
 NEXT_PUBLIC_APP_URL
@@ -688,6 +705,11 @@ working exactly as it did before uploads existed — `isBlobConfigured()` is the
 routes answer 503. It is server-side only and must never be prefixed `NEXT_PUBLIC_`: it grants
 write access to the store, and `src/lib/blob.ts` carries `import "server-only"` so a client
 component importing it is a build error rather than a shipped token.
+
+Unset, it also disables registration `FILE` fields: `hasUnavailableFileField()` refuses checkout on
+an event that asks for one, rather than rendering a picker whose upload would 503. That is the
+right degradation but a blunt one — an event with a single optional attachment field cannot sell
+at all on a deployment with no token.
 
 `TICKET_SIGNING_SECRET` is the one that needs a rotation plan before launch: rotating it
 invalidates every issued QR. Add a `keyVersion` byte to the payload prefix now so a future

@@ -18,6 +18,7 @@ import TransferringATicket from "./organizers/transferring-a-ticket.mdx";
 import Refunds from "./organizers/refunds.mdx";
 import RefundingADirectUpiPayment from "./organizers/refunding-a-direct-upi-payment.mdx";
 import BrandingAndOrganizationSettings from "./organizers/branding-and-organization-settings.mdx";
+import AskingForAFileUpload from "./organizers/asking-for-a-file-upload.mdx";
 
 // ── For attendees ─────────────────────────────────────────────────────────────
 import BuyingATicket from "./attendees/buying-a-ticket.mdx";
@@ -63,6 +64,7 @@ export const HELP_BODIES: Record<HelpArticleId, MdxBody> = {
   "organizers/refunds": Refunds,
   "organizers/refunding-a-direct-upi-payment": RefundingADirectUpiPayment,
   "organizers/branding-and-organization-settings": BrandingAndOrganizationSettings,
+  "organizers/asking-for-a-file-upload": AskingForAFileUpload,
 
   "attendees/buying-a-ticket": BuyingATicket,
   "attendees/paying-by-upi-and-what-the-utr-is": PayingByUpiAndWhatTheUtrIs,

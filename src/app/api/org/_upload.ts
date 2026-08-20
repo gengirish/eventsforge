@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { apiError } from "@/lib/auth";
 import { MAX_IMAGE_UPLOAD_BYTES } from "@/lib/constants";
 import type { UploadFailure } from "@/lib/blob";
-import { siteUrl } from "@/lib/site-url";
+import { originAllowed } from "@/lib/upload-origin";
 
 /**
  * The multipart half of `POST /api/org/logo` and `POST /api/org/event-banner`.
@@ -13,51 +13,14 @@ import { siteUrl } from "@/lib/site-url";
  *
  * Not a route: Next only treats `route.ts` / `page.tsx` as routes, and `_dto.ts` next door is
  * the existing precedent for a shared module living under `src/app/api`.
+ *
+ * `originAllowed()` used to live here. It moved to `src/lib/upload-origin.ts` when the attendee
+ * upload route became a third caller — see that file for why the check exists at all.
  */
 
 type ReadResult =
   | { ok: true; bytes: ArrayBuffer }
   | { ok: false; error: string; status: number };
-
-/**
- * **Multipart is the first thing this app accepts that does not get a CORS preflight.**
- *
- * Every other mutation goes through `api-client.ts`, which sends `content-type:
- * application/json` — a non-simple content type, so the browser must preflight and a
- * cross-origin page cannot POST to it at all. `multipart/form-data` is one of the three *simple*
- * content types: a plain HTML form on any site can submit it to us directly, with the user's
- * cookies attached and no preflight to refuse it.
- *
- * Clerk's session cookie is `SameSite=Lax`, which already blocks that. But that is a default of
- * somebody else's library defending an endpoint we own, and nothing in this repo asserts it. The
- * attack it would allow is not catastrophic — the response is opaque cross-origin, so an
- * attacker gets an upload billed to us and cannot read the URL back — but the fix is one
- * comparison, so there is no reason to rely on the cookie alone.
- *
- * A missing `Origin` is allowed: same-origin `fetch` in some browsers omits it, and every
- * non-browser caller (curl, a test) has no reason to send one. A *present and wrong* origin is
- * the only case that is refused, which is exactly the cross-site form POST.
- *
- * **Compared against the request's own `Host`, not against `siteUrl()`.** Both are correct in
- * production, but `NEXT_PUBLIC_APP_URL` names one canonical host and every preview deployment
- * answers on a different `eventsforge-<hash>.vercel.app` — so checking against `siteUrl()` would
- * refuse every upload on every preview, which is precisely where this gets exercised before it
- * ships. `Host` is set by the browser to the host it is talking to, so a page on `attacker.com`
- * posting here still sends our host and its own origin, and the mismatch is caught.
- */
-function originAllowed(req: NextRequest): boolean {
-  const origin = req.headers.get("origin");
-  if (!origin) return true;
-  const host = req.headers.get("host");
-  try {
-    const originHost = new URL(origin).host;
-    if (host && originHost === host) return true;
-    // Falls back to the configured canonical host, which covers a proxy that rewrites Host.
-    return originHost === new URL(siteUrl()).host;
-  } catch {
-    return false;
-  }
-}
 
 export async function readUploadedImage(req: NextRequest): Promise<ReadResult> {
   if (!originAllowed(req)) {
@@ -123,6 +86,12 @@ export function uploadFailureResponse(reason: UploadFailure): Response {
       return apiError(tooLargeMessage(), 413);
     case "UNSUPPORTED_TYPE":
       return apiError("That file is not a PNG, JPEG or WebP image", 415);
+    case "TYPE_MISMATCH":
+    case "BAD_FILE_NAME":
+      // Both unreachable on the branding routes — the filename is never read there, not for the
+      // extension and not to name the blob — but the union is shared, and an exhaustive switch is
+      // what keeps a new member from silently falling through to a 500 on a route that grows one.
+      return apiError("That file's name or contents are not acceptable", 415);
     case "CORRUPT":
       return apiError("That image could not be read. Try exporting it again.", 400);
     case "WRITE_FAILED":

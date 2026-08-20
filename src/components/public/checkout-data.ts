@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { isBlobConfigured } from "@/lib/blob";
 import type { FormFieldDef } from "@/lib/registration-forms";
 
 /**
@@ -56,9 +57,18 @@ export const loadEventFormFields = cache(
 );
 
 /**
- * `FILE` needs a Vercel Blob upload before the answer can be submitted, and the token is not
- * configured. Rather than render an input that cannot work, checkout detects this and says so.
+ * `FILE` needs a Vercel Blob upload before its answer exists — `POST /api/checkout/upload`
+ * now does that job, so FILE is no longer categorically unrenderable.
+ *
+ * What can still make it unrenderable is **configuration**, not the field's type: a bare clone
+ * with no `BLOB_READ_WRITE_TOKEN` has an upload route that answers 503 on every attempt
+ * (`isBlobConfigured()`, checked here rather than in the client — `src/lib/blob.ts` is
+ * `import "server-only"` precisely so the write token never reaches a browser bundle). Renamed
+ * from `hasUnsupportedField`, which described a type that could never work; this describes a
+ * deployment that currently cannot, which is the question that actually needs answering on
+ * every request. Rather than render an input nobody can submit, checkout detects this and says
+ * so — see `CheckoutForm`'s `fileFieldsUnavailable` branch.
  */
-export function hasUnsupportedField(fields: FormFieldDef[]): boolean {
-  return fields.some((f) => f.type === "FILE");
+export function hasUnavailableFileField(fields: FormFieldDef[]): boolean {
+  return fields.some((f) => f.type === "FILE") && !isBlobConfigured();
 }

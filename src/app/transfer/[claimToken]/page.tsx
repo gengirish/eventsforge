@@ -113,6 +113,7 @@ export default async function ClaimPage({ params }: Props) {
 
         <ClaimForm
           claimToken={claimToken}
+          eventId={claim.event.id}
           fields={claim.fields}
           suggestedName={claim.toName}
         />

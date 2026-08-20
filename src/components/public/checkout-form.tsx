@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
+import { hasPendingFiles, resolvePendingFiles } from "@/components/public/registration-file-upload";
 import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
@@ -71,6 +72,7 @@ type HoldResponse = {
 
 type Step = "details" | "working" | "done" | "upi";
 
+
 export function CheckoutForm({
   eventId,
   eventTitle,
@@ -78,7 +80,7 @@ export function CheckoutForm({
   tierName,
   quantity,
   fields,
-  unsupported,
+  fileFieldsUnavailable,
   timezone,
   eventWhen,
   eventWhere,
@@ -92,8 +94,10 @@ export function CheckoutForm({
   tierName: string;
   quantity: number;
   fields: FormFieldDef[];
-  /** True when the event asks for a field type checkout cannot collect yet (FILE). */
-  unsupported: boolean;
+  /** True when the form asks for a FILE answer and this deployment has no `BLOB_READ_WRITE_TOKEN`
+   *  — a configuration fact resolved server-side (`hasUnavailableFileField()`), not something
+   *  this component can detect itself without shipping the write token to the browser. */
+  fileFieldsUnavailable: boolean;
   /** The event's own IANA zone — passed through to the UPI panel so the hold deadline reads in
    * the venue's clock, not the viewer's. */
   timezone: string;
@@ -168,13 +172,13 @@ export function CheckoutForm({
   const orderFields = applicable.filter((f) => f.scope === "PER_ORDER");
   const ticketFields = applicable.filter((f) => f.scope === "PER_TICKET");
 
-  if (unsupported) {
+  if (fileFieldsUnavailable) {
     return (
       <div className="space-y-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] p-4 text-sm">
         <p className="font-bold text-[var(--warning)]">Online checkout is unavailable</p>
         <p className="text-[var(--ink-muted)]">
-          This event asks for a file upload during registration, which is not supported here
-          yet. Contact the organizer to book a place.
+          This event asks for a file upload during registration, and file uploads are not
+          enabled on this deployment right now. Contact the organizer to book a place.
         </p>
         <Button type="button" variant="outline" size="sm" onClick={onCancel}>
           Back
@@ -327,6 +331,51 @@ export function CheckoutForm({
     setStep("working");
 
     try {
+      // ── 0. Upload any chosen files before touching inventory ─────────────
+      //
+      // `createPendingOrder()` runs `validateSubmission()` BEFORE `takeHold()` — the answers are
+      // checked, and therefore must already be real `FileAnswer` objects, before a single seat is
+      // reserved. A `{ pending: File }` reaching `/hold` is not a real answer to Zod's `FILE`
+      // shape (`z.url()` on a value that is not even a string), so uploading here — ahead of the
+      // hold — is what turns "the buyer attached something" into something the server can accept
+      // at all. Uploading lazily inside `FieldInput` would mean firing on every keystroke-adjacent
+      // pick rather than once per submit, which is exactly the load the upload route's 5/min
+      // budget is sized against — see its header comment.
+      //
+      // Local copies, not the state setters' return values — `setAnswers` is async and the hold
+      // body below is built in this same tick, so the values sent to `/hold` come from these
+      // locals while the setters are only for keeping already-uploaded files out of a retry.
+      let orderAnswers: Record<string, unknown> = answers;
+      let perTicketAnswers: Record<string, unknown>[] = ticketAnswers;
+
+      const anyPending =
+        hasPendingFiles(answers) || ticketAnswers.some(hasPendingFiles);
+
+      if (anyPending) {
+        const uploadedOrder = await resolvePendingFiles(answers, eventId);
+        if (!uploadedOrder.ok) {
+          setError(uploadedOrder.message);
+          setStep("details");
+          return;
+        }
+        orderAnswers = uploadedOrder.map;
+        setAnswers(orderAnswers);
+
+        // One ticket at a time, committing each success back into state as it lands — a failure
+        // on attendee 3 of 4 must not force attendees 1 and 2's already-uploaded files to be
+        // re-sent (and re-billed against the rate limit) on the buyer's next attempt.
+        for (let i = 0; i < perTicketAnswers.length; i++) {
+          const uploaded = await resolvePendingFiles(perTicketAnswers[i], eventId);
+          if (!uploaded.ok) {
+            setError(uploaded.message);
+            setStep("details");
+            return;
+          }
+          perTicketAnswers = perTicketAnswers.map((ta, idx) => (idx === i ? uploaded.map : ta));
+          setTicketAnswers(perTicketAnswers);
+        }
+      }
+
       // ── 1. Reserve the seats and open the order ──────────────────────────
       const holdRes = await fetch("/api/checkout/hold", {
         method: "POST",
@@ -350,7 +399,7 @@ export function CheckoutForm({
           marketingOptIn,
           items: [{ ticketTypeId, quantity }],
           ...(orderFields.length || ticketFields.length
-            ? { form: { order: answers, tickets: ticketAnswers } }
+            ? { form: { order: orderAnswers, tickets: perTicketAnswers } }
             : {}),
         }),
       });

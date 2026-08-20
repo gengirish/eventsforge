@@ -45,6 +45,7 @@ export const HELP_ARTICLE_TITLES: Record<HelpArticleId, string> = {
   "organizers/refunds": "Refunds",
   "organizers/refunding-a-direct-upi-payment": "Refunding a direct UPI payment",
   "organizers/branding-and-organization-settings": "Branding and organization settings",
+  "organizers/asking-for-a-file-upload": "Asking attendees for a file",
 
   "attendees/buying-a-ticket": "Buying a ticket",
   "attendees/paying-by-upi-and-what-the-utr-is": "Paying by UPI, and what a UTR is",
