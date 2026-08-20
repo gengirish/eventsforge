@@ -180,15 +180,25 @@ export function OrderStatsPanel() {
           a file download, and a native navigation is both the accessible choice and the only
           one that lets the browser's own download UI (and `Content-Disposition` filename) work
           without extra plumbing.
+
+          `no-html-link-for-pages` is disabled per link rather than obeyed. It treats every App
+          Router route handler as a page, so it reads these two as navigations to `/api/orders/
+          export/` and demands `<Link />` — which would client-route to a CSV and render nothing.
+          The rule does exempt `<a download>`, and that looked like the tidier answer, but adding
+          the attribute changed the download itself: Chromium stopped honouring the response's
+          `Content-Disposition` and saved `export.json` (guessed from the URL) before cancelling.
+          A lint fix is not worth altering a working download, so the suppression stays.
         */}
         <div className="flex flex-wrap gap-3 border-t border-[var(--line)] pt-4">
           <Button asChild variant="outline" size="sm">
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- a CSV download, not a page */}
             <a href="/api/orders/export?type=leads">
               <Download aria-hidden="true" className="size-3.5" />
               Export leads (CSV)
             </a>
           </Button>
           <Button asChild variant="outline" size="sm">
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- a CSV download, not a page */}
             <a href="/api/orders/export?type=paid">
               <Download aria-hidden="true" className="size-3.5" />
               Export paid orders (CSV)
