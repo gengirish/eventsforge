@@ -188,9 +188,9 @@ export const HELP_ARTICLES = [
     slug: "reading-the-orders-list",
     title: "Reading the orders list",
     description:
-      "Leads versus paid orders, what conversion means here, the filters, the newest-100 cap, and the two CSV exports.",
+      "Leads versus paid orders, what conversion means here, the filters, paging and rows per page, and the two CSV exports.",
     order: 9,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-08-20",
   },
   {
     id: "organizers/sending-and-resending-tickets",

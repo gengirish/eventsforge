@@ -846,6 +846,20 @@ export function nullable<T>(value: T | null | undefined): T | null | undefined {
 export const ORDER_DELIVERY_FILTERS = ["DELIVERED", "NEVER", "FAILED"] as const;
 export type OrderDeliveryFilter = (typeof ORDER_DELIVERY_FILTERS)[number];
 
+/**
+ * The rows-per-page choices the pager offers, and the bounds the schema enforces.
+ *
+ * The offered list and the accepted range are deliberately **not** the same check. The `Select`
+ * renders these three, but the URL is the state here and a hand-edited `?pageSize=75` is a
+ * legitimate thing for an organizer to do — so the schema bounds the number rather than matching
+ * it against the list. What must not get through is the number that turns a `take` into a table
+ * dump, which is what `ORDER_PAGE_SIZE_MAX` is for.
+ */
+export const ORDER_PAGE_SIZES = [50, 100, 200] as const;
+export const DEFAULT_ORDER_PAGE_SIZE = 50;
+export const ORDER_PAGE_SIZE_MIN = 10;
+export const ORDER_PAGE_SIZE_MAX = 200;
+
 export const orderListQuerySchema = z.object({
   /** Free text, matched against order reference, buyer name and buyer email. */
   q: z.string().trim().max(120).optional().catch(undefined),
@@ -861,6 +875,23 @@ export const orderListQuerySchema = z.object({
    * that were never supposed to have been sent anything.
    */
   delivery: z.enum(ORDER_DELIVERY_FILTERS).optional().catch(undefined),
+  /**
+   * 1-based page number. Unbounded above on purpose — `loadOrders()` clamps against the real
+   * match count, which is the only place the last page is known. Rejecting `?page=999` here
+   * would 400 a stale bookmark; clamping renders the last page instead.
+   */
+  page: z.coerce.number().int().min(1).default(1).catch(1),
+  /**
+   * Rows per page. **Bounded server-side**, because this number becomes a `take` — an
+   * organizer's pasted `?pageSize=100000` must not turn an ops screen into a full table dump.
+   */
+  pageSize: z.coerce
+    .number()
+    .int()
+    .min(ORDER_PAGE_SIZE_MIN)
+    .max(ORDER_PAGE_SIZE_MAX)
+    .default(DEFAULT_ORDER_PAGE_SIZE)
+    .catch(DEFAULT_ORDER_PAGE_SIZE),
 });
 
 export type OrderListQuery = z.infer<typeof orderListQuerySchema>;

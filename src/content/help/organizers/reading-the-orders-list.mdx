@@ -1,4 +1,4 @@
-{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/app/api/orders/export/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/lib/whatsapp-forward.ts */}
+{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/orders-pager.tsx, src/lib/pagination.ts, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/app/api/orders/export/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/lib/whatsapp-forward.ts */}
 
 The orders page is the money view. Most of it is self-explanatory; three parts are not.
 
@@ -33,11 +33,26 @@ link you can bookmark or send to a colleague.
 
 Search covers the order reference, the buyer's name and their email.
 
-<Callout tone="note" title="Filtering happens in the database, not in your browser">
-The table is capped at <Num>100</Num> rows and says so — *"showing the newest 100 of N
-matching"*. That line is there because a capped list that stays silent implies completeness. If
-what you want is not in view, narrow the search rather than scrolling.
+<Callout tone="note" title="Filtering and paging both happen in the database">
+Search runs over every order you have, not just the ones on screen, so a buyer on page 9 is
+found by typing their name on page 1. The line above the table says which rows you are looking
+at — *"showing 101–150 of 587 orders"* — because a list that stays silent about where it stops
+implies it is showing everything.
 </Callout>
+
+## Paging
+
+The page number and the rows-per-page choice are query parameters too, so page 3 of a filtered
+view is a link like any other.
+
+<Callout tone="note" title="Changing a filter takes you back to page 1">
+Searching from page 7 cannot keep you on page 7 — a different filter is a different set of
+orders, and page 7 of it may not exist. **Rows per page** (50, 100 or 200) behaves the same way,
+since page 3 of 50 is not page 3 of 200.
+</Callout>
+
+A page number past the end of the results shows the last page rather than an empty table, so an
+old bookmark still lands somewhere useful.
 
 A delivery filter implies **Paid**, since an unpaid order has no ticket email. Where an order has
 both a failure and a success, "failed" wins — matching what the table shows.

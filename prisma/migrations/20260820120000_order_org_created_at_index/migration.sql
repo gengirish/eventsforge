@@ -1,0 +1,39 @@
+-- The paged order list access path: /dashboard/orders, one org, newest first.
+--
+-- NOTE: pure ASCII, per the header of 0003_scanner_pin_hash -- a cluster initialised with a
+-- WIN1252 locale rejects a box-drawing or em-dash character in a comment with SQLSTATE 22P05
+-- and fails the whole migration.
+--
+-- Additive only: one index. No column is added, altered or dropped, nothing is rewritten and
+-- no existing constraint is touched -- in particular "TicketType_quantity_check" (0001) and
+-- "Order_refunded_check" (0002) are untouched, and so are "Hold_status_expiresAt_idx" and
+-- "Order_status_createdAt_idx", the two cron access paths.
+--
+-- loadOrders() in src/components/dashboard/data.ts gained offset pagination:
+--
+--   where:   { orgId, ... }
+--   orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
+--   take:    pageSize
+--   skip:    (page - 1) * pageSize
+--
+-- Of the five indexes already on "Order", none leads with "orgId" and then "createdAt":
+-- ("orgId", "status") stops at the equality column, and ("status", "createdAt") leads with a
+-- column this query does not always filter on and is not tenant-scoped at all. At a flat
+-- take: 100 that cost one sort of the org's orders per request and was tolerable. With
+-- skip: N the planner must still produce and discard every preceding row, so a deep page
+-- sorts the org's entire order table on every request, and the cost grows with the org's
+-- lifetime order count rather than with the page size.
+--
+-- Postgres reads a btree backwards at no extra cost, so a plain ASC index serves the DESC
+-- sort; there is no need for an explicit DESC index and Prisma does not model one here.
+-- The trailing { id: 'desc' } is a tiebreak for stable paging, not a sort this index has to
+-- cover -- ties within one (orgId, createdAt) are resolved from a handful of rows.
+--
+-- Deliberately NOT added: a second index for the awaiting-payment queue's
+-- [{ paymentClaimedAt: 'asc' }, { id: 'asc' }] sort. That query filters status as well and is
+-- already served by "Order_orgId_status_paymentClaimedAt_idx" (20260818103000).
+--
+-- Plain CREATE INDEX, not CONCURRENTLY: this is the statement Prisma emits from the schema, a
+-- migration runs inside a transaction (where CONCURRENTLY is not allowed), and `migrate diff`
+-- would report drift against a hand-written variant for ever after.
+CREATE INDEX "Order_orgId_createdAt_idx" ON "Order"("orgId", "createdAt");

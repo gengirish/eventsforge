@@ -86,6 +86,12 @@ export function OrderFilters({
     const next = new URLSearchParams(params.toString());
     if (value === null || value === "" || value === ALL) next.delete(key);
     else next.set(key, value);
+    // **Any filter change re-shapes the result set, so the page number goes.** This clones the
+    // whole query string, so without this line a search typed on page 7 would keep `page=7` and
+    // land on an empty page of a two-page result — the organizer sees "no orders match" for a
+    // buyer whose order is right there on page 1. Paging is a position *within* a result set;
+    // changing the set invalidates the position.
+    next.delete("page");
     push(next);
   }
 

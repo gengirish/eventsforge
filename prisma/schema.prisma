@@ -682,6 +682,9 @@ model Order {
   /// A human works this screen while a buyer waits to be let in, so it must not degrade into
   /// a sequential scan over every order the org has ever taken. Adding an index is cheap.
   @@index([orgId, status, paymentClaimedAt])
+  /// The paged order list's access path: /dashboard/orders, one org, newest first. Offset
+  /// pagination means a deep page sorts the org's entire order table without this.
+  @@index([orgId, createdAt])
 }
 
 model OrderItem {

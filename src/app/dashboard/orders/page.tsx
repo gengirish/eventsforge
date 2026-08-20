@@ -8,6 +8,8 @@ import {
   loadOrders,
 } from "@/components/dashboard/data";
 import { OrderFilters } from "@/components/dashboard/order-filters";
+import { OrdersPager } from "@/components/dashboard/orders-pager";
+import { pageRange } from "@/lib/pagination";
 import { OrderStatsPanel } from "@/components/dashboard/order-stats-panel";
 import { OrderTable } from "@/components/dashboard/order-table";
 import { EmptyState, NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
@@ -25,10 +27,14 @@ type Props = { searchParams: Promise<Record<string, string | string[] | undefine
  * only `/api/refunds` was built this phase — so `loadOrders()` reads Postgres directly the same
  * way `loadEvents()` does, scoped by `orgId: session.orgId`.
  *
- * **The filters are query params, and the filtering runs in Postgres.** The list is capped at 100
- * rows, so filtering the fetched page in the browser would search only the newest hundred orders
- * and confidently report "no results" for anyone older — the failure mode of a search that lies.
+ * **The filters and the page are query params, and both are resolved in Postgres.** Filtering or
+ * slicing the fetched rows in the browser would only ever search what is on screen and would
+ * confidently report "no results" for anyone older — the failure mode of a search that lies.
  * Reading them from the URL also makes a filtered view shareable and the back button work.
+ *
+ * `page` is clamped by `loadOrders()` against the real match count, so the number rendered in the
+ * pager is the page actually returned rather than the one the URL asked for — a stale `?page=7`
+ * shows the last page instead of an empty table.
  *
  * A malformed param narrows nothing rather than erroring: `orderListQuerySchema` is applied with
  * `.catch()` per field, because an ops screen showing a validation error instead of the orders is
@@ -60,19 +66,23 @@ export default async function OrdersPage({ searchParams }: Props) {
     status: first(raw.status),
     eventId: first(raw.eventId),
     delivery: first(raw.delivery),
+    page: first(raw.page),
+    pageSize: first(raw.pageSize),
   });
   const awaitingPayment = first(raw.payment) === "awaiting";
 
-  const [{ items, total, limit }, events, awaitingCount] = await Promise.all([
+  const [{ items, total, page, pageSize }, events, awaitingCount] = await Promise.all([
     loadOrders(state.session, { ...filters, awaitingPayment }),
     loadEvents(state.session),
     countOrdersAwaitingPayment(state.session),
   ]);
 
+  // Only the real filters count here — a page number is not one. Including it would render
+  // "No orders match those filters" for a page that is merely past the end.
   const filtered = Boolean(
     filters.q || filters.status || filters.eventId || filters.delivery || awaitingPayment
   );
-  const truncated = total > limit;
+  const { from, to } = pageRange(page, pageSize, total);
 
   return (
     <div className="space-y-6">
@@ -115,16 +125,18 @@ export default async function OrdersPage({ searchParams }: Props) {
       ) : (
         <>
           {/*
-            Say what is on screen and what is not. The list is capped, and a capped list that
-            reports nothing about the cap reads as "this is all of them" — which is exactly how a
-            missing order becomes an hour of confusion.
+            Say which slice of what is on screen. The list used to be capped at 100 with no way
+            to reach the rest, and it said so; now the rest is reachable and this line says where
+            in it the reader is. `role="status"` so paging is announced rather than silently
+            swapping the table out underneath a screen reader.
           */}
           <p className="text-sm text-[var(--ink-muted)]" role="status">
-            {truncated
-              ? `Showing the newest ${items.length} of ${total} matching orders — narrow the search to see the rest.`
+            {total > pageSize
+              ? `Showing ${from}–${to} of ${total} ${filtered ? "matching " : ""}orders.`
               : `${total} ${total === 1 ? "order" : "orders"}${filtered ? " matching" : ""}.`}
           </p>
           <OrderTable orders={items} />
+          <OrdersPager page={page} pageSize={pageSize} total={total} />
         </>
       )}
     </div>
