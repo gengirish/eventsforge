@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { groupByCurrentHolderPhone } from "@/lib/delivery-recipients";
-import { buildOrderForwards, type ForwardTicket } from "@/lib/whatsapp-forward";
+import {
+  buildOrderForwards,
+  buildOrderStatusForward,
+  type ForwardTicket,
+  type StatusForwardInput,
+} from "@/lib/whatsapp-forward";
 
 /**
  * The organizer's manual forward, and the one thing it must never do.
@@ -45,6 +50,7 @@ describe("buildOrderForwards", () => {
     expect(targets).toHaveLength(1);
     expect(targets[0].phone).toBe("+919876543210");
     expect(targets[0].isBuyer).toBe(true);
+    expect(targets[0].kind).toBe("ticket");
     expect(targets[0].ticketCodes).toEqual(["HJS-01", "HJS-02"]);
     // The number reaches `wa.me` without its plus, and the links are both in the one body.
     expect(targets[0].href.startsWith("https://wa.me/919876543210?text=")).toBe(true);
@@ -191,5 +197,65 @@ describe("groupByCurrentHolderPhone", () => {
     });
     expect(groups).toEqual([]);
     expect(orphans.map((t) => t.id)).toEqual(["t1", "t2"]);
+  });
+});
+
+describe("buildOrderStatusForward", () => {
+  const statusInput = (over: Partial<StatusForwardInput> = {}): StatusForwardInput => ({
+    eventTitle: "Hyderabad JS Meetup",
+    reference: "HJS-2026-0042",
+    amount: "₹499.00",
+    buyer: { name: "Ravi Kumar", phone: "+919876543210" },
+    ...over,
+  });
+
+  it("addresses exactly one target, the buyer, for a payment-received message", () => {
+    const targets = buildOrderStatusForward("payment-received", statusInput());
+
+    expect(targets).toHaveLength(1);
+    expect(targets[0].isBuyer).toBe(true);
+    expect(targets[0].name).toBe("Ravi Kumar");
+    expect(targets[0].phone).toBe("+919876543210");
+    expect(targets[0].kind).toBe("payment-received");
+    // No ticket exists yet on this rail, so nothing to enumerate.
+    expect(targets[0].ticketCodes).toEqual([]);
+    expect(body(targets[0].href)).toContain("Payment received");
+    expect(body(targets[0].href)).toContain("HJS-2026-0042");
+  });
+
+  it("addresses exactly one target, the buyer, for a claim-rejected message", () => {
+    const targets = buildOrderStatusForward("claim-rejected", statusInput());
+
+    expect(targets).toHaveLength(1);
+    expect(targets[0].isBuyer).toBe(true);
+    expect(targets[0].kind).toBe("claim-rejected");
+    expect(targets[0].ticketCodes).toEqual([]);
+    expect(body(targets[0].href)).toContain("couldn't match");
+  });
+
+  it("never puts a token or a /t/ link in either status message", () => {
+    for (const kind of ["payment-received", "claim-rejected"] as const) {
+      const [target] = buildOrderStatusForward(kind, statusInput());
+      expect(body(target.href)).not.toContain("/t/");
+      expect(body(target.href)).not.toContain("http");
+    }
+  });
+
+  it("falls back to a picker link when the buyer has no number, same as the ticket rail", () => {
+    const [target] = buildOrderStatusForward(
+      "payment-received",
+      statusInput({ buyer: { name: "Ravi Kumar", phone: null } })
+    );
+    expect(target.phone).toBeNull();
+    expect(target.href.startsWith("https://wa.me/?text=")).toBe(true);
+  });
+
+  it("percent-encodes the whole body, so an ampersand in the event title cannot truncate it", () => {
+    const [target] = buildOrderStatusForward(
+      "payment-received",
+      statusInput({ eventTitle: "Rock & Roll Night" })
+    );
+    expect(target.href.split("?")[1].split("&")).toHaveLength(1);
+    expect(body(target.href)).toContain("Rock & Roll Night");
   });
 });

@@ -1,4 +1,4 @@
-{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx */}
+{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/order-table.tsx */}
 
 A ticket is delivered by email as soon as an order is paid. When that does not land, the delivery
 card on the order page is where you fix it.
@@ -65,6 +65,10 @@ email per holder: a transferred ticket's link must never travel in the buyer's m
 have no number for a holder, you get a link that opens WhatsApp's chat picker instead of guessing
 a recipient — an inconvenient extra tap is better than pasting somebody's ticket into a stranger's
 chat.
+
+**Forward myself** now sits on both the order page and each paid row in the
+<HelpLink to="organizers/reading-the-orders-list" label="orders list" />, so a delivery backlog can
+be worked from the list without opening every order.
 
 ## When an email keeps failing
 

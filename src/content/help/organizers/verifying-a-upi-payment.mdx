@@ -1,4 +1,4 @@
-{/* Sources: src/lib/upi.ts, src/app/api/orders/[id]/verify-payment/route.ts, src/app/api/orders/[id]/reject-payment/route.ts, src/components/dashboard/upi-verify-panel.tsx */}
+{/* Sources: src/lib/upi.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/verify-payment/route.ts, src/app/api/orders/[id]/reject-payment/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/upi-verify-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx */}
 
 On the direct-UPI rail you are the confirmation step. This is the screen where you do it.
 
@@ -34,7 +34,9 @@ Open your bank or UPI app, find the credit, and check the reference and the amou
 Press **Verify payment** and confirm. That single action does everything the gateway does
 automatically: the order becomes <Badge variant="positive">Paid</Badge>, tickets are minted, the
 held seats become sold, and the ticket email goes out. The confirmation names the addresses it
-actually reached.
+actually reached, and right beside it is **Forward myself** — the same manual WhatsApp link from
+<HelpLink to="organizers/sending-and-resending-tickets" label="Sending and resending tickets" />,
+already pointed at the tickets this action just minted.
 
 A verified UPI order is a normal paid order from that point on. Nothing downstream — exports, the
 attendee list, the door scanner — treats it differently.
@@ -53,6 +55,17 @@ rejected is kept in the internal note either way.
 
 The note is **internal**. Write what you actually checked — *"not in HDFC statement 14/08"*,
 *"amount short by ₹200"* — because the person reading it in three weeks is you.
+
+After a reject, a **Tell them it didn't match** button appears. It opens your own WhatsApp with a
+message naming the order and asking the buyer to check and resubmit the reference — nothing is
+sent by us, and no ticket link is in it, because none exists yet.
+
+<Callout tone="note" title="Working the queue, not just one order at a time">
+A claim that has not been decided yet also gets a message of its own — **Tell them we got it** — on
+the row in the orders list, so you can acknowledge a fresh claim before you have had time to open
+it. Detail:
+<HelpLink to="organizers/reading-the-orders-list" label="Reading the orders list" />.
+</Callout>
 
 ## Two things to be careful about
 

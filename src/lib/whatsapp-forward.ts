@@ -2,7 +2,18 @@ import {
   groupByCurrentHolderPhone,
   type DeliveryPhoneTicket,
 } from "@/lib/delivery-recipients";
-import { whatsappTicketShareUrl } from "@/lib/whatsapp-share";
+import {
+  whatsappClaimRejectedText,
+  whatsappPaymentReceivedText,
+  whatsappShareUrl,
+  whatsappTicketShareUrl,
+  type MessageKind,
+  type OrderStatusSubject,
+} from "@/lib/whatsapp-share";
+
+// Re-exported so every caller of this module — the route, the button — imports one type from one
+// place, the same posture `ForwardTarget` itself already takes.
+export type { MessageKind };
 
 /**
  * One `wa.me` link per current holder, for an organizer to send from their own WhatsApp.
@@ -32,6 +43,14 @@ import { whatsappTicketShareUrl } from "@/lib/whatsapp-share";
  * the forbidden fallback, because each addressless holder gets **its own** target. Merging them
  * into one "unknown numbers" message is exactly how a transferred ticket's link ends up in the
  * buyer's chat, so it is never done.
+ *
+ * ── Two more kinds, one deliberately different grouping ──────────────────────
+ *
+ * `buildOrderStatusForward()` below builds the other two messages — `payment-received` and
+ * `claim-rejected` — and does *not* reuse `groupByCurrentHolderPhone()`. Those messages are about
+ * the order, carry no `Ticket.token`, and exist before (or instead of) any ticket, so there is no
+ * current holder to compute and no credential to protect by splitting. Reusing the ticket grouping
+ * for them would be reaching for a rule that answers a question these messages do not ask.
  */
 
 export type ForwardTicket = DeliveryPhoneTicket & {
@@ -48,8 +67,11 @@ export type ForwardTarget = {
   phone: string | null;
   /** True for the buyer's own message. False for one created by a hand-over. */
   isBuyer: boolean;
-  /** Which tickets this message carries, so the dashboard can say so before it is sent. */
+  /** Which tickets this message carries, so the dashboard can say so before it is sent. Always
+   *  empty for `payment-received` / `claim-rejected` — those are about the order, not a ticket. */
   ticketCodes: string[];
+  /** Which of the three messages this is — lets the button pick copy without re-deriving it. */
+  kind: MessageKind;
   /** The finished `wa.me` URL, message and all. */
   href: string;
 };
@@ -98,7 +120,14 @@ export function buildOrderForwards({
     // Unreachable with a non-empty `held` — `whatsappShareText()` only answers null on an empty
     // ticket list. Skipped rather than asserted: a target with no href is a dead button.
     if (!href) return;
-    targets.push({ name, phone, isBuyer, ticketCodes: held.map((t) => t.code), href });
+    targets.push({
+      name,
+      phone,
+      isBuyer,
+      ticketCodes: held.map((t) => t.code),
+      kind: "ticket",
+      href,
+    });
   };
 
   for (const group of groups) {
@@ -124,4 +153,43 @@ export function buildOrderForwards({
   }
 
   return targets;
+}
+
+export type StatusForwardInput = OrderStatusSubject & {
+  buyer: { name: string; phone: string | null };
+};
+
+/**
+ * The one order-status message — `payment-received` or `claim-rejected` — addressed to the buyer
+ * alone.
+ *
+ * Unlike `buildOrderForwards()` this never groups by current holder. That grouping exists
+ * entirely because a ticket message carries `Ticket.token`, and `claimTransfer()` rotates it
+ * precisely to kill the previous holder's copy — a rule with nothing to apply to a message that
+ * carries no token in the first place. There is also, structurally, only one person to tell: the
+ * claim these messages are about was submitted by the buyer, before any ticket — and therefore
+ * before any hand-over — could exist. So this always returns at most one target, and it is always
+ * `isBuyer: true`.
+ */
+export function buildOrderStatusForward(
+  kind: Exclude<MessageKind, "ticket">,
+  input: StatusForwardInput
+): ForwardTarget[] {
+  const text = kind === "payment-received"
+    ? whatsappPaymentReceivedText(input)
+    : whatsappClaimRejectedText(input);
+  const href = whatsappShareUrl(text, input.buyer.phone);
+  // Unreachable — the templates above are never blank — kept for the same reason the ticket path
+  // guards a dead button rather than asserting the impossible away.
+  if (!href) return [];
+  return [
+    {
+      name: input.buyer.name,
+      phone: input.buyer.phone?.trim() || null,
+      isBuyer: true,
+      ticketCodes: [],
+      kind,
+      href,
+    },
+  ];
 }

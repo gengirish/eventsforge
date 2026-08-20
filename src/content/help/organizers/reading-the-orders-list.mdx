@@ -1,4 +1,4 @@
-{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/app/api/orders/export/route.ts */}
+{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/app/api/orders/export/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/lib/whatsapp-forward.ts */}
 
 The orders page is the money view. Most of it is self-explanatory; three parts are not.
 
@@ -45,11 +45,19 @@ both a failure and a success, "failed" wins — matching what the table shows.
 ## The ticket email column
 
 Per row, this cell is both a state and an action: <Badge variant="destructive">Failed</Badge>, a
-delivered timestamp, or <Badge variant="secondary">Never sent</Badge>, with **Resend** and
-**WhatsApp** buttons beside it. You can work a delivery backlog from this page without opening a
-single order.
+delivered timestamp, or <Badge variant="secondary">Never sent</Badge>, with **Resend**,
+**WhatsApp** and **Forward myself** buttons beside it. You can work a delivery backlog from this
+page without opening a single order.
 
 Detail: <HelpLink to="organizers/sending-and-resending-tickets" label="Sending and resending tickets" />.
+
+<Callout tone="note" title="A row awaiting UPI verification gets a different button">
+A row still waiting on you for a direct-UPI claim has no ticket to send, so this cell shows
+**Tell them we got it** instead — a WhatsApp message to the buyer saying their claim has arrived
+and is being checked against the bank statement. It carries no link; there is nothing to send them
+to before the claim is verified. Detail:
+<HelpLink to="organizers/verifying-a-upi-payment" label="Verifying a UPI payment" />.
+</Callout>
 
 ## Exports
 

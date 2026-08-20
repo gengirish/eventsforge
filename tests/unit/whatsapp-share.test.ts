@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   SHARE_TICKET_LIMIT,
+  whatsappClaimRejectedText,
+  whatsappPaymentReceivedText,
   whatsappShareText,
   whatsappShareUrl,
   whatsappTicketShareUrl,
+  type OrderStatusSubject,
   type TicketShareSubject,
 } from "@/lib/whatsapp-share";
 
@@ -132,5 +135,41 @@ describe("whatsappTicketShareUrl", () => {
     const url = whatsappTicketShareUrl(subject(), "+919876543210")!;
     expect(url.startsWith("https://wa.me/919876543210?text=")).toBe(true);
     expect(decodeURIComponent(url)).toContain("Hyderabad JS Meetup");
+  });
+});
+
+const statusSubject = (over: Partial<OrderStatusSubject> = {}): OrderStatusSubject => ({
+  eventTitle: "Hyderabad JS Meetup",
+  reference: "HJS-2026-0042",
+  amount: "₹499.00",
+  ...over,
+});
+
+describe("whatsappPaymentReceivedText", () => {
+  it("names the order, the amount and what happens next — and carries no link", () => {
+    const text = whatsappPaymentReceivedText(statusSubject());
+    expect(text).toContain("Hyderabad JS Meetup");
+    expect(text).toContain("HJS-2026-0042");
+    expect(text).toContain("₹499.00");
+    expect(text).toContain("No ticket has");
+    expect(text).not.toContain("http");
+  });
+
+  it("percent-encodes cleanly through whatsappShareUrl, ampersand and all", () => {
+    const text = whatsappPaymentReceivedText(statusSubject({ eventTitle: "Rock & Roll Night" }));
+    const url = whatsappShareUrl(text)!;
+    expect(url.split("?")[1].split("&")).toHaveLength(1);
+    expect(decodeURIComponent(url.split("text=")[1])).toContain("Rock & Roll Night");
+  });
+});
+
+describe("whatsappClaimRejectedText", () => {
+  it("names the order and the amount, and points back at the checkout tab rather than a link", () => {
+    const text = whatsappClaimRejectedText(statusSubject());
+    expect(text).toContain("Hyderabad JS Meetup");
+    expect(text).toContain("HJS-2026-0042");
+    expect(text).toContain("₹499.00");
+    expect(text).toContain("submit it again");
+    expect(text).not.toContain("http");
   });
 });

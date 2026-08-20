@@ -4,6 +4,7 @@ import { OrderStatusBadge } from "@/components/dashboard/states";
 import { OrderRowLink } from "@/components/dashboard/order-row-link";
 import { ResendButton } from "@/components/dashboard/resend-button";
 import { WhatsappButton } from "@/components/dashboard/whatsapp-button";
+import { WhatsappForwardButton } from "@/components/dashboard/whatsapp-forward-button";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -95,13 +96,13 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                 State first, action second — deliberately in that order and in one cell.
                 A resend button on its own invites a blind click; sitting next to "Never sent" or
                 a failure badge, it is a response to something the operator can see. Only a PAID
-                order has tickets to send, so anything else shows a dash rather than a disabled
-                control nobody can act on.
+                order has tickets to send, so those are the only rows with a resend/forward pair.
+                An order still `isAwaitingPayment` has no ticket to send but does have a buyer worth
+                telling their claim arrived — that row gets `payment-received` instead of a dash, so
+                a backlog of UPI claims can be worked from this list without opening each one.
               */}
               <TableCell className="whitespace-nowrap">
-                {order.status !== "PAID" ? (
-                  <span className="text-sm text-[var(--ink-muted)]">—</span>
-                ) : (
+                {order.status === "PAID" ? (
                   <div className="flex items-center gap-2">
                     {order.deliveryError ? (
                       <Badge variant="destructive" title={order.deliveryError}>
@@ -120,7 +121,12 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                       delivered={order.deliveredAt !== null}
                     />
                     <WhatsappButton orderId={order.id} buyerName={order.buyerName} />
+                    <WhatsappForwardButton orderId={order.id} kind="ticket" />
                   </div>
+                ) : isAwaitingPayment(order) ? (
+                  <WhatsappForwardButton orderId={order.id} kind="payment-received" />
+                ) : (
+                  <span className="text-sm text-[var(--ink-muted)]">—</span>
                 )}
               </TableCell>
             </OrderRowLink>

@@ -7,15 +7,25 @@ import { toast } from "sonner";
 import { api } from "@/components/api-client";
 import { Button } from "@/components/ui/button";
 import type { OrderWhatsappForwardDto } from "@/app/api/_dto";
-import type { ForwardTarget } from "@/lib/whatsapp-forward";
+import type { ForwardTarget, MessageKind } from "@/lib/whatsapp-forward";
 
 /**
  * "Forward it myself" — the manual WhatsApp rail, from the organizer's side.
  *
  * Sits next to `WhatsappButton`, which sends from the platform's number through the hub and needs a
  * key, an opt-in row and an approved template. This one needs none of that, because it does not
- * send: it fetches `GET /api/orders/[id]/whatsapp-forward`, gets a finished `wa.me` link per current
- * holder, and reveals them for the organizer to open in their own WhatsApp and press send.
+ * send: it fetches `GET /api/orders/[id]/whatsapp-forward`, gets a finished `wa.me` link, and
+ * reveals it for the organizer to open in their own WhatsApp and press send.
+ *
+ * ── Three kinds, one component ────────────────────────────────────────────────
+ *
+ * `kind` (default `"ticket"`) picks which message the route builds and threads straight onto the
+ * query string — see `route.ts` for what each one requires and why the default keeps every
+ * pre-existing call site (`DeliveryPanel`, unchanged) requesting the exact same URL it always did.
+ * `"payment-received"` and `"claim-rejected"` are order-level: always at most one target, always
+ * the buyer, never a ticket code, because `buildOrderStatusForward()` never splits by holder — see
+ * that function for why. The rendering below already handles "one target" as its own case, so
+ * nothing here special-cases the two new kinds beyond the label on the closed button.
  *
  * ── Why it reveals links instead of jumping straight to WhatsApp ─────────────
  *
@@ -34,12 +44,21 @@ import type { ForwardTarget } from "@/lib/whatsapp-forward";
  * The revealed links are plain anchors, so the click that reaches WhatsApp *is* a user gesture, and
  * a long-press or middle-click behaves the way every other link does.
  */
+
+const KIND_LABEL: Record<MessageKind, string> = {
+  ticket: "Forward myself",
+  "payment-received": "Tell them we got it",
+  "claim-rejected": "Tell them it didn't match",
+};
+
 export function WhatsappForwardButton({
   orderId,
   size = "sm",
+  kind = "ticket",
 }: {
   orderId: string;
   size?: "sm" | "default";
+  kind?: MessageKind;
 }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
@@ -48,7 +67,12 @@ export function WhatsappForwardButton({
   async function prepare() {
     if (loading) return;
     setLoading(true);
-    const res = await api.get<OrderWhatsappForwardDto>(`/api/orders/${orderId}/whatsapp-forward`);
+    // Omitted for `"ticket"` rather than appended as `?kind=ticket`, so the request this button has
+    // always made is byte-identical to what it made before `kind` existed.
+    const qs = kind === "ticket" ? "" : `?kind=${kind}`;
+    const res = await api.get<OrderWhatsappForwardDto>(
+      `/api/orders/${orderId}/whatsapp-forward${qs}`
+    );
     setLoading(false);
 
     if (!res.ok) {
@@ -56,7 +80,7 @@ export function WhatsappForwardButton({
         router.push("/sign-in?redirect_url=/dashboard/orders");
         return;
       }
-      // 409 / 502 each carry a sentence an organizer can act on, shown verbatim.
+      // 400 / 409 / 502 each carry a sentence an organizer can act on, shown verbatim.
       toast.error(res.error);
       return;
     }
@@ -78,18 +102,19 @@ export function WhatsappForwardButton({
         ) : (
           <Share2 aria-hidden="true" className="size-3.5" />
         )}
-        Forward myself
+        {KIND_LABEL[kind]}
       </Button>
     );
   }
 
-  // The route refuses an order with no tickets outright, so this is defensive rather than expected.
+  // The route refuses an order with nothing to say outright, so this is defensive rather than
+  // expected.
   if (targets.length === 0) {
-    return <p className="text-xs text-[var(--ink-muted)]">Nothing on this order to forward.</p>;
+    return <p className="text-xs text-[var(--ink-muted)]">Nothing to forward for this order.</p>;
   }
 
   return (
-    <div className="w-full space-y-2 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface-sunk)] p-3">
+    <div className="w-full space-y-2 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface-sunk)] p-3 whitespace-normal">
       <p className="text-xs text-[var(--ink-muted)]">
         {targets.length === 1
           ? "Opens your WhatsApp with the message written. You pick the chat and press send."
@@ -106,7 +131,8 @@ export function WhatsappForwardButton({
             </Button>
             <span className="text-xs text-[var(--ink-muted)]">
               {target.name}
-              {target.isBuyer ? null : " · new holder"} · {target.ticketCodes.join(", ")}
+              {target.isBuyer ? null : " · new holder"}
+              {target.ticketCodes.length > 0 ? ` · ${target.ticketCodes.join(", ")}` : null}
               {/*
                 A holder with no number on file is ordinary — a phone is optional at checkout and a
                 hand-over never collects one. Said plainly, because the button for it opens

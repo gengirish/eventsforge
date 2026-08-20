@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { OrderDetail } from "@/components/dashboard/data";
 import { HelpLink } from "@/components/help/help-link";
+import { WhatsappForwardButton } from "@/components/dashboard/whatsapp-forward-button";
 
 /**
  * The organizer-facing half of direct-UPI collection — turning a buyer's claimed UTR into real
@@ -38,6 +39,14 @@ import { HelpLink } from "@/components/help/help-link";
  * reasoning `DeliveryPanel` and `ResendButton` already follow for `groupByCurrentHolder()`. This
  * panel has nothing to derive from anyway: `OrderVerifyDto.recipients` is the only place the
  * addresses tickets were actually mailed to exist, this early.
+ *
+ * **Both outcomes now offer a WhatsApp message, right where the decision was just made** — this is
+ * the moment a buyer is actually watching their phone, and it is also the moment the organizer has
+ * the fewest clicks left in them. Verify offers the `ticket` forward (the tickets this action just
+ * minted); Reject offers `claim-rejected` (no tickets exist, so there is nothing else to forward).
+ * Both go through the same `WhatsappForwardButton` the delivery panel already uses — it reveals a
+ * `wa.me` link rather than sending anything itself, so nothing here needs the hub, an opt-in row,
+ * or a template.
  */
 
 type OrderVerifyDto = {
@@ -186,6 +195,11 @@ export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
                 {formatDateTime(verifyResult.verifiedAt, IST)}. Emailed to{" "}
                 {verifyResult.recipients.length > 0 ? verifyResult.recipients.join(", ") : "the buyer"}.
               </p>
+              {/*
+                The tickets `verify()` just minted, forwardable from the organizer's own WhatsApp —
+                right while the buyer is still watching their phone for a confirmation.
+              */}
+              <WhatsappForwardButton orderId={order.id} kind="ticket" />
             </div>
           </div>
         ) : rejectResult ? (
@@ -199,6 +213,11 @@ export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
                 from this order — the buyer can submit a corrected one from their checkout page.
                 No ticket has been issued.
               </p>
+              {/*
+                No link in this message — there is nothing to send someone to yet, only a reason to
+                go back and retype the reference on the same checkout tab.
+              */}
+              <WhatsappForwardButton orderId={order.id} kind="claim-rejected" />
             </div>
           </div>
         ) : order.verifiedAt !== null ? (

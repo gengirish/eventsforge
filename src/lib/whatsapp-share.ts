@@ -32,6 +32,20 @@
 
 import { getCity } from "@/lib/constants";
 
+/**
+ * Which of the three manual-rail messages a link carries.
+ *
+ * `"ticket"` is the original: one message per current holder, carrying `Ticket.token` — a bearer
+ * credential, which is why it must be split by `groupByCurrentHolderPhone()` (see
+ * `whatsapp-forward.ts`). The other two are about the *order*, not a ticket, before or instead of
+ * one existing: `"payment-received"` fires while a direct-UPI claim is still waiting on a human,
+ * and `"claim-rejected"` fires the moment that human sends it back for a corrected reference.
+ * Neither carries a link — there is nowhere on this rail to send someone before a ticket exists,
+ * and the buyer resubmits from the same checkout tab they are already on — so neither is ever
+ * split per holder. There is exactly one buyer to tell.
+ */
+export type MessageKind = "ticket" | "payment-received" | "claim-rejected";
+
 export type ShareTicket = {
   attendeeName: string;
   tierName: string;
@@ -124,6 +138,51 @@ export function whatsappShareText(subject: TicketShareSubject): string | null {
 
   lines.push("", "Open the link to show the entry code at the door.");
   return lines.join("\n");
+}
+
+export type OrderStatusSubject = {
+  eventTitle: string;
+  reference: string;
+  /** Pre-formatted with `formatPaise()` at the call site — this module does no currency
+   *  arithmetic of its own, matching every other component that touches money in paise. */
+  amount: string;
+};
+
+/**
+ * "We got your claim, we're checking it" — the message behind `payment-received`.
+ *
+ * Sent any time before a direct-UPI claim is verified, most usefully the moment it lands: that is
+ * when a buyer is watching their phone wondering whether the transfer went through. It names no
+ * link, on purpose — there is nothing to send someone to yet, and a mistaken "here's your ticket"
+ * tone before Verify has actually run would be a worse failure than saying nothing.
+ */
+export function whatsappPaymentReceivedText(subject: OrderStatusSubject): string {
+  return [
+    `Payment received — ${subject.eventTitle}`,
+    `Order ${subject.reference} · ${subject.amount}`,
+    "",
+    "We're matching this against our bank statement now and will confirm shortly. No ticket has " +
+      "been issued yet — you'll hear from us again the moment it's verified.",
+  ].join("\n");
+}
+
+/**
+ * "That reference didn't match" — the message behind `claim-rejected`.
+ *
+ * Fires right after Reject clears the mistyped reference off the order (CLAUDE.md, "Direct UPI
+ * collection": rejecting leaves the order PENDING precisely so a corrected UTR can be resubmitted
+ * against it). No link here either — the fix is retyping the reference on the same checkout tab
+ * the buyer is already looking at, not a URL this message could send them to.
+ */
+export function whatsappClaimRejectedText(subject: OrderStatusSubject): string {
+  return [
+    `We couldn't match your payment — ${subject.eventTitle}`,
+    `Order ${subject.reference} · ${subject.amount}`,
+    "",
+    "The payment reference you submitted didn't match our bank statement. Please double-check it " +
+      "and submit it again from the same checkout page — nothing has been charged twice, and no " +
+      "ticket has been issued yet.",
+  ].join("\n");
 }
 
 /**
