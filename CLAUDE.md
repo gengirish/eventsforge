@@ -995,7 +995,7 @@ naming someone the mail never reached.
 ticket-email state and event, all as query params.
 
 **Filtering and paging both run in Postgres, not the browser.** One page is fetched at a time
-(`?page=`, `?pageSize=`, 50 by default, bounded at 200), so filtering or slicing the fetched rows
+(`?page=`, `?pageSize=`, 20 by default, bounded at 200), so filtering or slicing the fetched rows
 client-side would search only what is on screen and confidently report "no results" for a buyer on
 page 3. The page says which slice it is showing — "showing 101–150 of 587 orders".
 
