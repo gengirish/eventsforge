@@ -97,7 +97,7 @@ export type TicketShareSubject = {
  * A message is a URL, and a URL has a length nobody agrees on — so the cap is on the *content*,
  * where it can be stated, rather than on the encoded byte count, where truncation would silently
  * eat the last link and the sender would never know. Same posture as the order list's "showing
- * the newest 100 of N": the message names what it left out instead of implying completeness.
+ * 101–150 of 587": name what is not in view instead of implying there is nothing more.
  */
 export const SHARE_TICKET_LIMIT = 10;
 

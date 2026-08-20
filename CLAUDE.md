@@ -791,7 +791,8 @@ Three properties are load-bearing, and `tests/unit/whatsapp-share.test.ts` pins 
   somebody's bearer token into it; a picker is an inconvenience, the wrong chat is unrecoverable.
 - **The cap is stated in the message.** A large order lists `SHARE_TICKET_LIMIT` tickets and then
   says how many it left out, rather than trusting a URL length nobody agrees on. Same posture as
-  the order list's "showing the newest 100 of N".
+  the order list's "showing 101–150 of 587" — name what is not in view rather than imply there is
+  nothing more.
 
 The link is resolved against `window.location.origin` (falling back to `siteUrl()` for the server
 render), which is **not** a relaxation of `unusableBaseUrl()`: that guard exists because a link
@@ -987,10 +988,27 @@ naming someone the mail never reached.
 `/dashboard/orders` filters by free text (reference / buyer name / buyer email), order status,
 ticket-email state and event, all as query params.
 
-**Filtering runs in Postgres, not the browser.** The list is capped at 100 rows, so filtering
-the fetched page client-side would search only the newest hundred orders and confidently report
-"no results" for a buyer whose order is 101st. The page states its own truncation — "showing the
-newest 100 of N matching" — rather than letting a capped list imply completeness.
+**Filtering and paging both run in Postgres, not the browser.** One page is fetched at a time
+(`?page=`, `?pageSize=`, 50 by default, bounded at 200), so filtering or slicing the fetched rows
+client-side would search only what is on screen and confidently report "no results" for a buyer on
+page 3. The page says which slice it is showing — "showing 101–150 of 587 orders".
+
+**`page` is clamped, never trusted.** `loadOrders()` counts first, then clamps against the real
+match count, so a stale `?page=7` renders the last page instead of an empty table under a "587
+orders" heading. `OrderListResult.page` is the page *returned*, and the pager must render that
+rather than what the URL asked for. The count therefore runs before the query rather than racing
+it in a `Promise.all` — that ordering is the cost of clamping in one round trip.
+
+**Both sort orders carry an `id` tiebreaker, and it is load-bearing.** Neither `createdAt desc`
+nor `paymentClaimedAt asc` is unique, and under `skip`/`take` a non-total ordering returns the
+same order on two pages while skipping another — with the per-page row counts staying correct
+throughout, which is why only a whole-walk test catches it (`tests/unit/orders-pagination.test.ts`
+seeds 20 orders per timestamp precisely so the tie groups straddle a page boundary).
+
+**Any filter change drops `page`.** `setParam()` in `order-filters.tsx` clones the whole query
+string, so without an explicit `next.delete("page")` a search typed on page 7 keeps `page=7` and
+lands on an empty page — the organizer sees "no orders match" for a buyer sitting on page 1.
+Paging is a position *within* a result set; changing the set invalidates the position.
 
 A delivery filter implies `status: PAID` (an unpaid order has no ticket email), and "failed"
 wins over "sent" when an order carries both, matching what the table renders. A malformed query
