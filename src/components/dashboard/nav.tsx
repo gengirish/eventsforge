@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarDays, CircleHelp, Receipt, Settings, Wallet } from "lucide-react";
+import { CalendarDays, CircleHelp, Receipt, ScanLine, Settings, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -26,6 +26,16 @@ type NavItem = {
 const ITEMS: readonly NavItem[] = [
   { href: "/dashboard", label: "Events", icon: CalendarDays },
   { href: "/dashboard/orders", label: "Orders", icon: Receipt },
+  /*
+   * Not `ownerOnly`, and deliberately not below MANAGER either — a SCANNER account is exactly
+   * who needs the door, and `/dashboard/scan` is the one page in here written for them.
+   *
+   * It exists as a top-level tab because the scanner was otherwise reachable only by someone who
+   * already knew an event id: `/scan` asks for one and nothing in the product offered it, so the
+   * address lived three navigations deep on the event's Door PIN card. A capability with no
+   * entry point is a capability nobody has.
+   */
+  { href: "/dashboard/scan", label: "Scan", icon: ScanLine },
   { href: "/dashboard/billing", label: "Billing", icon: Wallet, ownerOnly: true },
   { href: "/dashboard/settings", label: "Settings", icon: Settings, ownerOnly: true },
   /*

@@ -1,5 +1,11 @@
 import { cache } from "react";
-import { Prisma, type OrderStatus, type PaymentMode, type TicketStatus } from "@prisma/client";
+import {
+  Prisma,
+  type EventStatus,
+  type OrderStatus,
+  type PaymentMode,
+  type TicketStatus,
+} from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isGatewayRefundable } from "@/lib/checkout";
@@ -104,6 +110,122 @@ export async function loadEvents(session: Session): Promise<EventListItemDto[]> 
     include: { _count: { select: { ticketTypes: true } } },
   });
   return events.map(toEventListItemDto);
+}
+
+/**
+ * One event as the door needs it — `/dashboard/scan`.
+ *
+ * Deliberately **not** `EventListItemDto`: that type carries no PIN state, and the whole point
+ * of the scan screen is telling an organizer whether door staff can actually get in. It is also
+ * deliberately not `EventDto`, which would drag the tier list and the description onto a page
+ * that renders neither.
+ *
+ * `scannerPinHash` is read and immediately reduced to a boolean, the same shape
+ * `setEventScannerPin()` and `toEventDto()` already use. The column itself must never leave
+ * this function — it is a scrypt hash of a shared door credential.
+ */
+export type ScannerEventRow = {
+  id: string;
+  title: string;
+  status: EventStatus;
+  startsAt: string;
+  endsAt: string;
+  timezone: string;
+  isOnline: boolean;
+  venueName: string | null;
+  city: string | null;
+  hasScannerPin: boolean;
+  scannerPinSetAt: string | null;
+  cancelledAt: string | null;
+};
+
+const SCANNER_EVENT_SELECT = {
+  id: true,
+  title: true,
+  status: true,
+  startsAt: true,
+  endsAt: true,
+  timezone: true,
+  isOnline: true,
+  venueName: true,
+  city: true,
+  scannerPinHash: true,
+  scannerPinSetAt: true,
+  cancelledAt: true,
+} as const;
+
+type ScannerEventRecord = {
+  id: string;
+  title: string;
+  status: EventStatus;
+  startsAt: Date;
+  endsAt: Date;
+  timezone: string;
+  isOnline: boolean;
+  venueName: string | null;
+  city: string | null;
+  scannerPinHash: string | null;
+  scannerPinSetAt: Date | null;
+  cancelledAt: Date | null;
+};
+
+function toScannerEventRow(event: ScannerEventRecord): ScannerEventRow {
+  return {
+    id: event.id,
+    title: event.title,
+    status: event.status,
+    startsAt: event.startsAt.toISOString(),
+    endsAt: event.endsAt.toISOString(),
+    timezone: event.timezone,
+    isOnline: event.isOnline,
+    venueName: event.venueName,
+    city: event.city,
+    // Boolean, never the hash. See the type comment above.
+    hasScannerPin: Boolean(event.scannerPinHash),
+    scannerPinSetAt: event.scannerPinSetAt?.toISOString() ?? null,
+    cancelledAt: event.cancelledAt?.toISOString() ?? null,
+  };
+}
+
+/**
+ * The two lists `/dashboard/scan` renders, as **two queries rather than one sliced in JS**.
+ *
+ * A single `take: 100` ordered by `startsAt desc` — what `loadEvents()` does — would push a
+ * far-future event past the cap behind a backlog of finished ones, and the event missing from
+ * the list is the one nobody can find the scanner for. So each bucket is capped on its own.
+ *
+ * `current` is ordered **ascending**: this screen is used on event day, so the thing happening
+ * next belongs at the top. Everywhere else in the dashboard the newest event leads, because
+ * everywhere else the question is "what did I just create".
+ *
+ * A cancelled event is sorted with the past whatever its dates say. Its PIN still works — the
+ * scanner is keyed on the event id, not on status — but nobody is standing at that door.
+ */
+export async function loadScannerEvents(
+  session: Session
+): Promise<{ current: ScannerEventRow[]; past: ScannerEventRow[] }> {
+  const now = new Date();
+  const [current, past] = await Promise.all([
+    prisma.event.findMany({
+      where: { orgId: session.orgId, cancelledAt: null, endsAt: { gte: now } },
+      orderBy: [{ startsAt: "asc" }],
+      take: 50,
+      select: SCANNER_EVENT_SELECT,
+    }),
+    prisma.event.findMany({
+      where: {
+        orgId: session.orgId,
+        OR: [{ endsAt: { lt: now } }, { cancelledAt: { not: null } }],
+      },
+      orderBy: [{ startsAt: "desc" }],
+      take: 20,
+      select: SCANNER_EVENT_SELECT,
+    }),
+  ]);
+  return {
+    current: current.map(toScannerEventRow),
+    past: past.map(toScannerEventRow),
+  };
 }
 
 /** `EventDto` plus `paymentMode` — `_dto.ts` does not carry it yet (see `OrgWithCollection`

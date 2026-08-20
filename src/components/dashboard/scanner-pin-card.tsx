@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Copy, KeyRound, Loader2, ScanLine } from "lucide-react";
+import { KeyRound, Loader2, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/components/api-client";
 import { formatDateTime } from "@/components/format";
 import { Field, FormError } from "@/components/dashboard/form-parts";
+import { ScannerLink } from "@/components/dashboard/scanner-link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -44,31 +45,6 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
   const [error, setError] = useState<string | null>(null);
   /** The value just saved, shown once. Never read back from the server — it cannot be. */
   const [justSet, setJustSet] = useState<string | null>(null);
-
-  const scanUrl = `/scan/${event.id}`;
-  const [copied, setCopied] = useState(false);
-
-  /**
-   * Copy the ABSOLUTE url, not the path shown on screen.
-   *
-   * The thing an organizer does with this is paste it into a message to door staff, and
-   * `/scan/<id>` is not openable from a phone. `window.location.origin` rather than
-   * NEXT_PUBLIC_APP_URL because the organizer is *on* the origin that works for them — which a
-   * preview deployment or a second domain would not match.
-   */
-  async function copyScanUrl() {
-    const absolute = `${window.location.origin}${scanUrl}`;
-    try {
-      await navigator.clipboard.writeText(absolute);
-      setCopied(true);
-      toast.success("Scanner link copied");
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard access can be refused (insecure origin, permissions). Say so rather than
-      // showing a success state for something that did not happen.
-      toast.error("Could not copy — select the link and copy it by hand");
-    }
-  }
 
   async function save(next: string | null) {
     if (pending) return;
@@ -154,29 +130,7 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
             Open this on the door phone, then enter the PIN. Same link every time — it is the
             event id, not a secret, and it admits nobody on its own.
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-[var(--radius-base)] bg-[var(--surface-sunk)] px-2 py-1 font-mono text-sm">
-              {scanUrl}
-            </code>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void copyScanUrl()}
-            >
-              {copied ? (
-                <Check className="size-4" aria-hidden />
-              ) : (
-                <Copy className="size-4" aria-hidden />
-              )}
-              {copied ? "Copied" : "Copy link"}
-            </Button>
-            <Button asChild variant="ghost" size="sm">
-              <a href={scanUrl} target="_blank" rel="noopener noreferrer">
-                Open
-              </a>
-            </Button>
-          </div>
+          <ScannerLink eventId={event.id} />
         </div>
 
         {justSet ? (

@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/scanner-pin-card.tsx, src/app/api/events/[id]/scanner-pin/route.ts, src/app/api/scan/[eventId]/auth/route.ts */}
+{/* Sources: src/components/dashboard/scanner-pin-card.tsx, src/components/dashboard/scanner-link.tsx, src/app/dashboard/scan/page.tsx, src/components/dashboard/scanner-event-list.tsx, src/app/api/events/[id]/scanner-pin/route.ts, src/app/api/scan/[eventId]/auth/route.ts */}
 
 Door staff do not get EventsForge accounts. They open the scanner with two things: your event's
 id, and a PIN you set.
@@ -17,6 +17,19 @@ Write down both halves. Your staff need:
 
 - the scanner URL — `/scan/your-event-id`
 - the PIN
+
+## Finding the scanner link again
+
+Only the PIN is one-shot. The link is not a secret — it is the event id, and it admits nobody
+without the PIN — so you can come back for it whenever you like.
+
+The **Scan** tab in the dashboard lists every event with its scanner link, whether a PIN is set,
+and a **Copy link** button that copies the full address rather than the short path shown on
+screen. That is the one to paste into a message to your staff: `/scan/...` on its own will not
+open on their phone.
+
+Live and upcoming events are listed first, then finished ones — a PIN keeps working after the
+last guest leaves, because the scanner is keyed on the event id and not on the event's status.
 
 ## Replacing and clearing
 
