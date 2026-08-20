@@ -661,6 +661,21 @@ NEXT_PUBLIC_APP_URL
 NEXT_PUBLIC_GOOGLE_MAPS_API_KEY               Maps Embed API — optional, see below
 ```
 
+**`DIRECT_URL` is the one that will not be in a freshly pulled `.env.local`.** Neon — and the
+Vercel–Neon integration that writes the file — exports the non-pooled connection string under the
+name `DATABASE_URL_UNPOOLED`. `prisma/schema.prisma` reads `directUrl = env("DIRECT_URL")`. Same
+string, different name, so a fresh pull leaves `DIRECT_URL` unset and **every `db:*` command dies
+with `P1012: Environment variable not found: DIRECT_URL`** before it opens a connection.
+
+The app itself is unaffected, which is what makes this confusing: nothing at runtime uses
+`directUrl` — only `prisma migrate` does. So the site runs perfectly against a `.env.local` that
+cannot apply a migration, and the failure surfaces only when someone tries.
+
+The fix is one line — `DIRECT_URL` set to the same value as `DATABASE_URL_UNPOOLED`. Do not point
+it at `DATABASE_URL`: that is Neon's `-pooler` endpoint, and pgbouncer cannot run DDL inside a
+transaction, which is exactly what a migration is. Anywhere that runs `migrate deploy` needs it —
+a developer machine, CI, or a deploy step — and nowhere else does.
+
 `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` is the one env var that is *meant* to reach the browser:
 it travels in the map iframe's `src`, so there is no variant of this that hides it. Google's
 control is an HTTP-referrer restriction on the key itself — restrict it to the production

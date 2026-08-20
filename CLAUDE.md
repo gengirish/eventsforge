@@ -158,6 +158,12 @@ CI (`.github/workflows/ci.yml`) runs **two** jobs, and green on one is not green
 Env vars live in `.env.local` (not `.env`) — every `db:*` script and `playwright.config.ts`
 read that file explicitly. See BLUEPRINT.md §7 for the full list.
 
+**`DIRECT_URL` must be set by hand.** Neon writes the non-pooled string as
+`DATABASE_URL_UNPOOLED`; `schema.prisma` reads `DIRECT_URL`. Same value, different name, so a
+freshly pulled `.env.local` fails every `db:*` command with `P1012` while the app itself runs
+fine — nothing at runtime uses `directUrl`, only `prisma migrate` does. BLUEPRINT.md §7 has the
+detail, including why it must not be pointed at the pooled `DATABASE_URL`.
+
 `scripts/*.mjs` are dry-run by default and require `--execute` to write; run with
 `node --env-file=.env.local scripts/<name>.mjs`. Three exist: `purge-e2e-records.mjs`,
 `verify-constraints.mjs` (asserts the DB-level CHECK/FK invariants, also run in CI),
