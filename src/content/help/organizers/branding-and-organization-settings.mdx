@@ -1,4 +1,4 @@
-{/* Sources: src/lib/blob.ts, src/app/api/org/logo/route.ts, src/app/api/org/event-banner/route.ts, src/components/dashboard/image-upload-field.tsx, src/components/dashboard/org-form.tsx */}
+{/* Sources: src/lib/blob.ts, src/app/api/org/logo/route.ts, src/app/api/org/event-banner/route.ts, src/components/dashboard/image-upload-field.tsx, src/components/dashboard/org-form.tsx, src/lib/validations.ts */}
 
 **Settings** is owner-only and has three cards. This covers the first — your public identity — and
 what happens to an image after you upload it.
@@ -20,6 +20,16 @@ what happens to an image after you upload it.
 
 </CardContent>
 </Card>
+
+### The support phone
+
+Type it the way you know it: ten digits, `9876543210`. Spaces, dashes and a leading `0` are all
+fine, and you do not need to type `+91`. When you move off the field the box rewrites it as
+`+919876543210` and that is what gets saved — the number is printed on a public page, so it is
+worth a glance before you press Save.
+
+A number outside India works if you type the `+` and the country code. Clearing the field removes
+the support phone entirely.
 
 Event banners work the same way, on the event form.
 

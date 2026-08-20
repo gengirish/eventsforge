@@ -11,6 +11,7 @@ import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
+import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
 import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout-panel";
 
 /**
@@ -140,6 +141,13 @@ export function CheckoutForm({
   );
 
   const [buyer, setBuyer] = useState({ name: "", email: "", phone: "" });
+  /**
+   * The phone box's own error, shown under the field rather than in the form-wide banner, since
+   * that is where the buyer is looking. Produced by `optionalPhoneSchema` — the *same* schema
+   * `/api/checkout/hold` parses — so this can never refuse something the server would take, or
+   * take something the server would refuse.
+   */
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   // Ships unticked, always. A pre-ticked box is not consent under the DPDP Act, and this is
   // the only signal that ever sets it — never inferred from filling in a phone number or from
   // completing checkout itself.
@@ -284,9 +292,38 @@ export function CheckoutForm({
 
   const busy = step === "working";
 
+  /**
+   * The phone box, read once. `optionalPhoneSchema` is the shared definition, imported rather
+   * than reimplemented — a hand-rolled regex here is how a client comes to reject a number the
+   * server would have accepted, with nothing on screen explaining why.
+   *
+   * `null` means "not given": blank is a valid answer for an optional field and must never be
+   * normalised into `"+91"`.
+   */
+  function readPhone(raw: string):
+    | { ok: true; phone: string | null }
+    | { ok: false; message: string } {
+    const parsed = optionalPhoneSchema.safeParse(raw);
+    if (!parsed.success) return { ok: false, message: firstIssueMessage(parsed.error) };
+    return { ok: true, phone: parsed.data ? parsed.data : null };
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+
+    // Before `setStep("working")` — a rejected phone number never leaves the details step, so
+    // the buyer is not shown a spinner for a round trip that was never made.
+    const read = readPhone(buyer.phone);
+    if (!read.ok) {
+      setPhoneError(read.message);
+      return;
+    }
+    setPhoneError(null);
+    const phone = read.phone;
+    // What was typed becomes what will be stored, in the field the buyer is still looking at.
+    if (phone && phone !== buyer.phone) setBuyer((b) => ({ ...b, phone }));
+
     setStep("working");
 
     try {
@@ -299,7 +336,8 @@ export function CheckoutForm({
           buyer: {
             name: buyer.name.trim(),
             email: buyer.email.trim().toLowerCase(),
-            ...(buyer.phone.trim() ? { phone: buyer.phone.trim() } : {}),
+            // Already E.164 — normalised above by the same schema the route parses.
+            ...(phone ? { phone } : {}),
           },
           // Permission to be told about *future* events — never the delivery of this one, which
           // happens regardless of this box.
@@ -357,7 +395,9 @@ export function CheckoutForm({
           amountPaise: data.razorpay.amountPaise,
           name: eventTitle,
           description: `${quantity} × ${tierName}`,
-          prefill: { name: buyer.name, email: buyer.email, contact: buyer.phone },
+          // `phone`, not `buyer.phone`: the gateway is handed the normalised number even when
+          // the buyer submitted with Enter and the field never blurred.
+          prefill: { name: buyer.name, email: buyer.email, contact: phone ?? "" },
         });
 
         if (!paid.ok) {
@@ -440,18 +480,61 @@ export function CheckoutForm({
             />
           </Labelled>
 
-          <Labelled id={`${formId}-phone`} label="Phone" help="Optional. Include the country code.">
+          {/*
+            Ten digits is the number an Indian buyer knows their own phone as, so that is what
+            this field asks for and what the placeholder shows. `optionalPhoneSchema` adds the
+            country code, and the blur handler writes the result back into the box — the person
+            is right there, and a number silently rewritten out of sight is one they cannot check.
+
+            `inputMode="numeric"` rather than `"tel"`, with `type="tel"` kept for the semantics and
+            the autofill hint. The trade-off is real and is decided for the common case: a numeric
+            pad is the right keyboard for ten digits, but on iOS it has no `+`, so a buyer typing a
+            genuine international number has to reach for the letter keyboard. They are a small
+            minority of an optional field, and the schema accepts `00` dialling as well as `+`.
+            Flip this back to `"tel"` if that ever stops being true — the *schema* does not care.
+
+            `maxLength` is the schema's own bound (24) — room for `+91 98765 43210` with spaces,
+            and short of a pasted essay.
+          */}
+          <Labelled
+            id={`${formId}-phone`}
+            label="Phone"
+            help="Optional. A 10-digit Indian number is fine — or include the country code."
+          >
             <Input
               id={`${formId}-phone`}
               name="phone"
               type="tel"
-              inputMode="tel"
+              inputMode="numeric"
               autoComplete="tel"
-              placeholder="+919876543210"
+              maxLength={24}
+              placeholder="9876543210"
+              aria-invalid={phoneError ? true : undefined}
+              aria-describedby={phoneError ? `${formId}-phone-error` : undefined}
               value={buyer.phone}
-              onChange={(e) => setBuyer((b) => ({ ...b, phone: e.target.value }))}
+              onChange={(e) => {
+                setBuyer((b) => ({ ...b, phone: e.target.value }));
+                // Clear as they retype; re-judged on blur, not on every keystroke, so a
+                // half-typed number is never called wrong.
+                if (phoneError) setPhoneError(null);
+              }}
+              onBlur={() => {
+                const read = readPhone(buyer.phone);
+                if (!read.ok) {
+                  setPhoneError(read.message);
+                  return;
+                }
+                setPhoneError(null);
+                const normalized = read.phone;
+                if (normalized) setBuyer((b) => ({ ...b, phone: normalized }));
+              }}
             />
           </Labelled>
+          {phoneError ? (
+            <p id={`${formId}-phone-error`} className="text-sm text-[var(--critical)]">
+              {phoneError}
+            </p>
+          ) : null}
         </div>
 
         {/*

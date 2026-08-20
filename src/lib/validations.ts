@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { isValidVpa } from "@/lib/upi";
+import {
+  DEFAULT_PHONE_COUNTRY_CODE,
+  E164_PATTERN,
+  normalizeE164,
+} from "@/lib/registration-forms";
 
 /**
  * Shared request schemas. One definition per shape, used by the route handler and (later) by
@@ -47,6 +52,60 @@ export const paiseSchema = z
   .int("Amount must be a whole number of paise")
   .min(0, "Amount cannot be negative")
   .max(100_000_000, "Amount is too large");
+
+/**
+ * Phone. **Normalises into E.164 rather than merely checking for it** — the same shape (and the
+ * same `normalizeE164`) the `PHONE` registration field has always used, so the buyer box at
+ * checkout and a custom "contact number" field on the same page cannot disagree about whether
+ * `98765 43210` is a phone number.
+ *
+ * A bare 10-digit number, a trunk zero, `00`-prefixed international dialling and a number that
+ * already carries `+91` all land on one string, which is what stops the same person becoming two
+ * `NotificationPreference` rows. An international number is never rewritten.
+ *
+ * ── Why a form may guess a country code and `whatsapp-share.ts` must not ──────────────────────
+ *
+ * `src/lib/whatsapp-share.ts` deliberately **strips** a phone rather than normalising it, and
+ * that is not an inconsistency to tidy up later. There, the number picks the chat a bearer token
+ * is pasted into with no human reading the result first, so guessing `+91` onto ten digits can
+ * open a conversation with a real stranger; yielding no recipient at all (and therefore WhatsApp's
+ * own chat picker) is the safe failure. Here, a person is looking at the field they just typed
+ * and can correct what we show them. Same country code, opposite correct answers — do not make
+ * the two "consistent".
+ *
+ * `E164_PATTERN` and `normalizeE164` are imported, never re-declared: CLAUDE.md's one-definition
+ * rule, and a second copy of the country-code guess is exactly the drift it exists to stop.
+ */
+const PHONE_MAX_LENGTH = 24;
+
+/** The one wording. Leads with what most people will type, since most people here are in India. */
+const PHONE_ERROR = `Enter a valid phone number — 10 digits is fine, e.g. 9876543210 (or +${DEFAULT_PHONE_COUNTRY_CODE}9876543210)`;
+
+/**
+ * `allowBlank` decides only what `""` means, never what a *number* means.
+ *
+ * Blank is "not given", and it must stay blank rather than being normalised: `normalizeE164("")`
+ * returns `"+"`, and `normalizeE164` of a null coerced to a string is worse. Every optional use
+ * below goes through `optionalPhoneSchema` so no caller can reintroduce that by forgetting.
+ */
+function phoneField(allowBlank: boolean) {
+  return z
+    .string({ error: "Enter a phone number" })
+    .trim()
+    .max(PHONE_MAX_LENGTH, "That phone number is too long")
+    .transform((raw) => (allowBlank && raw === "" ? "" : normalizeE164(raw)))
+    .refine((value) => (allowBlank && value === "") || E164_PATTERN.test(value), PHONE_ERROR);
+}
+
+/** A phone number that must be there. Output is always E.164. */
+export const phoneSchema = phoneField(false);
+
+/**
+ * A phone number that need not be there. `undefined` and `null` short-circuit untouched and `""`
+ * survives as `""`, so `nullable()` below still reads it as "clear this column" and
+ * `createPendingOrder()` still reads it as `null` — neither becomes `"+91"` or `"+"`.
+ */
+export const optionalPhoneSchema = phoneField(true).optional().nullable();
 
 export const isoDateTimeSchema = z.iso.datetime({ offset: true });
 
@@ -140,13 +199,12 @@ export const orgUpdateSchema = z
     logoUrl: optionalUrl,
     website: optionalUrl,
     supportEmail: z.union([z.email(), z.literal("")]).optional().nullable(),
-    supportPhone: z
-      .union([
-        z.string().regex(/^\+[1-9]\d{7,14}$/, "Use E.164 format, e.g. +919876543210"),
-        z.literal(""),
-      ])
-      .optional()
-      .nullable(),
+    /**
+     * Printed on the public event page and in the ticket email, so an organizer types it once
+     * and every attendee reads it. Accepts what they know their own number as — ten digits — and
+     * stores E.164, exactly like the buyer box at checkout. `""` still clears the column.
+     */
+    supportPhone: optionalPhoneSchema,
     feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
     /**
      * The platform take rate, editable by an OWNER.
@@ -462,16 +520,10 @@ export type TierUpdateInput = z.infer<typeof tierUpdateSchema>;
  * (`computeOrderMoney`). A price arriving in a request body is a price a buyer can edit.
  */
 
-/** E.164, matching the phone convention in CLAUDE.md. Optional throughout checkout. */
-const phoneSchema = z
-  .string()
-  .trim()
-  .regex(/^\+[1-9]\d{7,14}$/, "Enter a phone number in international format, e.g. +919876543210");
-
 const buyerSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(120, "Name is too long"),
   email: z.string().trim().toLowerCase().email("Enter a valid email address").max(200),
-  phone: phoneSchema.optional().nullable(),
+  phone: optionalPhoneSchema,
 });
 
 /**
@@ -512,7 +564,7 @@ export const checkoutHoldSchema = z.object({
       z.object({
         name: z.string().trim().max(120).optional().nullable(),
         email: z.string().trim().toLowerCase().email().max(200).optional().nullable(),
-        phone: phoneSchema.optional().nullable(),
+        phone: optionalPhoneSchema,
       })
     )
     .max(1000)
@@ -891,7 +943,14 @@ export type TransferWithdrawInput = z.infer<typeof transferWithdrawSchema>;
 export const transferClaimSchema = z.object({
   claimToken: z.string().trim().min(20, "Invalid transfer link").max(200, "Invalid transfer link"),
   attendeeName: z.string().trim().min(1, "Enter your name").max(120, "That name is too long"),
-  attendeePhone: z.string().trim().max(20).optional().nullable(),
+  /**
+   * The incoming holder's own number, and the same rule as the buyer box at checkout — ten digits
+   * is a phone number. `claimTransfer()` already pipes this through `normalizeE164()` before it
+   * writes `Ticket.attendeePhone`, but with nothing refusing junk first, so `"call me"` was stored
+   * as `"+"` — a value `notify()` would go on to attempt a WhatsApp send against. Normalising at
+   * the boundary means the column holds the same shape whichever door a ticket came in through.
+   */
+  attendeePhone: optionalPhoneSchema,
   answers: z.unknown().optional(),
 });
 export type TransferClaimInput = z.infer<typeof transferClaimSchema>;

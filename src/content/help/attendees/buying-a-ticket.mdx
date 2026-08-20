@@ -1,4 +1,4 @@
-{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx */}
+{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts */}
 
 Pick a ticket, fill in your details, pay. Your ticket arrives by email as a link.
 
@@ -13,6 +13,14 @@ is on sale right now*, or *sales closed*. None of those mean something is broken
 ## Your details
 
 Name, email, and optionally a phone number.
+
+The phone box takes a plain 10-digit Indian number — `9876543210`. You do not have to type a `+`
+or a country code, and it does not matter whether you put spaces or dashes in it. When you move
+off the field it is rewritten as `+919876543210`, which is what gets stored; if that is not your
+number, you can correct it before paying. A number from outside India works too, as long as you
+type the `+` and the country code.
+
+The phone number is optional. Leaving it blank is fine — your ticket is emailed either way.
 
 <Callout tone="warning" title="The email address is where your ticket goes">
 Check it before you pay. Everything about a ticket — the link, the QR, every resend — goes to this

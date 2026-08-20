@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { OrgWithCollection } from "@/components/dashboard/data";
-import { orgUpdateSchema } from "@/lib/validations";
+import { optionalPhoneSchema, orgUpdateSchema } from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
 
 /**
@@ -165,6 +165,21 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     setDraft((d) => ({ ...d, [key]: value }));
   }
 
+  /**
+   * Show what Save will store. Routed through `optionalPhoneSchema` — the *same* definition
+   * `orgUpdateSchema.supportPhone` is built from and the server parses — so this box can never
+   * rewrite a number into something the request would then reject.
+   *
+   * Silent on failure: `onSubmit` already reports a bad number against the field, and shouting at
+   * someone who tabbed out of a half-typed number is worse than saying nothing. Blank stays blank
+   * — clearing the field is how a support phone is removed.
+   */
+  function normalizeSupportPhone() {
+    const parsed = optionalPhoneSchema.safeParse(draft.supportPhone.trim());
+    if (!parsed.success || !parsed.data) return;
+    set("supportPhone", parsed.data);
+  }
+
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (pending) return;
@@ -204,6 +219,13 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     if (collectionVpa && !isValidVpa(collectionVpa)) {
       setFieldErrors({ collectionVpa: "Use a UPI id like name@bank" });
       return;
+    }
+
+    // The box shows what was sent, whether or not the field was ever blurred — `supportPhone` is
+    // normalised by the schema above, and a form that posts one number while displaying another
+    // is a support ticket waiting to happen.
+    if (typeof parsed.data.supportPhone === "string") {
+      set("supportPhone", parsed.data.supportPhone);
     }
 
     setPending(true);
@@ -378,17 +400,27 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               />
             </Field>
 
+            {/*
+              Ten digits is what an organizer knows their own number as, so that is what the hint
+              asks for. `orgUpdateSchema` normalises it into E.164 on Save and the blur handler
+              writes the result back into the box — the number is printed on a public event page,
+              so an organizer must be able to see what will actually be shown.
+            */}
             <Field
               id="org-form-support-phone"
               label="Support phone"
-              hint="E.164 format, e.g. +919876543210"
+              hint="10 digits is fine — e.g. 9876543210. Stored as +919876543210."
               error={fieldErrors.supportPhone}
             >
               <Input
                 {...fieldA11y("org-form-support-phone", true, fieldErrors.supportPhone)}
                 type="tel"
+                inputMode="numeric"
+                maxLength={24}
+                placeholder="9876543210"
                 value={draft.supportPhone}
                 onChange={(e) => set("supportPhone", e.target.value)}
+                onBlur={() => normalizeSupportPhone()}
                 disabled={pending}
               />
             </Field>

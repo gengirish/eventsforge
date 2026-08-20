@@ -8,6 +8,7 @@ import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ApiResponse } from "@/lib/api-response";
+import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
 import type { TransferClaimDto, TransferClaimErrorDto } from "@/app/api/transfers/claim/route";
 
 /**
@@ -39,13 +40,40 @@ export function ClaimForm({
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [issues, setIssues] = useState<AnswerIssue[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** The phone box's own message, from `optionalPhoneSchema` — the same schema
+   *  `transferClaimSchema` uses server-side, so the two cannot disagree. */
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  /**
+   * `null` means "not given" — this field is optional and blank must stay blank rather than
+   * normalising into `"+91"`. Anything else comes back as E.164.
+   */
+  function readPhone(raw: string):
+    | { ok: true; phone: string | null }
+    | { ok: false; message: string } {
+    const parsed = optionalPhoneSchema.safeParse(raw);
+    if (!parsed.success) return { ok: false, message: firstIssueMessage(parsed.error) };
+    return { ok: true, phone: parsed.data ? parsed.data : null };
+  }
 
   const issueFor = (fieldId: string) => issues.find((i) => i.fieldId === fieldId)?.message ?? null;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
+
+    // Judged before `setBusy(true)`: a number this form would not send is not worth a spinner.
+    const read = readPhone(phone);
+    if (!read.ok) {
+      setPhoneError(read.message);
+      return;
+    }
+    setPhoneError(null);
+    const normalized = read.phone;
+    // Show what will be stored, in the box they just typed it into.
+    if (normalized && normalized !== phone) setPhone(normalized);
+
     setBusy(true);
     setError(null);
     setIssues([]);
@@ -58,7 +86,8 @@ export function ClaimForm({
         body: JSON.stringify({
           claimToken,
           attendeeName: name,
-          attendeePhone: phone.trim() || undefined,
+          // Already E.164 — normalised above by the schema the route parses.
+          attendeePhone: normalized ?? undefined,
           answers,
         }),
       });
@@ -111,20 +140,45 @@ export function ClaimForm({
       </Labelled>
       {nameIssue ? <p className="text-sm text-[var(--critical)]">{nameIssue}</p> : null}
 
+      {/*
+        Ten digits is fine — `optionalPhoneSchema` adds the country code and the blur handler
+        writes the result back, so the claimant sees the number that will actually be stored.
+        `type="tel"` for semantics and autofill, `inputMode="numeric"` for the keyboard a ten-digit
+        number wants — the same trade-off `checkout-form.tsx` documents at length (an iOS numeric
+        pad has no `+`, so an international claimant reaches for the letter keyboard; `00` dialling
+        is accepted too). Kept identical to checkout on purpose: this form asks the same question.
+      */}
       <Labelled
         id={`${prefix}-phone`}
         label="Phone"
-        help="Optional. Used only if the organiser needs to reach you on the day."
+        help="Optional. A 10-digit Indian number is fine. Used only if the organiser needs to reach you on the day."
       >
         <Input
           id={`${prefix}-phone`}
           value={phone}
-          onChange={(e) => setPhone(e.target.value)}
-          inputMode="tel"
-          maxLength={20}
+          onChange={(e) => {
+            setPhone(e.target.value);
+            if (phoneError) setPhoneError(null);
+          }}
+          onBlur={() => {
+            const read = readPhone(phone);
+            if (!read.ok) {
+              setPhoneError(read.message);
+              return;
+            }
+            setPhoneError(null);
+            const next = read.phone;
+            if (next) setPhone(next);
+          }}
+          type="tel"
+          inputMode="numeric"
+          maxLength={24}
           autoComplete="tel"
+          placeholder="9876543210"
+          aria-invalid={phoneError ? true : undefined}
         />
       </Labelled>
+      {phoneError ? <p className="text-sm text-[var(--critical)]">{phoneError}</p> : null}
 
       {fields.map((field) => (
         <div key={field.id} className="space-y-1">
