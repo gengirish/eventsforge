@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { parseMapsLocation } from "@/lib/maps";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { Loader2 } from "lucide-react";
 import type { EventCategory, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
 import { isoToZonedInput, zonedInputToIso } from "@/components/format";
@@ -14,6 +15,7 @@ import {
   SubmitButton,
   fieldA11y,
 } from "@/components/dashboard/form-parts";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -21,6 +23,7 @@ import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { EventWithPaymentMode } from "@/components/dashboard/data";
 import { CATEGORIES, CITIES, DEFAULT_TIMEZONE } from "@/lib/constants";
 import { eventCreateSchema, eventUpdateSchema } from "@/lib/validations";
+import type { ResolveMapLinkDto } from "@/app/api/events/resolve-map-link/route";
 
 /**
  * Create and edit an event. One component for both, because the field set is identical and two
@@ -99,6 +102,9 @@ export function EventForm({
   const isEdit = Boolean(event);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(event, orgDefaultPaymentMode));
   const [pending, setPending] = useState(false);
+  /** True while `POST /api/events/resolve-map-link` is in flight for the "Resolve this link"
+   * button below — a short link carries no coordinates until the server expands it. */
+  const [resolvingPin, setResolvingPin] = useState(false);
   /**
    * True while banner bytes are in flight — gates Save so the form cannot persist the previous
    * URL a moment before the upload overwrites `draft` with the new one. See `ImageUploadField`.
@@ -156,6 +162,41 @@ export function EventForm({
 
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((d) => ({ ...d, [key]: value }));
+  }
+
+  /**
+   * "Resolve this link" — expands a `maps.app.goo.gl` short link server-side (SSRF surface, so
+   * it is a route, not something done in this component) and writes the resulting coordinates
+   * into `mapPin` as `lat, lng`. That is a deliberate, one-time overwrite the organizer asked
+   * for by pressing the button — distinct from the `Draft.mapPin` comment's promise that the
+   * field never rewrites itself *under* them on its own.
+   */
+  async function resolveShortLink() {
+    if (resolvingPin || pending) return;
+    const url = draft.mapPin.trim();
+    if (!url) return;
+
+    setResolvingPin(true);
+    const res = await api.post<ResolveMapLinkDto>("/api/events/resolve-map-link", { url });
+    setResolvingPin(false);
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        router.push("/sign-in?redirect_url=/dashboard");
+        return;
+      }
+      toast.error(res.error);
+      return;
+    }
+
+    if (res.data.status === "OK") {
+      set("mapPin", `${res.data.latitude}, ${res.data.longitude}`);
+      toast.success("Pin resolved");
+    } else {
+      toast.error(
+        "That link expanded, but did not carry coordinates. Paste the full address instead, or type latitude, longitude."
+      );
+    }
   }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -369,16 +410,33 @@ export function EventForm({
             />
           </Field>
           {pinFeedback ? (
-            <p
-              className={
-                pinFeedback.tone === "ok"
-                  ? "text-sm text-[var(--positive)]"
-                  : "text-sm text-[var(--warning)]"
-              }
-              role="status"
-            >
-              {pinFeedback.message}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p
+                className={
+                  pinFeedback.tone === "ok"
+                    ? "text-sm text-[var(--positive)]"
+                    : "text-sm text-[var(--warning)]"
+                }
+                role="status"
+              >
+                {pinFeedback.message}
+              </p>
+              {pin && !pin.ok && pin.reason === "SHORTLINK" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void resolveShortLink()}
+                  disabled={resolvingPin || pending}
+                  aria-busy={resolvingPin}
+                >
+                  {resolvingPin ? (
+                    <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                  ) : null}
+                  Resolve this link
+                </Button>
+              ) : null}
+            </div>
           ) : null}
 
           <Field

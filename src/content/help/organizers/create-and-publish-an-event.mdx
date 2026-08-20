@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/app/dashboard/events/[id]/page.tsx, src/app/api/events/route.ts */}
+{/* Sources: src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/app/dashboard/events/[id]/page.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts */}
 
 An event starts as a draft. It is invisible to the public until you publish it, and it cannot be
 published until it has something to sell.
@@ -33,6 +33,25 @@ someone shares the event link. See
 </Steps>
 
 Saving creates a **draft**. Nothing is public yet.
+
+## The venue pin
+
+Below the venue name and address is an optional **Google Maps pin** field. It exists because a
+typed venue name is a search string — Google resolves "Artillery Centre" to whatever it decides
+that means, which is not always the gate your attendees should walk to. A pin gives them exact
+directions to the point you actually chose.
+
+Paste a Google Maps link and it is read as you type, offline — no network call happens until you
+save the event. You can also type coordinates directly as `17.385, 78.486` (latitude, then
+longitude).
+
+The most common thing to paste is what your phone's **Share** button produces from the Maps app:
+a short link like `maps.app.goo.gl/…`. That link carries no coordinates by itself — only the
+server it redirects to knows them — so when the form recognises one it shows a **Resolve this
+link** button. Press it and the server follows the link and fills in the coordinates for you;
+there is no need to open it yourself and copy the full address first.
+
+Leave the pin empty and the address text is used instead — less precise, but it still works.
 
 ## Add at least one ticket type
 
