@@ -256,13 +256,34 @@ test.describe("cron/release-holds authenticates itself", () => {
   // the handler is the only guard there is — if a Clerk session were what protected it, the
   // route would break the moment Vercel Cron called it.
 
-  test("no Authorization header is a 401", async ({ request }) => {
+  /**
+   * **Both halves, because which one applies depends on the environment.**
+   *
+   * With no `CRON_SECRET` configured the route refuses *before* it looks at the header — it logs
+   * "CRON_SECRET is not set; refusing to run" and answers 503. That is the correct posture (a
+   * sweep that mutates inventory must not run unauthenticated because a variable is missing), and
+   * it is the state CI's **bare** job is in and the state this machine was in.
+   *
+   * This test used to assert 401 unconditionally while its three siblings guarded on
+   * `test.skip(!cronSecret)`, so on any environment without the secret it failed — reporting a
+   * broken auth check where the route was in fact failing closed exactly as designed. Asserting
+   * the branch that actually applies covers both, and neither is skipped.
+   */
+  test("an unauthenticated call never reaches the sweep", async ({ request }) => {
     const res = await request.get("/api/cron/release-holds");
+
+    if (!cronSecret) {
+      expect(res.status()).toBe(503);
+      return;
+    }
     expect(res.status()).toBe(401);
     expect(await res.json()).toEqual({ success: false, error: "Unauthorized" });
   });
 
   test("a wrong secret is a 401", async ({ request }) => {
+    // Only meaningful once the route gets past its own configuration check — unconfigured, every
+    // call is a 503 regardless of what the header says.
+    test.skip(!cronSecret, "CRON_SECRET is not set");
     const res = await request.get("/api/cron/release-holds", {
       headers: { authorization: "Bearer definitely-not-the-secret" },
     });

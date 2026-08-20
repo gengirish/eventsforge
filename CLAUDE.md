@@ -1127,28 +1127,70 @@ before running the suite locally, or leave it to the integration CI job, which s
 Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were once
 `checkout-test-…` throwaways, a dozen of them PUBLISHED and publicly listed.
 
-### E2E coverage gaps — recorded, not fixed
-
-Four surfaces shipped with unit tests only and **no Playwright spec at all**:
+### E2E coverage gaps — mostly closed
 
 | Surface | Unit coverage | E2E |
 |---|---|---|
 | Ticket transfer | `transfers.test.ts` (22; 18 DB-gated) | **`transfer.spec.ts` (4)** |
 | Confirmation → WhatsApp | none | **`checkout-whatsapp.spec.ts` (2)** |
-| Delivery resend | `ticket-delivery.test.ts` (8) | none |
-| Order search / filters | none | none |
-| `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | none |
-| Direct UPI rail | `upi.test.ts` (139), `upi-hold-ttl.test.ts` (15) | none |
-| Manual WhatsApp forward | `whatsapp-share.test.ts` (13), `whatsapp-forward.test.ts` (10) | none |
-| Branding image upload | `blob.test.ts` (25) | none |
+| Order paging | `pagination.test.ts` (18), `orders-pagination.test.ts` (12, DB-gated) | **`orders-pagination.spec.ts` (5)** |
+| Order search / filters / scope | none | **`orders-search.spec.ts` (7)** |
+| Direct UPI rail | `upi.test.ts` (139), `upi-hold-ttl.test.ts` (15) | **`upi.spec.ts` (18)** |
+| Offline refund destination | `refunds.test.ts` | **`refund-offline.spec.ts` (11)** |
+| `GATEWAY_UNREFUNDABLE` guard | `checkout.test.ts` + `refunds.test.ts` | **`refund-offline.spec.ts`** |
+| Delivery resend | `ticket-delivery.test.ts` (8) | **`order-delivery.spec.ts` (4)** |
+| Manual WhatsApp forward | `whatsapp-share.test.ts` (13), `whatsapp-forward.test.ts` (10) | **`order-delivery.spec.ts` (3)** — guards only |
+| Branding image upload | `blob.test.ts` | **`uploads.spec.ts` (6)** — unconfigured path only |
+| Registration `FILE` answers | `blob.test.ts` (73), `registration-uploads.test.ts` (27) | `registration-file.spec.ts` |
 
-Transfer is the one that matters most, because no unit test crosses a page boundary and the
-whole feature is a four-hop flow: offer → claim page → submit → the old `/t/[token]` dies while
-a new one renders. The two cross-page refusals — a replayed claim link, and a claim on a ticket
-scanned in between — are likewise unreachable from a unit test.
+Three rows are deliberately partial, and the reason is the same each time: the green path needs a
+credential this suite withholds on purpose. `uploads.spec.ts` cannot assert a successful upload
+without a live Blob token (there is no test mode, and nothing here ever deletes a blob), and
+`order-delivery.spec.ts` cannot assert a delivered email or a live `wa.me` link without a public
+`NEXT_PUBLIC_APP_URL` and an AgentMail key. In each case the *refusal* is the branch that matters
+and is what gets asserted — a resend that cannot build a usable link must 502 and leave
+`deliveredAt` null, which is the API-boundary form of the localhost-link incident under "Ticket
+delivery".
 
-`scanner.spec.ts` is the precedent for why this matters: it exists because the truncated-HMAC
-bug passed every unit test it had.
+**Two specs had quietly stopped testing what they claimed, and both failed the same way: a fixture
+that did not state the payment rail.** Worth reading before adding a third.
+
+- `seedOrg` never set `Event.paymentMode`, so every seeded event inherited the column default —
+  `UPI_VPA`. `checkout.spec.ts`'s "a paid cart fails closed when the gateway is unconfigured" was
+  therefore being refused `UPI_NOT_CONFIGURED` (409) one step *before* the gateway branch it names,
+  and its remaining assertions (no PAID order, no ticket) still held, so only the status check
+  caught it. No real event is ever written that way — `POST /api/events` always sends an explicit
+  mode — which is exactly why the column default was reachable only from a fixture.
+- `seedTicket` never set `razorpayPaymentId`, so every fixture order looked like an *offline*
+  settlement to `isGatewayRefundable()`. Once the `GATEWAY_UNREFUNDABLE` acknowledgement landed,
+  every refund in `refunds.spec.ts` was refused 409 before it voided anything — and because the
+  file runs serially, the first failure took the other **seven** tests with it.
+
+Both fixtures now state the rail (`SeedEvent.paymentMode`, `seedTicket.razorpayPaymentId`) and
+carry the reasoning at the definition. The general rule: **a fixture must state anything a product
+default might later move under it**, because a schema default silently rerouting every test into a
+neighbouring branch is invisible in a green run.
+
+`scanner.spec.ts` is the precedent for why any of this matters: it exists because the
+truncated-HMAC bug passed every unit test it had while refusing every genuine ticket at a real
+door.
+
+The UPI rail is the one that had the furthest to travel — 154 unit tests, and every one of them
+running with `takeHold` mocked or no database at all. Three of its properties are only decidable
+at this layer, and each corresponds to a production incident or a shipped defect:
+`Order_org_utr_unique` is a partial index only Postgres can enforce; the hold TTL bug was never in
+the arithmetic but in which field the call site passed, so only a real hold's expiry reveals it;
+and reject-racing-verify once applied *both*, leaving a PAID order with a ticket, no payment
+reference, and a note saying the claim was rejected.
+
+It also covers the one cross-table invariant on this rail — a `UPI_VPA` event whose org has no
+`collectionVpa` cannot be published. Postgres cannot express that (the two columns live on
+different tables), so it is enforced in `PATCH /api/events/[id]` and is therefore only observable
+over HTTP. Publishing is the right place to stop it: the alternative is a live listing whose every
+cart is refused `UPI_NOT_CONFIGURED` at checkout, which reads to a buyer as a broken site rather
+than as a setting the organizer has not filled in. That same rule is why `dashboard.spec.ts`'s
+console walkthrough now picks the gateway explicitly — the org it bootstraps has no VPA, and the
+form defaults to the org's `defaultPaymentMode`.
 
 **Transfer is now covered, and the harness that runs it is no longer a footgun.**
 `tests/e2e/transfer.spec.ts` drives all four hops through the browser — offer from `/t/<token>`,

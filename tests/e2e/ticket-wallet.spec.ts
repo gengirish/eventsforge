@@ -228,7 +228,11 @@ test("a checked-in ticket says so rather than looking broken", async ({ page }) 
 test("a ticket for a cancelled event explains itself and stops admitting", async ({ page }) => {
   await page.goto(`/t/${cancelledEventTicket.token}`);
 
-  await expect(page.getByText("This event was cancelled")).toBeVisible();
+  // `exact` because the page says this twice and means two different things: the banner headline
+  // ("This event was cancelled") and the admission line beneath it ("This event was cancelled."),
+  // whose trailing full stop is what tells the two apart. Without it the query matches both and
+  // Playwright's strict mode fails on the ambiguity rather than on the behaviour.
+  await expect(page.getByText("This event was cancelled", { exact: true })).toBeVisible();
   await expect(page.getByRole("img", { name: /Entry code/i })).toHaveCount(0);
   await expect(page.getByText(/refund/i)).toBeVisible();
 });

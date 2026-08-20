@@ -6,6 +6,7 @@ import {
   identity,
   loadEnvLocal,
   purge,
+  seedAdmin,
   seedOrg,
   seedTicket,
   type SeededTicket,
@@ -59,6 +60,11 @@ test.beforeAll(async ({ request }) => {
     request.get("/api/events/warm/manifest"),
     request.post("/api/scan/warm/auth", { data: { pin: "0000" } }),
     request.post("/api/tickets/warm/checkin", { data: { eventId: "warm", code: "warm" } }),
+    // And this file's own route. `next dev` answers **404** for a route it has not compiled yet,
+    // not a 500 — so the first test in the file, which asserts an anonymous caller gets 401, was
+    // reading a routing miss as an authorization result. It passed alone and failed in the full
+    // file, which is the signature of a cold compile rather than a defect.
+    request.post("/api/refunds", { data: {} }),
   ]);
 
   const seeded = await seedOrg({
@@ -79,17 +85,7 @@ test.beforeAll(async ({ request }) => {
 
   // A MANAGER in the same org — refunds are OWNER-only, and the interesting failure is a
   // legitimate colleague being refused, not an anonymous request.
-  const manager = await db().admin.create({
-    data: {
-      orgId,
-      clerkUserId: `${TAG}-manager`,
-      email: `manager@${TAG}.test`,
-      name: "Fixture Manager",
-      role: "MANAGER",
-    },
-    select: { clerkUserId: true },
-  });
-  managerId = manager.clerkUserId;
+  managerId = await seedAdmin({ tag: TAG, orgId, role: "MANAGER" });
 });
 
 test.afterAll(async () => {
@@ -97,7 +93,18 @@ test.afterAll(async () => {
   await disconnect();
 });
 
-/** A paid order whose tier counter reflects the sale, so ledger assertions mean something. */
+/**
+ * A paid order whose tier counter reflects the sale, so ledger assertions mean something.
+ *
+ * **Settled through the gateway, stated rather than implied.** Every test in this file is about
+ * the refund engine's own behaviour — voiding, seat return, idempotency, the over-refund guard —
+ * and each assumes the money *can* go back the way it came. `seedTicket` used to leave
+ * `razorpayPaymentId` null, which `isGatewayRefundable()` reads as an offline settlement; once
+ * the `GATEWAY_UNREFUNDABLE` acknowledgement guard landed, every refund in this file started
+ * being refused 409 before it voided anything, and because the file runs serially the first
+ * failure took the other six tests with it. The rail an offline order actually takes is covered
+ * by `refund-offline.spec.ts`; here it is the gateway one, and it says so.
+ */
 async function paidTicket(suffix: string, opts: { checkedIn?: boolean } = {}): Promise<SeededTicket> {
   const t = await seedTicket({
     tag: TAG,
@@ -107,6 +114,7 @@ async function paidTicket(suffix: string, opts: { checkedIn?: boolean } = {}): P
     attendeeName: `Holder ${suffix}`,
     suffix,
     totalPaise: PRICE,
+    razorpayPaymentId: `pay_${TAG}${suffix}`.slice(0, 40),
     checkedInAt: opts.checkedIn ? new Date() : undefined,
   });
   await db().ticketType.update({ where: { id: tierId }, data: { quantitySold: { increment: 1 } } });

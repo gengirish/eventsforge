@@ -119,6 +119,25 @@ export type SeedEvent = {
   onlineUrl?: string;
   venueName?: string;
   city?: string;
+  /**
+   * Which payment rail this event sells on. **Explicit, and defaulted here rather than left to
+   * the column** — that omission silently killed two assertions and is worth a paragraph.
+   *
+   * `Event.paymentMode` is `@default(UPI_VPA)` in the schema, but no real event is ever written
+   * that way: `POST /api/events` always sends `input.paymentMode ?? org.defaultPaymentMode`, so
+   * the column default is reachable only by a writer that bypasses the route — which is exactly
+   * what this fixture is. When the UPI rail landed, every seeded event silently moved from the
+   * gateway to direct UPI, and because the fixture orgs have no `collectionVpa`, a paid cart
+   * started being refused `UPI_NOT_CONFIGURED` (409) one step *before* the gateway branch it was
+   * supposed to be exercising. `checkout.spec.ts`'s "a paid cart fails closed when the gateway is
+   * unconfigured" went on passing its final assertions — no order was PAID, no ticket existed —
+   * while testing a completely different refusal. Only its status check caught it.
+   *
+   * So the fixture states the rail rather than inheriting one. `GATEWAY` is the default because
+   * every spec written before the UPI rail assumed it; `upi.spec.ts` asks for `UPI_VPA` and pairs
+   * it with a `collectionVpa` on the org, which is the only combination that can actually sell.
+   */
+  paymentMode?: "GATEWAY" | "UPI_VPA";
   tiers?: SeedTier[];
 };
 
@@ -136,6 +155,16 @@ export async function seedOrg(options: {
   orgName?: string;
   about?: string;
   verified?: boolean;
+  /**
+   * Where *buyers* pay this organizer directly — `Organization.collectionVpa`, never
+   * `payoutVpa`. A `UPI_VPA` event whose org has not set this cannot sell at all
+   * (`UPI_NOT_CONFIGURED`), so the two options are set together or not at all.
+   */
+  collectionVpa?: string;
+  collectionVpaName?: string;
+  /** Seeds new events only. Every `SeedEvent` states its own rail, so this changes nothing here
+   *  and exists for specs asserting on the settings surface itself. */
+  defaultPaymentMode?: "GATEWAY" | "UPI_VPA";
   events?: SeedEvent[];
 }): Promise<{
   orgId: string;
@@ -153,6 +182,9 @@ export async function seedOrg(options: {
       slug: tag,
       about: options.about,
       verified: options.verified ?? false,
+      collectionVpa: options.collectionVpa,
+      collectionVpaName: options.collectionVpaName,
+      ...(options.defaultPaymentMode ? { defaultPaymentMode: options.defaultPaymentMode } : {}),
     },
     select: { id: true, slug: true },
   });
@@ -195,6 +227,8 @@ export async function seedOrg(options: {
         onlineUrl: spec.onlineUrl,
         venueName: spec.venueName ?? (spec.isOnline ? null : "Fixture Hall"),
         city: spec.city ?? (spec.isOnline ? null : "bengaluru"),
+        // Stated, never inherited — see `SeedEvent.paymentMode`.
+        paymentMode: spec.paymentMode ?? "GATEWAY",
         ticketTypes: {
           create: (spec.tiers ?? []).map((tier, i) => ({
             name: tier.name,
@@ -220,6 +254,36 @@ export async function seedOrg(options: {
     clerkUserId: admin.clerkUserId,
     eventIds,
   };
+}
+
+/**
+ * A second admin in an existing org, at a role `seedOrg` does not create.
+ *
+ * `seedOrg` mints exactly one OWNER, and OWNER outranks everything (`requireRole` is ranked, not
+ * equality) — so a spec asserting a role *floor* cannot say anything with that admin alone. Three
+ * specs had already grown the same six-line `admin.create`; this is that, once.
+ *
+ * Returns the `clerkUserId`, because that is what `identity()` takes and therefore the only part
+ * a spec ever uses.
+ */
+export async function seedAdmin(opts: {
+  tag: string;
+  orgId: string;
+  role: "OWNER" | "MANAGER" | "SCANNER";
+  /** Distinguishes two admins of the same role in one spec. */
+  suffix?: string;
+}): Promise<string> {
+  const clerkUserId = `${opts.tag}-${opts.role.toLowerCase()}${opts.suffix ? `-${opts.suffix}` : ""}`;
+  await db().admin.create({
+    data: {
+      orgId: opts.orgId,
+      clerkUserId,
+      email: `${clerkUserId}@${opts.tag}.test`,
+      name: `Fixture ${opts.role}`,
+      role: opts.role,
+    },
+  });
+  return clerkUserId;
 }
 
 /** The headers `src/lib/auth.ts` reads in Clerk's place under `E2E_BYPASS_CLERK=1`. */
@@ -266,6 +330,17 @@ export async function seedTicket(opts: {
   checkedInById?: string | null;
   checkInSource?: string | null;
   totalPaise?: number;
+  /**
+   * The rail this order was settled on. **This is what decides whether a refund can go back
+   * through Razorpay**, so a spec about offline refunds has to set it: `isGatewayRefundable()`
+   * tests for the `pay_` prefix, and a synthesized `manual_…` id — what every UPI-verified and
+   * cash-at-the-door order carries — correctly fails it. Left null, an order is *also* offline,
+   * which is right for a free order and wrong as a stand-in for a gateway sale.
+   */
+  razorpayPaymentId?: string | null;
+  paymentModeSnapshot?: "GATEWAY" | "UPI_VPA";
+  buyerPhone?: string | null;
+  attendeePhone?: string | null;
 }): Promise<SeededTicket> {
   const prisma = db();
   const reference = `${opts.tag}-${opts.suffix}`.toUpperCase().slice(0, 40);
@@ -282,6 +357,9 @@ export async function seedTicket(opts: {
       subtotalPaise: total,
       totalPaise: total,
       paidAt: new Date(),
+      buyerPhone: opts.buyerPhone ?? null,
+      razorpayPaymentId: opts.razorpayPaymentId ?? null,
+      ...(opts.paymentModeSnapshot ? { paymentModeSnapshot: opts.paymentModeSnapshot } : {}),
     },
     select: { id: true },
   });
@@ -296,6 +374,7 @@ export async function seedTicket(opts: {
       code: `${reference}-01`,
       attendeeName: opts.attendeeName,
       attendeeEmail: `attendee-${opts.suffix}@${opts.tag}.test`,
+      attendeePhone: opts.attendeePhone ?? null,
       status: opts.status ?? "ISSUED",
       checkedInAt: opts.checkedInAt ?? null,
       checkedInById: opts.checkedInById ?? null,

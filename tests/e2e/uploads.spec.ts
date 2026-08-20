@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { db, disconnect, hasDatabase, identity, purge, seedOrg } from "./helpers";
+import { disconnect, hasDatabase, identity, purge, seedAdmin, seedOrg } from "./helpers";
 
 /**
  * The branding upload routes, over HTTP.
@@ -32,24 +32,29 @@ let managerClerkUserId: string;
 test.describe.configure({ mode: "serial" });
 test.skip(!hasDatabase, "DATABASE_URL is not set");
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ request }) => {
+  // A hook inherits the test timeout, and the default 30s does not cover a cold Turbopack compile
+  // of the two upload routes plus the seed.
+  test.setTimeout(180_000);
+
   // The hook runs even when every test in the file is skipped, and constructing a PrismaClient
   // without DATABASE_URL throws. Same guard as api-guards.spec.ts.
   if (!hasDatabase) return;
 
+  // Warm both routes here rather than paying for the compile inside the first test.
+  // `next dev` compiles a route on first hit, and multipart bodies make these two of the slowest
+  // in the suite — the first test timed out at 30s on the compile alone, which reads as "the
+  // authorization check hangs" when nothing was ever wrong with it. The responses are ignored;
+  // only the compile matters. Same device `refunds.spec.ts` uses, for the same reason.
+  await Promise.allSettled([
+    request.post("/api/org/logo", pngUpload()),
+    request.post("/api/org/event-banner", pngUpload()),
+  ]);
+
   org = await seedOrg({ tag: TAG, orgName: `Upload Org ${TAG}` });
 
   // `seedOrg` only makes an OWNER, and the whole point here is the gap between the two floors.
-  managerClerkUserId = `${TAG}-manager`;
-  await db().admin.create({
-    data: {
-      orgId: org.orgId,
-      clerkUserId: managerClerkUserId,
-      email: `manager@${TAG}.test`,
-      name: "Fixture Manager",
-      role: "MANAGER",
-    },
-  });
+  managerClerkUserId = await seedAdmin({ tag: TAG, orgId: org.orgId, role: "MANAGER" });
 });
 
 test.afterAll(async () => {

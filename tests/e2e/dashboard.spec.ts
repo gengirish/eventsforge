@@ -162,9 +162,25 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   await eventForm.getByLabel(/^Venue$/).fill("Verification Hall");
   await eventForm.getByLabel(/^Starts/).fill(localInput(21, 9, 30));
   await eventForm.getByLabel(/^Ends/).fill(localInput(21, 17, 0));
+
+  // **The rail has to be chosen, and the gateway is the only one this walkthrough can publish
+  // on.** The form defaults to `Organization.defaultPaymentMode`, which is `UPI_VPA` for the org
+  // bootstrapped two steps above — and a `UPI_VPA` event whose org has no `collectionVpa` is
+  // refused at publish time (a cross-table invariant Postgres cannot express, enforced in
+  // `PATCH /api/events/[id]`). That refusal is correct and is covered on its own in
+  // `upi.spec.ts`; here it would only stop a console happy-path walkthrough that predates the
+  // rail from ever reaching step 6.
+  await eventForm.getByLabel(/^How buyers pay/).selectOption("GATEWAY");
+
   await eventForm.getByRole("button", { name: "Create draft event" }).click();
 
-  await expect(page).toHaveURL(/\/dashboard\/events\/[a-z0-9]+$/i);
+  // **`new` must be excluded, or this assertion passes without waiting for anything.**
+  // The create form itself lives at `/dashboard/events/new`, and `new` matches `[a-z0-9]+` — so
+  // the un-negated pattern was satisfied by the page the click started on. The test then raced
+  // ahead to the next locator while the POST was still in flight, and a submit that merely took
+  // longer than 10s (a cold compile of `POST /api/events`) surfaced as "Draft badge missing",
+  // pointing at the event page instead of at the navigation that had not happened yet.
+  await expect(page).toHaveURL(/\/dashboard\/events\/(?!new$)[a-z0-9]+$/i, { timeout: 60_000 });
   await expect(page.getByText("Draft", { exact: true })).toBeVisible();
 
   // ── 4. Publishing with no ticket types is refused, and says why ──────────────────────────

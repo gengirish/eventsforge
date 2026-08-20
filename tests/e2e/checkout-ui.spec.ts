@@ -55,6 +55,9 @@ test.beforeAll(async () => {
       {
         slug: "paid",
         title: `Paid Workshop ${TAG}`,
+        // The gateway rail on purpose — "refuses cleanly when the gateway is unreachable" is
+        // meaningless on an event that never reaches the gateway. See helpers.ts.
+        paymentMode: "GATEWAY",
         tiers: [{ name: "Regular", pricePaise: 250000, quantityTotal: 30 }],
       },
       {
@@ -226,7 +229,13 @@ test("a paid cart refuses cleanly when the gateway is unreachable", async ({ pag
   await form.getByRole("button", { name: /confirm and pay/i }).click();
 
   // An error the buyer can read, and emphatically not a confirmation.
-  await expect(page.getByRole("alert")).toBeVisible({ timeout: 60_000 });
+  //
+  // Scoped to the checkout form rather than `getByRole("alert")` at page level: Next renders its
+  // own always-present `#__next-route-announcer__` with `role="alert"`, so the bare query matches
+  // two nodes and Playwright's strict mode fails on the ambiguity — intermittently, because the
+  // announcer only appears after a client-side navigation has happened. Asserting on the alert
+  // *inside the form* also says what is meant, which the page-wide query never did.
+  await expect(form.getByRole("alert")).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(/You.re going/)).toBeHidden();
 
   // Nothing was issued for money that never moved.

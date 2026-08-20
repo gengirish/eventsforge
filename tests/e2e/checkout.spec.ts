@@ -71,7 +71,16 @@ test.beforeAll(async () => {
     orgName: `Checkout Org ${TAG}`,
     events: [
       { slug: "free", title: `Free Event ${TAG}`, tiers: [{ name: "Community", pricePaise: 0, quantityTotal: 25 }] },
-      { slug: "paid", title: `Paid Event ${TAG}`, tiers: [{ name: "Regular", pricePaise: 150000, quantityTotal: 25 }] },
+      {
+        slug: "paid",
+        title: `Paid Event ${TAG}`,
+        // Stated, because the test below is about the *gateway* refusal. Without it the fixture
+        // inherits `Event.paymentMode`'s UPI_VPA default and this event is refused
+        // `UPI_NOT_CONFIGURED` one step earlier, which is a different branch wearing the same
+        // "no free ticket" outcome. See `SeedEvent.paymentMode` in helpers.ts.
+        paymentMode: "GATEWAY",
+        tiers: [{ name: "Regular", pricePaise: 150000, quantityTotal: 25 }],
+      },
       {
         slug: "soldout",
         title: `Sold Out Event ${TAG}`,
