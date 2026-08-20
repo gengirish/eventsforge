@@ -48,7 +48,40 @@ const state = vi.hoisted(() => ({
     ticketType: { name: string };
     transfers: { id: string }[];
   }[],
+  /** The event `deliverOrder()` reads. Overridable per test; reset in each suite's `beforeEach`. */
+  event: {
+    title: "Alumni Meetup",
+    slug: "alumni-meetup",
+    startsAt: new Date("2026-08-08T08:30:00.000Z"),
+    timezone: "Asia/Kolkata",
+    venueName: "University of Hyderabad" as string | null,
+    venueAddress: null as string | null,
+    city: null as string | null,
+    state: null as string | null,
+    pincode: null as string | null,
+    latitude: null as number | null,
+    longitude: null as number | null,
+    isOnline: false,
+  },
 }));
+
+/** A fresh copy of the default event fixture, for a test that wants to override a few fields. */
+function defaultEvent() {
+  return {
+    title: "Alumni Meetup",
+    slug: "alumni-meetup",
+    startsAt: new Date("2026-08-08T08:30:00.000Z"),
+    timezone: "Asia/Kolkata",
+    venueName: "University of Hyderabad" as string | null,
+    venueAddress: null as string | null,
+    city: null as string | null,
+    state: null as string | null,
+    pincode: null as string | null,
+    latitude: null as number | null,
+    longitude: null as number | null,
+    isOnline: false,
+  };
+}
 
 vi.mock("@/lib/notifications", () => ({
   notify: vi.fn(
@@ -89,14 +122,7 @@ vi.mock("@/lib/prisma", () => ({
       ),
     },
     event: {
-      findUnique: vi.fn(async () => ({
-        title: "Alumni Meetup",
-        slug: "alumni-meetup",
-        startsAt: new Date("2026-08-08T08:30:00.000Z"),
-        timezone: "Asia/Kolkata",
-        venueName: "University of Hyderabad",
-        isOnline: false,
-      })),
+      findUnique: vi.fn(async () => state.event),
     },
     organization: {
       findUnique: vi.fn(async () => ({ name: "Outskill", supportEmail: "help@example.com" })),
@@ -139,6 +165,7 @@ async function deliverAll(resendAt: Date | null) {
 describe("deliverOrder — resend and the idempotency key", () => {
   beforeEach(() => {
     state.captured = [];
+    state.event = defaultEvent();
     state.tickets = [
       {
         id: "tkt_1",
@@ -234,6 +261,7 @@ describe("deliverOrder — the QR travels in the email", () => {
 
   beforeEach(() => {
     state.captured = [];
+    state.event = defaultEvent();
     state.tickets = [
       {
         id: "tkt_1",
@@ -385,6 +413,7 @@ describe("deliverOrder — the QR travels in the email", () => {
 describe("deliverOrder — a transferred ticket follows its holder", () => {
   beforeEach(() => {
     state.captured = [];
+    state.event = defaultEvent();
     process.env.NEXT_PUBLIC_APP_URL = "https://eventsforge.example.com";
   });
 
@@ -519,5 +548,109 @@ describe("deliverOrder — a transferred ticket follows its holder", () => {
     // The buyer still got their own ticket, and did not get the orphan.
     expect(sent.map((m) => m.to)).toEqual(["asha@example.com"]);
     expect(sent[0].text).not.toContain("tok_orphan");
+  });
+});
+
+/**
+ * "Get directions", the link an attendee actually taps at 6pm on the day. `deliverOrder()` calls
+ * the same keyless `mapsDirectionsUrl()` that `/e/[slug]` and `/t/[token]` already render, so
+ * there is nothing to unit-test about the URL's own construction here — only that this caller
+ * passes it the right `MapPlace` and, critically, that it prints *nothing* rather than a link with
+ * an empty `destination=` when there is nothing locatable.
+ */
+describe("deliverOrder — Get directions", () => {
+  beforeEach(() => {
+    state.captured = [];
+    state.tickets = [
+      {
+        id: "tkt_1",
+        token: "tok_abcdefghijklmnop",
+        code: "EF-TEST01-01",
+        attendeeName: "Asha Menon",
+        attendeeEmail: "asha@example.com",
+        ticketType: { name: "Registration Event" },
+        transfers: [],
+      },
+    ];
+    process.env.NEXT_PUBLIC_APP_URL = "https://eventsforge.example.com";
+    state.event = defaultEvent();
+  });
+
+  it("builds the directions link from coordinates when the event has a pin", async () => {
+    state.event = {
+      ...defaultEvent(),
+      venueName: "University of Hyderabad",
+      latitude: 17.385,
+      longitude: 78.4867,
+    };
+
+    const sent = await deliver(null);
+
+    const url = "https://www.google.com/maps/dir/?api=1&destination=17.385%2C78.4867";
+    expect(sent.text).toContain(`Get directions: ${url}`);
+    // The HTML body escapes `&` to `&amp;` in the attribute, same as every other `esc()`'d href.
+    expect(sent.html).toContain(`href="${url.replace("&", "&amp;")}"`);
+  });
+
+  it("falls back to the address text when there is no pin", async () => {
+    state.event = {
+      ...defaultEvent(),
+      venueName: "University of Hyderabad",
+      venueAddress: "Gachibowli",
+      city: "hyderabad",
+      pincode: "500046",
+    };
+
+    const sent = await deliver(null);
+
+    // Built from venueQuery() — coordinates absent, so it falls through to the joined text.
+    // Not asserting the exact encoded string (that belongs to maps.ts's own tests); just that a
+    // real, non-empty destination made it through built from the address fields.
+    expect(sent.text).toMatch(/Get directions: https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=\S+/);
+    const match = sent.text.match(/destination=(\S+)/)!;
+    const destination = decodeURIComponent(match[1]);
+    expect(destination).toContain("Gachibowli");
+    // The city slug is resolved to its display label ("Hyderabad"), never leaked as the raw slug.
+    expect(destination).toContain("Hyderabad");
+    expect(destination).not.toContain(", hyderabad");
+  });
+
+  it("prints no directions line at all for an online event", async () => {
+    state.event = {
+      ...defaultEvent(),
+      isOnline: true,
+      venueName: null,
+      latitude: 17.385,
+      longitude: 78.4867,
+    };
+
+    const sent = await deliver(null);
+
+    expect(sent.text).not.toContain("Get directions");
+    expect(sent.html).not.toContain("Get directions");
+    expect(sent.html).not.toContain("maps/dir");
+  });
+
+  it("prints no directions line, and no empty-destination URL, when nothing is locatable", async () => {
+    state.event = {
+      ...defaultEvent(),
+      venueName: null,
+      venueAddress: null,
+      city: null,
+      state: null,
+      pincode: null,
+      latitude: null,
+      longitude: null,
+    };
+
+    const sent = await deliver(null);
+
+    expect(sent.text).not.toContain("Get directions");
+    expect(sent.html).not.toContain("Get directions");
+    expect(sent.html).not.toContain("maps/dir");
+    expect(sent.text).not.toContain("destination=");
+    expect(sent.html).not.toContain("destination=");
+    // The plain "Where: Venue to be announced" line still ships — only the link is missing.
+    expect(sent.text).toContain("Where: Venue to be announced");
   });
 });

@@ -1,4 +1,4 @@
-{/* Sources: src/app/t/[token]/page.tsx, src/lib/qr-label/, src/lib/whatsapp-share.ts, src/components/public/whatsapp-share-link.tsx */}
+{/* Sources: src/app/t/[token]/page.tsx, src/lib/qr-label/, src/lib/whatsapp-share.ts, src/components/public/whatsapp-share-link.tsx, src/lib/ticket-delivery.ts */}
 
 Your ticket is a web page, and its link is in the email you were sent. There is no app to install
 and no account to sign in to.
@@ -7,6 +7,11 @@ and no account to sign in to.
 
 A QR code, the event details, and — if the venue has an address — a map and a directions link.
 Under the QR are your name, the ticket type, and a **ticket code** that looks like `EF-XXXXXX-01`.
+
+Your confirmation email carries the same **Get directions** link next to the venue, whenever the
+venue has one to give — so you can open turn-by-turn directions straight from your inbox, on a
+phone, without loading the ticket page first. An online event, or a venue with nothing locatable at
+all, simply has no directions line in the email — there is nowhere for it to point.
 
 The name, date and code are printed **into the QR image itself**, not just placed next to it. So a
 screenshot of the QR still identifies which event and which person it belongs to, which a bare

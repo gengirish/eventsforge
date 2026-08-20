@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import QRCode from "qrcode";
 import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise, formatStampLine } from "@/components/format";
+import { getCity } from "@/lib/constants";
 import { groupByCurrentHolder } from "@/lib/delivery-recipients";
+import { mapsDirectionsUrl } from "@/lib/maps";
 import { signMealCouponQr } from "@/lib/meal-coupons";
 import { notify } from "@/lib/notifications";
 import type { EmailAttachment } from "@/lib/agentmail";
@@ -85,7 +87,25 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
 
     const event = await prisma.event.findUnique({
       where: { id: ctx.eventId },
-      select: { title: true, slug: true, startsAt: true, timezone: true, venueName: true, isOnline: true },
+      select: {
+        title: true,
+        slug: true,
+        startsAt: true,
+        timezone: true,
+        venueName: true,
+        isOnline: true,
+        // Everything `MapPlace` needs for `mapsDirectionsUrl()` — the same keyless "Get
+        // directions" link `/e/[slug]` and `/t/[token]` already build, so a URL that opens
+        // Google Maps and hands off to a phone's Maps app is available here too, at the
+        // moment an attendee is most likely to need it and least likely to be sitting at a
+        // laptop.
+        venueAddress: true,
+        city: true,
+        state: true,
+        pincode: true,
+        latitude: true,
+        longitude: true,
+      },
     });
     if (!event) return { ok: false, error: "Event not found" };
 
@@ -101,6 +121,35 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
     }).format(event.startsAt);
 
     const where = event.isOnline ? "Online" : (event.venueName ?? "Venue to be announced");
+
+    /*
+     * "Get directions", keyless — the same `mapsDirectionsUrl()` used on `/e/[slug]` and
+     * `/t/[token]`. Not reimplemented here: `venueQuery()` inside it already prefers
+     * coordinates over address text and treats latitude/longitude 0 as real, so this call is
+     * the whole of the logic rather than a second copy of it.
+     *
+     * `city` on `Event` is a lowercase slug ("bengaluru"), not a display label — `getCity()`
+     * resolves it the same way `Where()` on the event page does. An unrecognised or missing
+     * slug degrades to `cityLabel: undefined` rather than leaking the slug into the geocoder
+     * query, which is a worse input than simply omitting it.
+     *
+     * `mapsDirectionsUrl()` returns null for an online event and for one with nothing
+     * locatable at all (no coordinates, no venue name, no address, no city) — in both cases
+     * this stays null and no directions line is ever printed. A URL with an empty
+     * `destination=` opens Maps on nothing and looks like it worked, which is worse than
+     * printing nothing.
+     */
+    const cityLabel = event.city ? getCity(event.city)?.label : undefined;
+    const directionsUrl = mapsDirectionsUrl({
+      isOnline: event.isOnline,
+      venueName: event.venueName,
+      venueAddress: event.venueAddress,
+      cityLabel,
+      state: event.state,
+      pincode: event.pincode,
+      latitude: event.latitude,
+      longitude: event.longitude,
+    });
 
     // Before composing anything: a link the recipient cannot open is worse than no email,
     // because `deliveredAt` would be set and nobody would ever look again.
@@ -266,6 +315,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         ``,
         `When: ${when}`,
         `Where: ${where}`,
+        ...(directionsUrl ? [`Get directions: ${directionsUrl}`] : []),
         `Order: ${ctx.reference}`,
         // Only the buyer paid. Quoting the order total to somebody who was handed a ticket tells
         // them what a stranger spent, and invites "but I paid nothing" on a refund request.
@@ -292,6 +342,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         eventTitle: event.title,
         when,
         where,
+        directionsUrl,
         reference: ctx.reference,
         totalPaise: group.isBuyer ? ctx.totalPaise : 0,
         links,
@@ -343,6 +394,12 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
            * their links, so this changes nothing today — but it means a future body that happens
            * to render identically for two recipients cannot have one of them silently swallowed
            * as a duplicate of the other.
+           *
+           * Adding the "Get directions" line changed `text`/`html` for every venue that has one,
+           * which changed this hash for every such order. That is expected, not a regression: a
+           * key derived from the body must move when the body genuinely does, and a stale key
+           * pinned to the pre-directions copy would just re-deliver the old email forever. Nobody
+           * had received the new copy yet, so there is nothing to dedupe against.
            */
           idempotencyKey: `order-${ctx.orderId}-${createHash("sha256")
             .update(`${group.email.trim().toLowerCase()}\n${text}`)
@@ -609,6 +666,8 @@ function renderHtml(v: {
   eventTitle: string;
   when: string;
   where: string;
+  /** null for an online event, or one with nothing locatable — omit the row entirely then. */
+  directionsUrl: string | null;
   reference: string;
   totalPaise: number;
   links: {
@@ -744,7 +803,11 @@ function renderHtml(v: {
       </p>
       <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;font:400 14px/1.6 ${FONT};color:#e5e7eb;">
         <tr><td style="padding:2px 0;color:#a8b0c0;width:80px;">When</td><td>${esc(v.when)}</td></tr>
-        <tr><td style="padding:2px 0;color:#a8b0c0;">Where</td><td>${esc(v.where)}</td></tr>
+        <tr><td style="padding:2px 0;color:#a8b0c0;">Where</td><td>${esc(v.where)}${
+          v.directionsUrl
+            ? ` — <a href="${esc(v.directionsUrl)}" style="color:#a685ff;">Get directions</a>`
+            : ""
+        }</td></tr>
         <tr><td style="padding:2px 0;color:#a8b0c0;">Order</td><td>${esc(v.reference)}</td></tr>
         ${v.totalPaise > 0 ? `<tr><td style="padding:2px 0;color:#a8b0c0;">Paid</td><td>${esc(formatPaise(v.totalPaise))}</td></tr>` : ""}
       </table>
