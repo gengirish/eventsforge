@@ -71,19 +71,56 @@ manual rail below is the WhatsApp path that works today.
 `POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
 from the dashboard. The `ADMIN_SECRET`-gated route the comments name still does not.
 
-`vercel.json` declares **five** crons and only two have handlers — `release-holds` and
-`drain-refunds`. `reconcile-orders`, `event-reminder` and `post-event` are scheduled against
-routes that 404 on every tick. `reconcile-orders` is the one that matters: §5.1 and the
-"dual-path idempotency" section both describe it as the recovery path when the webhook never
-arrives *and* the buyer closed the tab, and it does not exist. Until it does, that money is
-recovered by hand or not at all.
+`vercel.json` declares **five** crons and **three** have handlers — `release-holds`,
+`drain-refunds` and, since 2026-08-20, `reconcile-orders`. `event-reminder` and `post-event` are
+still scheduled against routes that 404 on every tick.
 
-That stopped being hypothetical on 2026-08-18. A UPI order took a real payment, its hold expired
-before anyone verified it, and the reaper returned the seats — leaving money received against an
-order that could no longer mint. It was found by hand, diagnosed by hand and rejected by hand.
-`reconcile-orders` is precisely the sweep that should have surfaced it, and the direct-UPI rail
-widens its job: a claimed-but-unverified order now needs watching too, which is what the
-`@@index([orgId, status, paymentClaimedAt])` exists to make cheap.
+### The reconcile sweep — `src/lib/reconcile.ts`
+
+Three sweeps behind one 15-minute cron, and **the only thing in the system that performs any of
+them**. Unlike `release-holds`, this one has no inline primary path to fall back on: if it stops
+running, a lost webhook stays lost and a failed ticket email stays unsent.
+
+```
+recoverPayments()  PENDING + razorpayOrderId, past a 10-min grace → ask Razorpay → markOrderPaid()
+retryDeliveries()  PAID + deliveredAt IS NULL, past a 2-min grace → fulfillOrder()
+auditUpiClaims()   PENDING + paymentClaimedAt older than 6h       → REPORTS ONLY, mints nothing
+```
+
+Each of the three exists because of a specific production failure:
+
+- **2026-08-18.** A UPI order took a real payment, its hold expired before anyone verified it, and
+  the reaper returned the seats — money received against an order that could no longer mint. Found
+  by hand, diagnosed by hand, rejected by hand. `auditUpiClaims()` raises that exact shape as
+  `UPI_CLAIM_ORPHANED`, distinguished from a merely slow claim, because the two need different
+  actions: one needs a refund, the other needs somebody to look at a bank app. The
+  `@@index([orgId, status, paymentClaimedAt])` is what makes it cheap.
+- **2026-08-19.** An AgentMail platform outage (13:45 UTC, 3h06m) left three paid orders with
+  minted tickets and no email. They sat undelivered for two and a half hours and were found only
+  because somebody went looking for something else. `retryDeliveries()` is the answer.
+
+Four rules the sweep may not break, each with a test in `tests/unit/reconcile.test.ts`:
+
+- **It never turns a claim into a ticket.** A cron that verified UPI claims would make that rail
+  *type twelve digits, get in free*. Step 3 counts and reports and writes nothing — the mirror of
+  `recordOfflinePayout()`, where recording a destination is explicitly not a refund. The test
+  asserts the *absence* of work (still PENDING, no tickets, counter unmoved), not just the count.
+- **Only `captured` counts.** An `authorized` payment is money held, not taken; minting on it
+  gives a seat away against money that may never arrive.
+- **It never mints.** Every recovery goes through `markOrderPaid()`, whose conditional claim
+  UPDATE is the real guard. A tick racing the webhook it backs up resolves the way two webhook
+  deliveries already do — one wins, the loser reports `alreadyPaid` and re-issues nothing.
+- **It calls `fulfillOrder()`, never `resendOrderDelivery()`.** The human Resend button stamps
+  `resendAt` to *change* the body and defeat the AgentMail idempotency key. The automatic retry
+  must not: a failed send never consumed its key, so an identical body goes through — while on a
+  *partial* failure the holders who already received their tickets are protected by that same key
+  from getting a fresh copy every fifteen minutes.
+
+`MAX_DELIVERY_ATTEMPTS` counts FAILED `NotificationLog` rows **filtered to `channel: EMAIL`**.
+`notify()` records an unconfigured channel as FAILED rather than skipped, and no `WHATSAPP_HUB_*`
+variable is set — so counting every channel would abandon email retries on the strength of an
+integration that has never been switched on, for every buyer who left a phone number, on their
+first attempt.
 
 Before shipping to a paying audience, read **[PRODUCTION-HARDENING.md](PRODUCTION-HARDENING.md)**
 — it is the standing list of what is configured, what is not, and which gaps cost money.

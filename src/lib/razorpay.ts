@@ -223,11 +223,21 @@ export type RazorpayPayment = {
 type RazorpayClient = {
   orders: {
     create(params: Record<string, unknown>): Promise<Record<string, unknown>>;
+    fetchPayments(orderId: string): Promise<Record<string, unknown>>;
   };
   payments: {
     fetch(paymentId: string): Promise<Record<string, unknown>>;
   };
 };
+
+/**
+ * A Razorpay collection response: `{ entity: "collection", count, items: [...] }`.
+ *
+ * Declared here rather than inlined because `fetchRazorpayOrderPayments()` must treat a missing
+ * or non-array `items` as *no payments*, never as a crash — it runs inside a cron sweep whose
+ * whole job is to keep going when one order's data is strange.
+ */
+type RazorpayCollection = { items?: unknown };
 
 let cachedClient: { keyId: string; client: RazorpayClient } | null = null;
 
@@ -367,6 +377,54 @@ export async function fetchRazorpayPayment(
       ok: false,
       reason: "REQUEST_FAILED",
       message: err instanceof Error ? err.message : "Razorpay payment lookup failed",
+    };
+  }
+}
+
+/**
+ * Every payment Razorpay holds against one of *our* order ids.
+ *
+ * `fetchRazorpayPayment()` answers "what is the state of this payment", which presumes we know a
+ * payment id. `cron/reconcile-orders` never does: the case it exists for is a buyer who paid and
+ * then closed the tab while the webhook was lost, so the only identifier this side of the
+ * transaction is `Order.razorpayOrderId`, written at `/hold` before the buyer ever reached the
+ * gateway. This is the lookup that turns that into an answer.
+ *
+ * **An empty list is a successful answer, not a failure.** "Razorpay has no payment for this
+ * order" is the *expected* result for the overwhelming majority of stale PENDING orders — carts
+ * that were abandoned. Reporting that as an error would bury the handful that did pay under
+ * thousands that did not, so the empty collection returns `ok: true` with `[]`.
+ *
+ * A single order can carry several payments: a failed attempt followed by a successful retry is
+ * ordinary on UPI and on 3DS cards. Every entity is returned and the *caller* decides which one
+ * counts — `reconcile.ts` takes only `captured`, and never sums them.
+ */
+export async function fetchRazorpayOrderPayments(
+  orderId: string
+): Promise<RazorpayResult<RazorpayPayment[]>> {
+  if (!orderId) {
+    return { ok: false, reason: "REQUEST_FAILED", message: "A Razorpay order id is required" };
+  }
+
+  const client = await getClient();
+  if (!client) {
+    return { ok: false, reason: "NOT_CONFIGURED", message: "Razorpay is not configured" };
+  }
+
+  try {
+    const collection = (await client.orders.fetchPayments(orderId)) as RazorpayCollection;
+    const items = Array.isArray(collection?.items) ? collection.items : [];
+    return {
+      ok: true,
+      value: items
+        .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+        .map(toPayment),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "REQUEST_FAILED",
+      message: err instanceof Error ? err.message : "Razorpay order payment lookup failed",
     };
   }
 }

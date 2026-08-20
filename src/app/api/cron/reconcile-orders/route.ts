@@ -1,0 +1,157 @@
+import { timingSafeEqual } from "node:crypto";
+import { NextResponse, type NextRequest } from "next/server";
+import { reconcileOrders, type ReconcileAlert } from "@/lib/reconcile";
+import type { ApiResponse } from "@/lib/api-response";
+
+/**
+ * GET/POST /api/cron/reconcile-orders — the money-and-delivery recovery sweep.
+ *
+ * `vercel.json` has scheduled this path every 15 minutes since the crons were first written, and
+ * until now nothing answered it: CLAUDE.md lists it among three phantom entries whose routes 404
+ * on every tick, and calls this one "the one that matters". It is the recovery path §5.1 and the
+ * dual-path idempotency section both name for a payment that arrived when the webhook was lost
+ * *and* the buyer closed the tab.
+ *
+ * `src/middleware.ts` classifies `/api/cron/*` as self-verifying and waves it through without a
+ * Clerk session, so this handler authenticates itself against `Authorization: Bearer
+ * ${CRON_SECRET}` and nothing else reaches `reconcileOrders()`.
+ *
+ * **This route is not a backstop the way `release-holds` is.** An unreaped hold is returned by
+ * the next inline reap, so that cron never firing costs staleness. Nothing else in the system
+ * performs this sweep. If this route stops running, a lost webhook stays lost, a failed ticket
+ * email stays unsent, and a neglected UPI claim stays invisible — all three of which have
+ * happened in production, all three found by hand.
+ *
+ * Vercel Cron issues a `GET`. `POST` is exported for manual invocation with the same secret.
+ */
+
+export const dynamic = "force-dynamic";
+
+/**
+ * The sweep is bounded at 100 orders per pass and makes one Razorpay round trip per candidate,
+ * so a large backlog is the slow case. Well inside Vercel's 300s default, and the next tick
+ * picks up whatever this one did not reach.
+ */
+export const maxDuration = 120;
+
+type ReconcileOrdersDto = {
+  paymentsScanned: number;
+  paymentsRecovered: number;
+  paymentsUnpaid: number;
+  paymentsAlreadyPaid: number;
+  paymentsUnfulfillable: number;
+  deliveriesScanned: number;
+  deliveriesRecovered: number;
+  deliveriesFailed: number;
+  deliveriesAbandoned: number;
+  upiClaimsStale: number;
+  upiClaimsOrphaned: number;
+  /** True when Razorpay is unset and the payment sweep was skipped. A configuration, not a fault. */
+  gatewaySkipped: boolean;
+  alerts: ReconcileAlert[];
+  durationMs: number;
+};
+
+/**
+ * Constant-time, and length-safe: `timingSafeEqual` throws on a length mismatch, so the lengths
+ * are compared first. That comparison leaks the secret's length, which is not a secret. Copied
+ * from `cron/release-holds` rather than shared — each cron route owns its own authentication
+ * end to end, the same way each webhook verifies its own signature.
+ */
+function bearerMatches(header: string | null, secret: string): boolean {
+  if (!header?.startsWith("Bearer ")) return false;
+  const presented = Buffer.from(header.slice("Bearer ".length));
+  const expected = Buffer.from(secret);
+  if (presented.length !== expected.length) return false;
+  return timingSafeEqual(presented, expected);
+}
+
+async function handle(req: NextRequest): Promise<Response> {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) {
+    // Fail closed, exactly like the sibling crons. This one recovers payments and sends email;
+    // an unset secret must never mean "open".
+    console.error("[cron/reconcile-orders] CRON_SECRET is not set; refusing to run");
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Cron is not configured" },
+      { status: 503 }
+    );
+  }
+
+  if (!bearerMatches(req.headers.get("authorization"), secret)) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Unauthorized" },
+      { status: 401 }
+    );
+  }
+
+  try {
+    const result = await reconcileOrders();
+
+    // A quiet tick logs nothing. This runs 96 times a day and a log line per tick is how the one
+    // that matters gets scrolled past.
+    if (result.paymentsRecovered > 0 || result.deliveriesRecovered > 0) {
+      console.log(
+        `[cron/reconcile-orders] recovered ${result.paymentsRecovered} payment(s) and ` +
+          `${result.deliveriesRecovered} delivery(s) in ${result.durationMs}ms ` +
+          `(scanned ${result.paymentsScanned} pending, ${result.deliveriesScanned} undelivered)`
+      );
+    }
+
+    // Money taken for tickets that cannot be issued. The single loudest thing this sweep can
+    // find, and the reason it exists at error level rather than folded into the line above.
+    if (result.paymentsUnfulfillable > 0 || result.upiClaimsOrphaned > 0) {
+      console.error(
+        `[cron/reconcile-orders] MONEY WITHOUT TICKETS: ${result.paymentsUnfulfillable} captured ` +
+          `payment(s) could not be fulfilled and ${result.upiClaimsOrphaned} UPI claim(s) have ` +
+          `lost their hold. Each is a buyer who paid and cannot be admitted; refunds are queued ` +
+          `for the former, the latter need a human today.`
+      );
+    }
+
+    if (result.deliveriesAbandoned > 0 || result.upiClaimsStale > 0) {
+      console.error(
+        `[cron/reconcile-orders] NEEDS A HUMAN: ${result.deliveriesAbandoned} order(s) have ` +
+          `exhausted automatic delivery retries and ${result.upiClaimsStale} UPI claim(s) are ` +
+          `waiting on verification.`
+      );
+    }
+
+    // Every alert, once, with its reference — the log line above says how many, this says which.
+    for (const alert of result.alerts) {
+      console.error(`[cron/reconcile-orders] ${alert.kind} ${alert.reference}: ${alert.detail}`);
+    }
+
+    return NextResponse.json<ApiResponse<ReconcileOrdersDto>>({
+      success: true,
+      data: {
+        paymentsScanned: result.paymentsScanned,
+        paymentsRecovered: result.paymentsRecovered,
+        paymentsUnpaid: result.paymentsUnpaid,
+        paymentsAlreadyPaid: result.paymentsAlreadyPaid,
+        paymentsUnfulfillable: result.paymentsUnfulfillable,
+        deliveriesScanned: result.deliveriesScanned,
+        deliveriesRecovered: result.deliveriesRecovered,
+        deliveriesFailed: result.deliveriesFailed,
+        deliveriesAbandoned: result.deliveriesAbandoned,
+        upiClaimsStale: result.upiClaimsStale,
+        upiClaimsOrphaned: result.upiClaimsOrphaned,
+        gatewaySkipped: result.gatewaySkipped,
+        alerts: result.alerts,
+        durationMs: result.durationMs,
+      },
+    });
+  } catch (err) {
+    // Only reached when a sweep could not run its own query — per-order problems are absorbed
+    // and reported as counters and alerts above. Nothing partial is rolled back: an order this
+    // tick already recovered stays recovered, and the next tick starts from the new state.
+    console.error("[cron/reconcile-orders] sweep failed", err);
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: "Reconcile failed" },
+      { status: 500 }
+    );
+  }
+}
+
+export const GET = handle;
+export const POST = handle;

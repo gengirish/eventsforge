@@ -13,29 +13,38 @@ Ordered by what it costs when it goes wrong, not by how hard it is.
 
 ## 1. Gaps that lose money
 
-### 1.1 `cron/reconcile-orders` does not exist — and the docs say it does
+### 1.1 `cron/reconcile-orders` — BUILT 2026-08-20
 
-**Status: MISSING. Highest-value gap in this list.**
+**Status: BUILT.** `src/lib/reconcile.ts` + `GET /api/cron/reconcile-orders`, on the 15-minute
+schedule `vercel.json` had been pointing at a 404 ~96 times a day.
 
-`vercel.json` schedules it every 15 minutes. There is no handler, so it 404s ~96 times a day.
+It covers the failure this section was written for — **the Razorpay webhook never arrives and the
+buyer also closed the tab**, leaving the order `PENDING` with the money captured — by asking
+Razorpay directly for the payments against `Order.razorpayOrderId` and routing a `captured` one
+into `markOrderPaid({ reason: 'RECONCILE' })`. `escalateUnfulfillablePayment()` never covered
+this; it fires when a payment lands on an *expired hold*, a different case, and the sweep now
+alerts `PAYMENT_UNFULFILLABLE` when it hits exactly that.
 
-That would be cosmetic except for what it is *for*. BLUEPRINT §5.1 and CLAUDE.md's payment
-section both describe it as the recovery path for one specific failure: **the Razorpay webhook
-never arrives and the buyer also closed the tab.** Both confirmation paths are then gone, the
-order sits `PENDING` with the money captured, and nothing ever reconciles it.
+Two sweeps were added beyond the original scope, each for an incident that had already happened:
 
-`escalateUnfulfillablePayment()` does **not** cover this — it fires when a payment lands on an
-*expired hold*, which is a different case entirely.
+- **`retryDeliveries()`** — PAID orders with `deliveredAt IS NULL`, which is §1.2's missing
+  *detection*, now with automatic recovery attached.
+- **`auditUpiClaims()`** — reports stale UPI claims and, separately, claims whose hold is gone
+  (`UPI_CLAIM_ORPHANED`, the 2026-08-18 shape). It **verifies nothing**; a cron that promoted a
+  claim to a payment would make that rail *type twelve digits, get in free*.
 
-Fix: implement `GET /api/cron/reconcile-orders` to poll Razorpay for `PENDING` orders older
-than 15 minutes and route matches into `markOrderPaid({reason:'RECONCILE'})`. The reason code
-already exists in `MarkPaidReason`. Until then, run this query before every settlement:
+Still worth running before a settlement, because the sweep looks back seven days and logs rather
+than pages anyone:
 
 ```sql
 SELECT reference, "totalPaise", "createdAt" FROM "Order"
 WHERE status = 'PENDING' AND "createdAt" < now() - interval '30 minutes'
 ORDER BY "createdAt";
 ```
+
+**What is still missing is the page, not the sweep.** Its alerts go to `console.error`, which on
+Vercel means someone has to open the logs. Wiring `ReconcileResult.alerts` into Sentry — already
+configured, already used by `qr-label` — is the remaining work, and is the same gap §1.2 records.
 
 ### 1.2 A failed delivery is now recoverable — but only by hand, and nothing detects it
 
@@ -479,8 +488,12 @@ If you do nothing else, do these three — they are the ones that cost money or 
 2. **Provision Upstash** (§1.3). One variable pair; makes the limiter on the inventory-mutating
    endpoint real. It also now backs the transfer and resend limits, which are in-process and
    therefore close to decorative on Vercel.
-3. **Build `cron/reconcile-orders`** (§1.1), or remove it and the other two phantom crons from
-   `vercel.json` so the schedule stops lying about a safety net that does not exist.
+3. ~~**Build `cron/reconcile-orders`** (§1.1)~~ — done 2026-08-20. `event-reminder` and
+   `post-event` are still phantom entries in `vercel.json`; build them or delete them, so the
+   schedule stops lying about safety nets that do not exist.
+4. **Route the sweep's alerts somewhere a human reads** (§1.1). It now *finds* money without
+   tickets and tickets without email; it reports both to `console.error`. Sentry is configured
+   and `qr-label` already reports to it — that is the last hop between detection and noticing.
 
 ## 8. E2E coverage debt
 
