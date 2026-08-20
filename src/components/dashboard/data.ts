@@ -2,6 +2,7 @@ import { cache } from "react";
 import {
   Prisma,
   type EventStatus,
+  type FeeBearer,
   type OrderStatus,
   type PaymentMode,
   type TicketStatus,
@@ -9,7 +10,8 @@ import {
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isGatewayRefundable } from "@/lib/checkout";
-import type { OrderDeliveryFilter } from "@/lib/validations";
+import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
+import { clampPage } from "@/lib/pagination";
 import {
   toEventDto,
   toEventListItemDto,
@@ -334,6 +336,25 @@ export type OrderDetail = {
   subtotalPaise: number;
   discountPaise: number;
   platformFeePaise: number;
+  /**
+   * Razorpay's own cut, filled in by whichever confirmation path carried the payment entity.
+   * **0 means "not reported", not "free"** — the gateway reports it only on capture, and it is
+   * structurally 0 on the direct-UPI rail because no gateway was involved. The money card tells
+   * those two apart by the rail rather than by the number.
+   */
+  gatewayFeePaise: number;
+  /**
+   * The rate this order was priced at, from `Order.platformFeeBpsSnapshot`. Shown so an
+   * organizer reconciling an old order can see *why* the fee is what it is — CLAUDE.md forbids
+   * recomputing it from the org's current settings, so the snapshot is the only honest source.
+   *
+   * The flat per-ticket component has no column (`OrderMoney.platformFeeFlatPaise` is
+   * deliberately not persisted), so the fee cannot be itemised into its two halves after the
+   * fact. `platformFeePaise` is the authoritative total.
+   */
+  platformFeeBpsSnapshot: number;
+  /** Who absorbed the fee on this order. Decides whether it sits *inside* `totalPaise`. */
+  feeBearerSnapshot: FeeBearer;
   totalPaise: number;
   refundedPaise: number;
   paidAt: string | null;
@@ -367,14 +388,18 @@ export type OrderDetail = {
   gatewayRefundable: boolean;
 };
 
-const ORDER_LIST_TAKE = 100;
-
 export type OrderListResult = {
   items: OrderListItem[];
-  /** Rows matching the filters, ignoring the page cap. */
+  /** Rows matching the filters across every page, not just this one. */
   total: number;
-  /** The cap that was applied, so the caller can say what it is rather than imply completeness. */
-  limit: number;
+  /**
+   * The page actually returned, which is **not** necessarily the page asked for — `loadOrders()`
+   * clamps against `total`. The caller must render this rather than the requested number, or a
+   * stale `?page=7` shows the last page's rows under a control that says 7.
+   */
+  page: number;
+  /** Rows per page, after the schema's bounds. */
+  pageSize: number;
 };
 
 /**
@@ -413,11 +438,17 @@ const AWAITING_PAYMENT_WHERE: Prisma.OrderWhereInput = {
 /**
  * The dashboard order list, newest first, scoped to the org and narrowed by the filters.
  *
- * **Filtering happens in Postgres, not in the browser.** The list is capped at
- * `ORDER_LIST_TAKE`, so a client-side filter over the fetched page would quietly search only the
- * newest 100 orders and report "no results" for a buyer whose order is 101st — a search that
- * lies is worse than no search. `total` is counted against the same predicate so the caller can
- * say how many matched and whether the page is truncated.
+ * **Filtering and paging both happen in Postgres, not in the browser.** One page is fetched at a
+ * time, so a client-side filter over it would quietly search only the rows on screen and report
+ * "no results" for a buyer whose order is on page 3 — a search that lies is worse than no search.
+ * Slicing one large fetch into pages in the browser is the same bug with a higher ceiling: it
+ * still stops somewhere, and nothing on screen says where. `total` is counted against the same
+ * predicate so the caller can say which slice of what it is showing.
+ *
+ * **The count runs before the query, not alongside it.** `page` is clamped against `total`
+ * (`clampPage()`), so a stale `?page=7` over a two-page result set fetches page 2's rows in one
+ * round trip instead of returning nothing. Racing the two in a `Promise.all` would save a
+ * latency hop and hand back an empty array under a "312 orders" heading.
  */
 export async function loadOrders(
   session: Session,
@@ -432,6 +463,9 @@ export async function loadOrders(
      * `@@index([orgId, status, paymentClaimedAt])` this queue reads through — the organizer
      * works the backlog in the order the buyers have been waiting, not newest-first. */
     awaitingPayment?: boolean;
+    /** 1-based, clamped against the real match count — see the note above. */
+    page?: number;
+    pageSize?: number;
   }
 ): Promise<OrderListResult> {
   const q = opts?.q?.trim();
@@ -456,18 +490,28 @@ export async function loadOrders(
       : {}),
   };
 
-  const [orders, total] = await Promise.all([
-    prisma.order.findMany({
-      where,
-      orderBy: opts?.awaitingPayment ? [{ paymentClaimedAt: "asc" }] : [{ createdAt: "desc" }],
-      take: ORDER_LIST_TAKE,
-      include: {
-        event: { select: { id: true, title: true } },
-        _count: { select: { tickets: true } },
-      },
-    }),
-    prisma.order.count({ where }),
-  ]);
+  const total = await prisma.order.count({ where });
+  const pageSize = opts?.pageSize ?? DEFAULT_ORDER_PAGE_SIZE;
+  const page = clampPage(opts?.page ?? 1, total, pageSize);
+
+  const orders = await prisma.order.findMany({
+    where,
+    // **The `id` tiebreaker is load-bearing, not tidiness.** Neither sort key is unique — two
+    // orders placed in the same millisecond, or two UPI claims submitted together, order
+    // arbitrarily between two queries. Under `skip`/`take` that is not a cosmetic wobble: the
+    // same order can be returned on page 1 and again on page 2 while another is skipped
+    // entirely, and nothing on screen says so. `id` is a `cuid()` and therefore not monotonic,
+    // which is fine — offset stability needs the ordering to be *total*, not meaningful.
+    orderBy: opts?.awaitingPayment
+      ? [{ paymentClaimedAt: "asc" }, { id: "asc" }]
+      : [{ createdAt: "desc" }, { id: "desc" }],
+    take: pageSize,
+    skip: (page - 1) * pageSize,
+    include: {
+      event: { select: { id: true, title: true } },
+      _count: { select: { tickets: true } },
+    },
+  });
 
   const items = orders.map((o) => ({
     id: o.id,
@@ -489,7 +533,7 @@ export async function loadOrders(
     verifiedAt: o.verifiedAt ? o.verifiedAt.toISOString() : null,
   }));
 
-  return { items, total, limit: ORDER_LIST_TAKE };
+  return { items, total, page, pageSize };
 }
 
 /**
@@ -551,6 +595,9 @@ export async function loadOrder(
     subtotalPaise: order.subtotalPaise,
     discountPaise: order.discountPaise,
     platformFeePaise: order.platformFeePaise,
+    gatewayFeePaise: order.gatewayFeePaise,
+    platformFeeBpsSnapshot: order.platformFeeBpsSnapshot,
+    feeBearerSnapshot: order.feeBearerSnapshot,
     totalPaise: order.totalPaise,
     refundedPaise: order.refundedPaise,
     paidAt: order.paidAt ? order.paidAt.toISOString() : null,

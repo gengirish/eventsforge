@@ -1,0 +1,173 @@
+import { organizerNetPaise } from "@/lib/checkout";
+import { formatPaise } from "@/components/format";
+import type { OrderDetail } from "@/components/dashboard/data";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+/**
+ * Where this order's money went — the block an organizer needs to reconcile a settlement, and
+ * the only place in the dashboard that shows a platform fee against the order that paid it.
+ *
+ * ── Every number is a stored snapshot, never a recomputation ──────────────────
+ *
+ * `platformFeeBpsSnapshot` and `feeBearerSnapshot` are read straight off the order.
+ * CLAUDE.md is explicit that a historical fee must never be recomputed from the organization's
+ * current settings: rates are editable, orders are not, and an old order re-priced at today's
+ * rate is a ledger that disagrees with the money that actually moved. `organizerNetPaise()` is
+ * imported for the same reason — it is the one definition of net, and it reads only stored
+ * columns.
+ *
+ * ── Two blocks, because the fee bearer changes which one the fee appears in ───
+ *
+ * Under `BUYER` the fee sits *inside* `totalPaise`; under `ORGANIZER` it was never charged to
+ * the buyer and still comes out of the settlement. Both subtract it from the net, which reads as
+ * double-counting if the fee is shown once in a single running column. Splitting "what the buyer
+ * paid" from "what reaches you" makes the difference legible instead: under ORGANIZER bearing
+ * the fee simply does not appear in the first block.
+ */
+
+/** A `<dl>` row. `sign` is display only — the arithmetic is done by `organizerNetPaise()`. */
+function Line({
+  label,
+  paise,
+  sign,
+  muted = false,
+  strong = false,
+}: {
+  label: string;
+  paise: number;
+  sign?: "+" | "−";
+  muted?: boolean;
+  strong?: boolean;
+}) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 py-1">
+      <dt className={muted ? "text-sm text-[var(--ink-muted)]" : "text-sm"}>{label}</dt>
+      <dd
+        className={
+          strong
+            ? "numeric text-sm font-semibold"
+            : muted
+              ? "numeric text-sm text-[var(--ink-muted)]"
+              : "numeric text-sm"
+        }
+      >
+        {sign ?? ""}
+        {formatPaise(paise)}
+      </dd>
+    </div>
+  );
+}
+
+export function OrderMoneyCard({ order }: { order: OrderDetail }) {
+  const buyerBears = order.feeBearerSnapshot === "BUYER";
+  const isDirectUpi = order.paymentMode === "UPI_VPA";
+  const settled = order.status === "PAID";
+
+  const net = organizerNetPaise({
+    totalPaise: order.totalPaise,
+    platformFeePaise: order.platformFeePaise,
+    gatewayFeePaise: order.gatewayFeePaise,
+    refundedPaise: order.refundedPaise,
+    feeBearerSnapshot: order.feeBearerSnapshot,
+  });
+
+  const ratePart = `${(order.platformFeeBpsSnapshot / 100).toFixed(2)}%`;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Money</CardTitle>
+        <CardDescription>
+          Priced at {ratePart} plus any flat per-ticket component, the rate stored on this order
+          when it was placed. Changing your fee settings never re-prices it.
+        </CardDescription>
+      </CardHeader>
+
+      <CardContent className="space-y-6">
+        <div>
+          <p className="label-caps mb-1 text-[var(--ink-faint)]">What the buyer paid</p>
+          <dl className="divide-y divide-[var(--line)]">
+            <Line label="Tickets" paise={order.subtotalPaise} />
+            {order.discountPaise > 0 ? (
+              <Line label="Promo discount" paise={order.discountPaise} sign="−" />
+            ) : null}
+            {/* Only under BUYER bearing is the fee part of what the buyer was charged. Under
+                ORGANIZER it is absent here by design and appears only in the block below. */}
+            {buyerBears && order.platformFeePaise > 0 ? (
+              <Line label={`Platform fee (${ratePart})`} paise={order.platformFeePaise} sign="+" />
+            ) : null}
+            <Line label={settled ? "Buyer paid" : "Buyer owes"} paise={order.totalPaise} strong />
+          </dl>
+        </div>
+
+        <div>
+          <p className="label-caps mb-1 text-[var(--ink-faint)]">What reaches you</p>
+
+          {isDirectUpi ? (
+            /*
+              The direct-UPI rail never routes money through IntelliForge — the buyer paid the
+              organizer's own VPA. There is no settlement to compute and reporting a "net" here
+              would imply one is coming.
+            */
+            <div className="space-y-2 py-1">
+              <p className="text-sm text-[var(--ink-muted)]">
+                Paid straight to your UPI id. This money never passed through IntelliForge, so
+                there is nothing for us to settle — the full{" "}
+                <span className="numeric">{formatPaise(order.totalPaise)}</span> reached your
+                account directly.
+              </p>
+              {order.platformFeePaise > 0 ? (
+                /*
+                  This rail cannot collect a take rate — the money goes buyer → organizer with no
+                  point at which anything can be deducted (CLAUDE.md, "Direct UPI collection").
+                  Harmless while the fee is 0; if a rate is ever restored, an order priced with a
+                  fee that was never collectable should say so rather than sit in the ledger
+                  looking settled.
+                */
+                <p className="text-sm text-[var(--warning)]">
+                  A platform fee of {formatPaise(order.platformFeePaise)} was priced into this
+                  order, but the direct-UPI rail has no point at which it can be deducted. It was
+                  not collected.
+                </p>
+              ) : null}
+              {order.refundedPaise > 0 ? (
+                <p className="text-sm text-[var(--ink-muted)]">
+                  {formatPaise(order.refundedPaise)} has been refunded — on this rail you pay that
+                  back yourself, through the channel that collected it.
+                </p>
+              ) : null}
+            </div>
+          ) : !settled ? (
+            <p className="py-1 text-sm text-[var(--ink-muted)]">
+              Nothing has settled — this order is not paid.
+            </p>
+          ) : (
+            <dl className="divide-y divide-[var(--line)]">
+              <Line label="Buyer paid" paise={order.totalPaise} muted />
+              {order.platformFeePaise > 0 ? (
+                <Line label="Platform fee" paise={order.platformFeePaise} sign="−" />
+              ) : null}
+              {order.gatewayFeePaise > 0 ? (
+                <Line label="Razorpay fee" paise={order.gatewayFeePaise} sign="−" />
+              ) : (
+                /*
+                  Razorpay reports its cut only on capture, so 0 on a gateway order means the
+                  confirmation path did not carry it — not that the gateway was free. Saying
+                  "₹0.00" would overstate the net by whatever Razorpay actually took.
+                */
+                <div className="flex items-baseline justify-between gap-4 py-1">
+                  <dt className="text-sm">Razorpay fee</dt>
+                  <dd className="text-sm text-[var(--ink-muted)]">Not reported yet</dd>
+                </div>
+              )}
+              {order.refundedPaise > 0 ? (
+                <Line label="Refunded" paise={order.refundedPaise} sign="−" />
+              ) : null}
+              <Line label="Your net" paise={net} strong />
+            </dl>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

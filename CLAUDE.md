@@ -467,6 +467,17 @@ be a silently accepted 300% fee. Note that `OWNER` is the *organizer's* role, no
 superadmin: as built, any organizer can zero their own platform fee. Fine while the platform
 runs one organization; move these two fields behind `ADMIN_SECRET` before onboarding others.
 
+**The fee is visible against the order that paid it** — `order-money-card.tsx` on
+`/dashboard/orders/[id]`, the only screen that shows one. It reads `platformFeeBpsSnapshot` /
+`feeBearerSnapshot` off the order and calls `organizerNetPaise()`; it may never reach
+`Organization`. Two blocks, not one running column: under `BUYER` the fee is inside `totalPaise`
+and then subtracted for the net, which reads as double-counting in a single column, and under
+`ORGANIZER` it is absent from what the buyer paid entirely. A gateway order with
+`gatewayFeePaise = 0` reports "not reported yet" rather than ₹0.00 — the cut arrives on capture,
+and printing zero overstates the net by whatever Razorpay took. A `UPI_VPA` order gets no net at
+all, because none is owed: that money never passed through us. `/dashboard/billing` still shows
+only the *configuration* — settlement history does not exist.
+
 ### Check-in
 
 Check-in is another conditional update:
