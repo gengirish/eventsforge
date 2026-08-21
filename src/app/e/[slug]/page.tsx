@@ -14,6 +14,7 @@ import { PublicShell } from "@/components/public/site-chrome";
 import { TierPicker } from "@/components/public/tier-picker";
 import { VenueMap } from "@/components/public/venue-map";
 import { Badge } from "@/components/ui/badge";
+import { metadataOrUnavailable } from "@/lib/safe-metadata";
 import { categoryClass } from "@/lib/categories";
 import {
   CATEGORY_LABELS,
@@ -71,6 +72,13 @@ type Props = { params: Promise<{ slug: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
+  // A database outage must degrade to a noindex placeholder rather than abort the response
+  // before `src/app/error.tsx` can render. `generateMetadata` runs outside the React tree,
+  // so a throw here reaches no boundary at all — see src/lib/safe-metadata.ts.
+  return metadataOrUnavailable(`/e/${slug}`, () => eventMetadata(slug));
+}
+
+async function eventMetadata(slug: string): Promise<Metadata> {
   // `loadPublicEvent` is `cache()`d, so this shares one query with the page below.
   const event = await loadPublicEvent(slug);
 

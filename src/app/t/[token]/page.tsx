@@ -13,6 +13,7 @@ import {
 import { loadWalletTicket, type WalletTicket } from "@/components/public/ticket-data";
 import { OrgMark } from "@/components/public/org-mark";
 import { TransferPanel } from "@/components/public/transfer-panel";
+import { metadataOrUnavailable } from "@/lib/safe-metadata";
 import { pendingTransferForTicket } from "@/lib/transfers";
 import { PublicShell } from "@/components/public/site-chrome";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
@@ -72,6 +73,13 @@ type Props = { params: Promise<{ token: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { token } = await params;
+  // A database outage must degrade to a noindex placeholder rather than abort the response
+  // before `src/app/error.tsx` can render. `generateMetadata` runs outside the React tree,
+  // so a throw here reaches no boundary at all — see src/lib/safe-metadata.ts.
+  return metadataOrUnavailable("/t/[token]", () => ticketMetadata(token));
+}
+
+async function ticketMetadata(token: string): Promise<Metadata> {
   const ticket = await loadWalletTicket(token);
 
   // Never indexable, and the title must not carry the event name for a token that does not

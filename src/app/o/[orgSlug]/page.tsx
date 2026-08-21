@@ -7,6 +7,7 @@ import { EventGrid } from "@/components/public/event-card";
 import { absoluteUrl } from "@/components/public/model";
 import { OrgMark } from "@/components/public/org-mark";
 import { PublicShell } from "@/components/public/site-chrome";
+import { metadataOrUnavailable } from "@/lib/safe-metadata";
 import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE } from "@/lib/constants";
 
 /**
@@ -32,6 +33,13 @@ type Props = { params: Promise<{ orgSlug: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { orgSlug } = await params;
+  // A database outage must degrade to a noindex placeholder rather than abort the response
+  // before `src/app/error.tsx` can render. `generateMetadata` runs outside the React tree,
+  // so a throw here reaches no boundary at all — see src/lib/safe-metadata.ts.
+  return metadataOrUnavailable(`/o/${orgSlug}`, () => orgMetadata(orgSlug));
+}
+
+async function orgMetadata(orgSlug: string): Promise<Metadata> {
   const profile = await loadOrgProfile(orgSlug);
   if (!profile) {
     return { title: "Organizer not found", robots: { index: false, follow: false } };

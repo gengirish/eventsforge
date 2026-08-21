@@ -123,6 +123,57 @@ variable is set — so counting every channel would abandon email retries on the
 integration that has never been switched on, for every buyer who left a phone number, on their
 first attempt.
 
+### When Postgres is gone — how the public surface is supposed to fail
+
+On 2026-08-20 the Neon compute quota was exhausted and every query in production began failing.
+Two things about that outage are worth keeping, because neither is obvious from the logs.
+
+**Prisma's message is a lie, and it will cost you an hour.** Every entry read
+`P1001 · Can't reach database server at …neon.tech:5432`, which describes a network partition.
+TCP to that host connected fine the whole time. The server's actual answer was
+`ERROR: Your account or project has exceeded the compute time quota` — Prisma reports anything
+that fails during connection startup as unreachable. **Before debugging DNS, egress or the
+pooler, run one query by hand and read the raw error**; `node --env-file=.env.local` plus a
+`$queryRaw` is the whole diagnostic.
+
+**`generateMetadata` throws outside every error boundary.** It runs before the React tree, so a
+throw there aborts the response and no `error.tsx` is consulted — it is not a boundary the page
+sits inside, it is a step the page never reaches. `/e/[slug]`, `/o/[orgSlug]` and `/t/[token]`
+all resolve metadata from the same `cache()`d loader the body uses, so a dead database killed
+the response before the page rendered, and adding a root boundary did nothing until the
+metadata builds were wrapped. `src/lib/safe-metadata.ts` is the one definition:
+`metadataOrUnavailable()` degrades a failed build to a **noindex** placeholder and lets the page
+body be the thing that decides the response.
+
+Two rules inside it, each with a test that fails without it:
+
+- **`unstable_rethrow` is load-bearing.** `notFound()` and `redirect()` are implemented by
+  throwing. A bare `catch` swallows them and answers 200 with placeholder metadata for a page
+  that was supposed to 404 or bounce the visitor to `/sign-in`.
+- **The placeholder is never "not found".** An outage and a 404 are different answers, and the
+  loaders already return `null` for the second. Conflating them retires an indexed event URL
+  over a bad afternoon — the same reason `/e/[slug]` serves COMPLETED events instead of 404ing
+  them.
+
+**`error.tsx` covers dynamic routes; it cannot cover a cold ISR route.** `src/app/error.tsx` and
+`global-error.tsx` replace Next's built-in "Application error: a server-side exception has
+occurred … Digest: N" — which names no product and offers no next step — for `/t/[token]`,
+`/transfer/*`, `/refund/*`, `/dashboard/*` and for **any client-side navigation**, which is the
+path a buyer clicking through from `/` actually takes. It does not help a *hard* request for
+`● /e/[slug]` or `● /o/[orgSlug]`, because a failed static generation never reaches a client
+boundary; Next serves its own 500 (and logs `Failed to load static file for page: /500`).
+
+That gap is narrower than it looks, and the timeline is the proof: the database died at 14:29
+UTC and the event pages kept serving **stale ISR** for an hour. They only broke at 15:55, after
+a 15:36 deploy wiped the cache and forced a cold regeneration against a dead database. **A cold
+cache during an outage is the only time this bites** — which also means a deploy is the worst
+possible thing to do while Postgres is down.
+
+The boundary renders no `error.message`, matching `dashboard/error.tsx`: a server message can
+carry a connection string or a query, and Prisma's carried the database host. The digest is
+shown, because it is a hash rather than a secret and it is the only thing connecting what a
+buyer saw to a line in the runtime logs.
+
 Before shipping to a paying audience, read **[PRODUCTION-HARDENING.md](PRODUCTION-HARDENING.md)**
 — it is the standing list of what is configured, what is not, and which gaps cost money.
 
