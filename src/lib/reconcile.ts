@@ -5,11 +5,16 @@ import { fetchRazorpayOrderPayments, isRazorpayConfigured } from "@/lib/razorpay
 /**
  * The recovery sweep behind `GET /api/cron/reconcile-orders`.
  *
- * `vercel.json` has scheduled this path every 15 minutes since the crons were written, and until
- * now it 404'd on every tick. BLUEPRINT §5.1 and CLAUDE.md's "dual-path idempotency" section both
- * describe it as the recovery path for money that arrived when neither confirmation path ran —
- * the webhook was lost *and* the buyer closed the tab — and both note that until it exists, that
- * money is recovered by hand or not at all.
+ * BLUEPRINT §5.1 and CLAUDE.md's "dual-path idempotency" section both describe it as the recovery
+ * path for money that arrived when neither confirmation path ran — the webhook was lost *and* the
+ * buyer closed the tab — and both note that without it, that money is recovered by hand or not at
+ * all.
+ *
+ * **Nothing schedules this today.** `vercel.json` is `{ "crons": [] }` as of 2026-08-21, after a
+ * per-minute cron kept the Neon compute from ever idling and exhausted its quota. The sweep is
+ * therefore only as current as the last person to POST the route by hand, and "a lost webhook
+ * stays lost" is the live state of the system rather than a hypothetical. Restore a schedule
+ * before selling to a paying audience — CLAUDE.md, "Crons are switched off".
  *
  * Three sweeps, deliberately in this order, each isolated from the others:
  *

@@ -6,11 +6,13 @@ import type { ApiResponse } from "@/lib/api-response";
 /**
  * GET/POST /api/cron/reconcile-orders — the money-and-delivery recovery sweep.
  *
- * `vercel.json` has scheduled this path every 15 minutes since the crons were first written, and
- * until now nothing answered it: CLAUDE.md lists it among three phantom entries whose routes 404
- * on every tick, and calls this one "the one that matters". It is the recovery path §5.1 and the
- * dual-path idempotency section both name for a payment that arrived when the webhook was lost
- * *and* the buyer closed the tab.
+ * It is the recovery path §5.1 and the dual-path idempotency section both name for a payment that
+ * arrived when the webhook was lost *and* the buyer closed the tab.
+ *
+ * **No schedule points at it today.** `vercel.json` is `{ "crons": [] }` as of 2026-08-21 — see
+ * CLAUDE.md, "Crons are switched off", for why the schedules were removed and what it costs. The
+ * `POST` below is how the sweep is driven in the meantime, and of the three handlers this is the
+ * one worth remembering to run.
  *
  * `src/middleware.ts` classifies `/api/cron/*` as self-verifying and waves it through without a
  * Clerk session, so this handler authenticates itself against `Authorization: Bearer

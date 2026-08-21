@@ -11,7 +11,7 @@ import type { ApiResponse } from "@/lib/api-response";
  * PLAN-REFUNDS-SCANNER.md R3: `escalateUnfulfillablePayment()` in `src/lib/checkout.ts` has
  * been queueing full-value `PENDING` `Refund` rows since phase 5 — a payment captured on a
  * hold that expired before it landed — and nothing has ever processed that queue. This cron
- * is what finally drains it, and it runs against `src/lib/refunds.ts`'s exported surface only:
+ * is what drains it, and it runs against `src/lib/refunds.ts`'s exported surface only:
  * `listRefundsToDrain()` picks the batch, `processRefund()` calls the gateway and records what
  * came back. **Nothing here writes `Refund.status` directly** — that would defeat the one-shot
  * claims those functions already make.
@@ -60,9 +60,12 @@ export const dynamic = "force-dynamic";
  *  even when every call is fast enough that this budget is never reached. */
 const WALL_CLOCK_BUDGET_MS = 8_000;
 
-/** See the module header, "Stuck refunds". 24h at a ten-minute cron schedule is on the order
- *  of 144 attempts — long enough to rule out a transient gateway blip, short enough that a
- *  human finds out the same day. */
+/** See the module header, "Stuck refunds". The threshold was chosen against a ten-minute cron
+ *  — ~144 attempts in 24h, long enough to rule out a transient gateway blip and short enough
+ *  that a human finds out the same day. **No schedule drives this route today** (`vercel.json`
+ *  is `{ "crons": [] }`), so the attempt count behind a 24h-stuck refund is now however many
+ *  times somebody POSTed it by hand — possibly zero. The window still means what it says; what
+ *  it no longer implies is that anything has been retrying inside it. */
 const STUCK_AFTER_MS = 24 * 60 * 60 * 1000;
 
 type StuckRefund = {

@@ -44,8 +44,10 @@ import type { FileAnswer } from "@/lib/registration-forms";
  *
  * The residue is an orphan blob when somebody uploads and then abandons at the payment step.
  * That is accepted, exactly as PRODUCTION-HARDENING §5 accepts it for branding uploads — bounded
- * by the rate limit and the 5 MB cap. **Do not add a cleanup cron**; `vercel.json` already
- * carries three phantom entries.
+ * by the rate limit and the 5 MB cap. **Do not add a cleanup cron.** `vercel.json` is
+ * `{ "crons": [] }` — every schedule was removed on 2026-08-21 after a per-minute one
+ * exhausted the database's compute quota, and a blob nobody is paying for is not the reason
+ * to start that list again.
  */
 
 export type RegistrationUploadRefusal =

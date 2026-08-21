@@ -6,8 +6,9 @@ import { firstIssueMessage, orderStatsQuerySchema } from "@/lib/validations";
 import type { OrderStatsDto } from "@/app/api/_dto";
 
 /**
- * GET /api/orders/stats — MANAGER+. The manual stand-in for `reconcile-orders`, the cron
- * scheduled in vercel.json that 404s on every tick (CLAUDE.md). Every number here is computed
+ * GET /api/orders/stats — MANAGER+. The manual stand-in for `reconcile-orders`, which has a
+ * handler but nothing scheduling it: `vercel.json` is `{ "crons": [] }` (CLAUDE.md, "Crons are
+ * switched off"). Every number here is computed
  * with Postgres `groupBy`/`count`/`aggregate` — never by fetching rows and counting them in
  * application code, the same discipline CLAUDE.md's "Order search" section requires of the
  * dashboard's filtered list.

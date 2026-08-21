@@ -72,13 +72,68 @@ manual rail below is the WhatsApp path that works today.
 `POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
 from the dashboard. The `ADMIN_SECRET`-gated route the comments name still does not.
 
-`vercel.json` declares **five** crons and **three** have handlers — `release-holds`,
-`drain-refunds` and, since 2026-08-20, `reconcile-orders`. `event-reminder` and `post-event` are
-still scheduled against routes that 404 on every tick.
+### Crons are switched off — `vercel.json` is `{ "crons": [] }`
+
+**Disabled 2026-08-21.** The array is empty on purpose, not by omission: nothing in this
+project runs on a schedule today. The five route handlers still exist and still check
+`Authorization: Bearer ${CRON_SECRET}` — what was removed is the *schedule*, not the endpoint,
+so every one of them can still be driven by hand (see "Running a sweep by hand" below).
+
+The reason is the outage recorded under "When Postgres is gone". `release-holds` ran
+`* * * * *`. Neon suspends a compute after ~5 minutes idle, so a cron every minute means it
+never idles: the endpoint billed 24×7 against an allowance sized for a database that sleeps,
+and on 2026-08-20 that allowance ran out mid-afternoon and took production down with it.
+Three crons on three periods (1, 10, 15) is the same failure more slowly, because their wake
+windows interleave into continuous uptime.
+
+**The three handlers are not equally safe to leave unscheduled, and the difference is the
+thing to know before shipping to a paying audience:**
+
+- `release-holds` — **costs nothing.** Its own route comment says why: the cron is a
+  *backstop*. `reapInline()` returns seats at the start of every `takeHold()` and every
+  `getAvailability()`, so what the schedule added was bounded staleness on the dashboard
+  numbers of events nobody is currently browsing. If it never fires again, no seat is lost.
+- `drain-refunds` — **queued refunds stop moving.** A refund is still recorded, `Order.
+  refundedPaise` is still bumped and the tickets are still voided, all in the transaction
+  that queued it. What stops is the leg that actually sends money back to a buyer.
+- `reconcile-orders` — **the dangerous one.** CLAUDE.md's own section below says it is "the
+  only thing in the system that performs any of them", and unlike `release-holds` it has no
+  inline primary path to fall back on. With no schedule, a lost Razorpay webhook stays lost
+  and a failed ticket email stays unsent — a buyer who paid and cannot be admitted, with
+  nothing watching. Both of its sweeps exist because that already happened once (2026-08-18
+  and 2026-08-19).
+
+So this is a deliberate trade, not a cleanup: **the database staying up is worth more than
+automatic recovery, right up until the moment somebody is selling tickets.** Before a real
+sale, either restore `reconcile-orders` on a schedule the compute budget can afford, or run it
+by hand on the day.
+
+#### Running a sweep by hand
+
+The handlers export `POST` for exactly this. Nothing about them changed:
+
+```bash
+curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
+  https://eventsforge.intelliforge.tech/api/cron/reconcile-orders
+```
+
+#### Restoring a schedule
+
+Put entries back in `vercel.json`. Two rules, both learned the expensive way:
+
+- **Never `* * * * *` again.** That single line is what cost an afternoon of production.
+- **Put every cron on the same tick.** Aligned wake windows leave a genuine idle gap for the
+  compute to suspend in; staggered ones overlap into continuous uptime and reproduce the bug
+  at a slower burn rate.
+
+`event-reminder` and `post-event` were scheduled against routes that **404 on every tick** and
+have never had handlers. They were removed with the rest; do not restore them until the routes
+exist.
 
 ### The reconcile sweep — `src/lib/reconcile.ts`
 
-Three sweeps behind one 15-minute cron, and **the only thing in the system that performs any of
+Three sweeps behind one handler that **nothing currently schedules** (see "Crons are switched
+off" above), and **the only thing in the system that performs any of
 them**. Unlike `release-holds`, this one has no inline primary path to fall back on: if it stops
 running, a lost webhook stays lost and a failed ticket email stays unsent.
 
@@ -691,7 +746,7 @@ stable URL for ever. Three rules:
 
 **The upload commits a blob; only Save writes the URL.** Abandoning the form therefore leaves an
 orphan, and orphans are *accepted* — see PRODUCTION-HARDENING §5 for the arithmetic. Do not add a
-cleanup cron (`vercel.json` already carries three phantom entries) and do not delete on replace:
+cleanup cron (`vercel.json` is `{ "crons": [] }` and stays that way) and do not delete on replace:
 the URL being replaced may already be live on a public page and an OpenGraph card.
 
 **Two routes, not one switching on a body field** — `POST /api/org/logo` (OWNER, matching

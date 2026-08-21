@@ -670,8 +670,8 @@ export type OrderRejectDto = {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Order stats and export — the manual stand-in for the `reconcile-orders` cron
-// that is scheduled in vercel.json and 404s on every tick.
+// Order stats and export — the manual stand-in for the `reconcile-orders` sweep, which has a
+// handler but no schedule pointing at it (`vercel.json` is `{ "crons": [] }`).
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
