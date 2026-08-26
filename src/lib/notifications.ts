@@ -6,6 +6,11 @@ import {
   sendWhatsAppTemplate,
 } from "@/lib/whatsapp-hub";
 import { formatPaise } from "@/components/format";
+import { renderRefundIssuedHtml } from "@/lib/email/refund-issued";
+import { renderTransferCancelledHtml } from "@/lib/email/transfer-cancelled";
+import { renderTransferCompletedIncomingHtml } from "@/lib/email/transfer-completed-incoming";
+import { renderTransferCompletedOutgoingHtml } from "@/lib/email/transfer-completed-outgoing";
+import { renderTransferOfferHtml } from "@/lib/email/transfer-offer";
 import { prisma } from "@/lib/prisma";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 
@@ -354,9 +359,20 @@ export async function notifyRefundIssued(input: {
       {
         subject,
         text,
+        html: renderRefundIssuedHtml({
+          buyerName: order.buyerName,
+          amount,
+          orderReference: order.reference,
+          orgName: order.org?.name ?? "EventsForge",
+          supportEmail: order.org?.supportEmail ?? null,
+        }),
         // Keyed on the refund row, not the order: a second, independent refund on the same
         // order must still notify, and a genuine retry of the *same* settlement (a replayed
         // webhook, or the cron re-observing an already-PROCESSED row) must not.
+        //
+        // Deliberately NOT hashed on `text`/`html` the way the ticket-delivery key is — a
+        // refund's content never changes between sends the way a corrected ticket link might,
+        // so there is nothing for a content hash to distinguish here.
         idempotencyKey: `refund-${input.refundId}`,
       },
       { orderId: input.orderId }
@@ -602,6 +618,17 @@ export async function notifyTransferRequested(input: {
       {
         subject,
         text,
+        html: renderTransferOfferHtml({
+          fromName: input.fromName,
+          toName: input.toName ?? null,
+          eventTitle: input.eventTitle,
+          eventWhen: input.eventWhen,
+          eventWhere: input.eventWhere,
+          link,
+          expiresAt: until,
+          orgName: org?.name ?? "EventsForge",
+          supportEmail: org?.supportEmail ?? null,
+        }),
         // Keyed on the transfer row. A re-offer to the same person after a withdrawal is a new
         // row and therefore a new key, so it genuinely sends.
         idempotencyKey: `transfer-req-${input.transferId}`,
@@ -687,6 +714,17 @@ export async function notifyTransferCompleted(input: {
           ``,
           `— ${orgName}`,
         ].join("\n"),
+        html: renderTransferCompletedIncomingHtml({
+          toName: input.toName,
+          fromName: input.fromName,
+          eventTitle: input.eventTitle,
+          eventWhen: input.eventWhen,
+          eventWhere: input.eventWhere,
+          ticketCode: input.ticketCode,
+          link,
+          orgName,
+          supportEmail: org?.supportEmail ?? null,
+        }),
         idempotencyKey: `transfer-done-to-${input.transferId}`,
       },
       { ticketId: input.ticketId }
@@ -719,6 +757,13 @@ export async function notifyTransferCompleted(input: {
           ``,
           `— ${orgName}`,
         ].join("\n"),
+        html: renderTransferCompletedOutgoingHtml({
+          fromName: input.fromName,
+          toName: input.toName,
+          eventTitle: input.eventTitle,
+          orgName,
+          supportEmail: org?.supportEmail ?? null,
+        }),
         idempotencyKey: `transfer-done-from-${input.transferId}`,
       },
       { ticketId: input.ticketId }
@@ -766,6 +811,13 @@ export async function notifyTransferCancelled(input: {
           ``,
           `— ${org?.name ?? "EventsForge"}`,
         ].join("\n"),
+        html: renderTransferCancelledHtml({
+          toName: input.toName,
+          fromName: input.fromName,
+          eventTitle: input.eventTitle,
+          orgName: org?.name ?? "EventsForge",
+          supportEmail: org?.supportEmail ?? null,
+        }),
         idempotencyKey: `transfer-cancelled-${input.transferId}`,
       },
       { ticketId: input.ticketId }

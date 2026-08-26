@@ -4,6 +4,7 @@ import type { DeliveryOutcome, OrderDeliveryContext } from "@/lib/checkout";
 import { formatPaise, formatStampLine } from "@/components/format";
 import { getCity } from "@/lib/constants";
 import { groupByCurrentHolder } from "@/lib/delivery-recipients";
+import { EMAIL_FONT, emailShell, escHtml } from "@/lib/email-shell";
 import { mapsDirectionsUrl } from "@/lib/maps";
 import { signMealCouponQr } from "@/lib/meal-coupons";
 import { notify } from "@/lib/notifications";
@@ -692,13 +693,12 @@ function renderHtml(v: {
   supportEmail: string | null;
   resendNotice: string | null;
 }): string {
-  const esc = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-  // The brand palette, hard-coded. An email cannot read CSS custom properties, so these are
-  // the DESIGN.md values written out — canvas #0a0b1e, surface #111827, ink #e5e7eb,
-  // muted #a8b0c0, forge #f59e0b.
-  const FONT = "-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif";
+  // `esc`/`FONT` used to be defined here. Both now live in `email-shell.ts`, imported as
+  // `escHtml`/`EMAIL_FONT` — this was the only HTML email in the product when they were written
+  // locally, and is not any more. Aliased rather than renamed at every call site below, so this
+  // diff is the import plus the outer-chrome swap, not a rewrite of every QR tile.
+  const esc = escHtml;
+  const FONT = EMAIL_FONT;
 
   /*
    * The QR sits on a WHITE tile, not the dark card.
@@ -787,17 +787,12 @@ function renderHtml(v: {
    * drops CSS gradients entirely, which would leave white text on a transparent background —
    * an invisible call to action on the one email that matters. #6d28d9 is 7.10:1 with white.
    *
-   * `color-scheme`/`supported-color-schemes` tell clients this design is already dark so they
-   * do not "helpfully" invert it into something unreadable.
+   * The outer chrome (doctype, `color-scheme` meta tags, the card, the wordmark, the closing
+   * support/sign-off lines) is `emailShell()` — see `email-shell.ts`. Everything below is the
+   * ticket-specific body: the greeting, the when/where/order table, the QR tiles, and the
+   * resend notice, none of which the shell knows anything about.
    */
-  return `<!doctype html>
-<html><head><meta name="color-scheme" content="dark"><meta name="supported-color-schemes" content="dark"></head>
-<body style="margin:0;padding:24px;background:#0a0b1e;">
-  <table role="presentation" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#111827;border:1px solid #23263a;border-radius:16px;">
-    <tr><td style="padding:28px;">
-      <p style="margin:0 0 14px;font:800 18px/1.2 ${FONT};color:#e5e7eb;">Events<span style="color:#f59e0b;">Forge</span></p>
-      <p style="margin:0 0 4px;font:700 11px/1.2 ${FONT};letter-spacing:.1em;text-transform:uppercase;color:#a8b0c0;">Your tickets</p>
-      <h1 style="margin:0 0 16px;font:700 24px/1.25 ${FONT};color:#e5e7eb;">${esc(v.eventTitle)}</h1>
+  const bodyHtml = `
       <p style="margin:0 0 20px;font:400 15px/1.6 ${FONT};color:#a8b0c0;">
         Hi ${esc(v.buyerName)}, your ${v.links.length === 1 ? "ticket is" : "tickets are"} confirmed.
       </p>
@@ -826,12 +821,15 @@ function renderHtml(v: {
         private; the link is the ticket.`
         }
       </p>
-      ${v.resendNotice ? `<p style="margin:16px 0 0;padding:12px 14px;background:#0a0b1e;border:1px solid #23263a;border-radius:10px;font:400 13px/1.6 ${FONT};color:#a8b0c0;">${esc(v.resendNotice)}</p>` : ""}
-      ${v.supportEmail ? `<p style="margin:12px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">Questions? <a href="mailto:${esc(v.supportEmail)}" style="color:#a685ff;">${esc(v.supportEmail)}</a></p>` : ""}
-      <p style="margin:20px 0 0;font:600 13px/1.6 ${FONT};color:#e5e7eb;">— ${esc(v.orgName)}</p>
-    </td></tr>
-  </table>
-</body></html>`;
+      ${v.resendNotice ? `<p style="margin:16px 0 0;padding:12px 14px;background:#0a0b1e;border:1px solid #23263a;border-radius:10px;font:400 13px/1.6 ${FONT};color:#a8b0c0;">${esc(v.resendNotice)}</p>` : ""}`;
+
+  return emailShell({
+    eyebrow: "Your tickets",
+    title: v.eventTitle,
+    bodyHtml,
+    orgName: v.orgName,
+    supportEmail: v.supportEmail,
+  });
 }
 
 /**
