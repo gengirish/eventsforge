@@ -135,6 +135,24 @@ Hover raises to `--surface-raised`. Numeric columns right-aligned JetBrains Mono
 **Badge.** Pill, Label style, 1px border in its own colour over a 12% fill. Status is always
 word + colour, never colour alone.
 
+**Composer row.** The one place a control has no visible label — `/dashboard/events/new`, built
+from `src/components/dashboard/composer-parts.tsx`. Rows are grouped in a `--surface` panel at
+radius `lg` and separated by 1px `--line`; the border and the sunk fill belong to the *panel*,
+never to each control inside it, which is the whole visual difference from **Input**. Rows keep
+the 44px minimum and `text-base`.
+
+Two rules, and neither is stylistic:
+
+- **The visual label goes; the accessible label never does.** Every row still renders a real
+  `<Label htmlFor>` — `sr-only` on a chromeless row, drawn on an options row — and wires
+  `aria-describedby` / `aria-invalid` through the same `fieldA11y()` the labelled forms use.
+  Placeholder-as-label is the single most common way one of these forms becomes unusable with a
+  screen reader, and a chromeless design is exactly the thing that invites it.
+- **This shape does not spread.** Labelled `Field` rows (`form-parts.tsx`) remain the default
+  for every other dashboard form. A composer earns the trade because it is the first screen a
+  new organizer meets and fourteen labelled fields is the thing being fixed; a settings form
+  read once a quarter earns nothing by hiding its labels.
+
 ## 5. Layout Principles
 
 - Spacing scale: `4 · 8 · 12 · 16 · 24 · 32 · 48 · 64 · 96`. Nothing between.

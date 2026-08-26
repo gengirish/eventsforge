@@ -6,7 +6,9 @@ import { Plus, Ticket } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/components/api-client";
 import {
+  formatCapacity,
   formatPaise,
+  isUnlimitedCapacity,
   isoToZonedInput,
   paiseToRupeeInput,
   rupeesToPaise,
@@ -20,6 +22,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import type { EventDto, TierDto } from "@/app/api/_dto";
+import { UNLIMITED_CAPACITY } from "@/lib/constants";
 import { tierCreateSchema, tierUpdateSchema } from "@/lib/validations";
 
 /**
@@ -62,7 +65,9 @@ function draftFrom(tier: TierDto | undefined, timezone: string): TierDraft {
     name: tier?.name ?? "",
     description: tier?.description ?? "",
     priceRupees: tier ? paiseToRupeeInput(tier.pricePaise) : "0",
-    quantityTotal: tier ? String(tier.quantityTotal) : "100",
+    // Blank round-trips as "unlimited" rather than showing the organizer a bare 1000000 they
+    // did not type and would have to know the meaning of.
+    quantityTotal: tier ? (isUnlimitedCapacity(tier.quantityTotal) ? "" : String(tier.quantityTotal)) : "100",
     minPerOrder: String(tier?.minPerOrder ?? 1),
     maxPerOrder: String(tier?.maxPerOrder ?? 10),
     salesStartAt: tier?.salesStartAt ? isoToZonedInput(tier.salesStartAt, timezone) : "",
@@ -112,8 +117,13 @@ function TierForm({
     const price = rupeesToPaise(draft.priceRupees);
     if (!price.ok) next.priceRupees = price.error;
 
-    const quantityTotal = wholeNumber(draft.quantityTotal);
-    if (quantityTotal === null) next.quantityTotal = "Enter a whole number of tickets";
+    // Blank means unlimited, the same convention `event-composer.tsx`'s Capacity row uses. One
+    // rule in both places, or an organizer learns it on create and is refused on edit.
+    const quantityTotal =
+      draft.quantityTotal.trim() === "" ? UNLIMITED_CAPACITY : wholeNumber(draft.quantityTotal);
+    if (quantityTotal === null) {
+      next.quantityTotal = "Enter a whole number of tickets, or leave it blank for unlimited";
+    }
 
     const minPerOrder = wholeNumber(draft.minPerOrder);
     if (minPerOrder === null) next.minPerOrder = "Enter a whole number";
@@ -247,7 +257,7 @@ function TierForm({
           hint={
             tier && floor > 0
               ? `Cannot go below ${floor} — ${tier.quantitySold} sold, ${tier.quantityHeld} held`
-              : "Total tickets in this tier."
+              : "Total tickets in this tier. Leave blank for unlimited."
           }
           error={fieldErrors.quantityTotal}
         >
@@ -256,6 +266,7 @@ function TierForm({
             inputMode="numeric"
             value={draft.quantityTotal}
             onChange={(e) => set("quantityTotal", e.target.value)}
+            placeholder="Unlimited"
             disabled={pending}
           />
         </Field>
@@ -379,9 +390,14 @@ function TierRow({
           {archived ? <Badge variant="outline">Archived</Badge> : null}
           {tier.hidden ? <Badge variant="outline">Hidden</Badge> : null}
         </div>
+        {/* A tier the composer created as "Unlimited" holds `UNLIMITED_CAPACITY`. Printing
+            "999,993 of 1,000,000 available" would be true and useless, so both halves go
+            through `formatCapacity` — the same predicate the composer and `/e/[slug]` use. */}
         <p className="mt-0.5 text-sm text-muted-foreground">
           {formatPaise(tier.pricePaise)} · {tier.quantitySold} sold · {tier.quantityHeld} held ·{" "}
-          {tier.quantityAvailable} of {tier.quantityTotal} available
+          {isUnlimitedCapacity(tier.quantityTotal)
+            ? "unlimited capacity"
+            : `${formatCapacity(tier.quantityAvailable)} of ${formatCapacity(tier.quantityTotal)} available`}
         </p>
       </div>
       <div className="flex gap-2">

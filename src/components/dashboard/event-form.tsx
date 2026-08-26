@@ -1,13 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { parseMapsLocation } from "@/lib/maps";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import type { EventCategory, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
 import { isoToZonedInput, zonedInputToIso } from "@/components/format";
+import { useMapPin } from "@/components/dashboard/use-map-pin";
 import {
   Field,
   FormError,
@@ -22,12 +22,20 @@ import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { EventWithPaymentMode } from "@/components/dashboard/data";
 import { CATEGORIES, CITIES, DEFAULT_TIMEZONE } from "@/lib/constants";
-import { eventCreateSchema, eventUpdateSchema } from "@/lib/validations";
-import type { ResolveMapLinkDto } from "@/app/api/events/resolve-map-link/route";
+import { eventUpdateSchema } from "@/lib/validations";
 
 /**
- * Create and edit an event. One component for both, because the field set is identical and two
- * copies would drift.
+ * Edit an event. **Creating one is `event-composer.tsx`**, at `/dashboard/events/new`.
+ *
+ * This used to be one component for both, and the split is not a regression: the composer is a
+ * deliberately smaller field set plus a first ticket type, and this form stays the surface that
+ * carries *everything* an event has. So the two are not two copies of one form that could
+ * drift — they answer different questions, and the pieces they genuinely share (the map pin
+ * logic, the banner uploader, the Zod schemas) are imported rather than duplicated.
+ *
+ * Worth knowing before moving anything: `POST /api/org/event-banner` still belongs under
+ * `/api/org` rather than `/api/events/[id]`, and the composer makes that *more* true, not less
+ * — the banner is chosen before an event row exists.
  *
  * Times: the two `datetime-local` inputs hold **wall clock in the event's own timezone**, not
  * the organizer's. `zonedInputToIso` converts to the UTC instant the API stores, and changing
@@ -35,12 +43,6 @@ import type { ResolveMapLinkDto } from "@/app/api/events/resolve-map-link/route"
  * moving a 9am Bengaluru event to Dubai means by it.
  *
  * Categories and cities come from `src/lib/constants.ts`; nothing here is inlined.
- *
- * **`paymentMode` is not yet in `eventCreateSchema` / `eventUpdateSchema`** (`src/lib/
- * validations.ts` — `ef-api`'s this wave), so it is merged into the request body after the
- * existing schema validates everything else, the same technique `OrgForm` uses for
- * `collectionVpa`. `ef-api` needs `POST /api/events` and `PATCH /api/events/[id]` to accept this
- * field verbatim, matching `Event.paymentMode`.
  */
 
 type Draft = {
@@ -60,25 +62,25 @@ type Draft = {
   paymentMode: PaymentMode;
 };
 
-function draftFrom(event: EventWithPaymentMode | undefined, orgDefaultPaymentMode: PaymentMode): Draft {
-  const timezone = event?.timezone ?? DEFAULT_TIMEZONE;
+function draftFrom(event: EventWithPaymentMode): Draft {
+  const timezone = event.timezone || DEFAULT_TIMEZONE;
   return {
-    title: event?.title ?? "",
-    summary: event?.summary ?? "",
-    description: event?.description ?? "",
-    bannerUrl: event?.bannerUrl ?? "",
-    category: event?.category ?? "OTHER",
-    city: event?.city ?? "",
-    venueName: event?.venueName ?? "",
-    venueAddress: event?.venueAddress ?? "",
+    title: event.title,
+    summary: event.summary ?? "",
+    description: event.description ?? "",
+    bannerUrl: event.bannerUrl ?? "",
+    category: event.category,
+    city: event.city ?? "",
+    venueName: event.venueName ?? "",
+    venueAddress: event.venueAddress ?? "",
     mapPin:
-      event?.latitude != null && event?.longitude != null
+      event.latitude != null && event.longitude != null
         ? `${event.latitude}, ${event.longitude}`
         : "",
     timezone,
-    startsAt: event ? isoToZonedInput(event.startsAt, timezone) : "",
-    endsAt: event ? isoToZonedInput(event.endsAt, timezone) : "",
-    paymentMode: event?.paymentMode ?? orgDefaultPaymentMode,
+    startsAt: isoToZonedInput(event.startsAt, timezone),
+    endsAt: isoToZonedInput(event.endsAt, timezone),
+    paymentMode: event.paymentMode,
   };
 }
 
@@ -86,25 +88,17 @@ type FieldErrors = Partial<Record<keyof Draft, string>>;
 
 export function EventForm({
   event,
-  orgDefaultPaymentMode = "UPI_VPA",
   orgHasCollectionVpa = false,
 }: {
-  event?: EventWithPaymentMode;
-  /** Seeds the toggle for a *new* event — `Organization.defaultPaymentMode`. Irrelevant once
-   * editing an existing one, which already has its own `paymentMode`. */
-  orgDefaultPaymentMode?: PaymentMode;
+  event: EventWithPaymentMode;
   /** Whether `Organization.collectionVpa` is set. Publishing a UPI_VPA event with none configured
    * is refused server-side; this only warns *before* that refusal, at the point the organizer is
-   * choosing the rail rather than after they hit "Publish" on the next screen. */
+   * choosing the rail rather than after they hit "Publish" at the top of the page. */
   orgHasCollectionVpa?: boolean;
 }) {
   const router = useRouter();
-  const isEdit = Boolean(event);
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(event, orgDefaultPaymentMode));
+  const [draft, setDraft] = useState<Draft>(() => draftFrom(event));
   const [pending, setPending] = useState(false);
-  /** True while `POST /api/events/resolve-map-link` is in flight for the "Resolve this link"
-   * button below — a short link carries no coordinates until the server expands it. */
-  const [resolvingPin, setResolvingPin] = useState(false);
   /**
    * True while banner bytes are in flight — gates Save so the form cannot persist the previous
    * URL a moment before the upload overwrites `draft` with the new one. See `ImageUploadField`.
@@ -113,45 +107,16 @@ export function EventForm({
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
+  /** The pasted pin, parsed on every keystroke, plus the one server round trip a short link
+   *  needs. Shared with `event-composer.tsx` — see `use-map-pin.ts` for why it is not inline. */
+  const mapPin = useMapPin({
+    value: draft.mapPin,
+    onChange: (next) => set("mapPin", next),
+    disabled: pending,
+  });
+
   // Straight from the runtime's own tz database, which is exactly what `timezoneSchema`
   // validates against — so anything offered here is something the API will accept.
-  /**
-   * The pasted pin, parsed on every keystroke.
-   *
-   * `null` when the field is empty, which is the ordinary case and not an error — the address
-   * text still works, it is just less precise.
-   */
-  const pin = useMemo(
-    () => (draft.mapPin.trim() ? parseMapsLocation(draft.mapPin) : null),
-    [draft.mapPin]
-  );
-
-  /**
-   * What to say about it. A short link gets its own sentence on purpose: the fix an organizer
-   * needs there ("open it, then copy the address bar") has nothing in common with "that is not a
-   * map link", and one generic error would send them round the same loop twice.
-   */
-  const pinFeedback = useMemo((): { tone: "ok" | "warn"; message: string } | null => {
-    if (!pin) return null;
-    if (pin.ok) {
-      return {
-        tone: "ok",
-        message: `Pin read: ${pin.latitude}, ${pin.longitude} — attendees get directions to this exact point.`,
-      };
-    }
-    if (pin.reason === "SHORTLINK") {
-      return {
-        tone: "warn",
-        message:
-          "That is a short link, and it does not carry the location. Open it once, then copy the full address from the browser bar.",
-      };
-    }
-    return {
-      tone: "warn",
-      message: "No coordinates in that. Paste a Google Maps link, or type latitude, longitude.",
-    };
-  }, [pin]);
-
   const zones = useMemo(() => {
     try {
       return Intl.supportedValuesOf("timeZone");
@@ -162,41 +127,6 @@ export function EventForm({
 
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((d) => ({ ...d, [key]: value }));
-  }
-
-  /**
-   * "Resolve this link" — expands a `maps.app.goo.gl` short link server-side (SSRF surface, so
-   * it is a route, not something done in this component) and writes the resulting coordinates
-   * into `mapPin` as `lat, lng`. That is a deliberate, one-time overwrite the organizer asked
-   * for by pressing the button — distinct from the `Draft.mapPin` comment's promise that the
-   * field never rewrites itself *under* them on its own.
-   */
-  async function resolveShortLink() {
-    if (resolvingPin || pending) return;
-    const url = draft.mapPin.trim();
-    if (!url) return;
-
-    setResolvingPin(true);
-    const res = await api.post<ResolveMapLinkDto>("/api/events/resolve-map-link", { url });
-    setResolvingPin(false);
-
-    if (!res.ok) {
-      if (res.status === 401) {
-        router.push("/sign-in?redirect_url=/dashboard");
-        return;
-      }
-      toast.error(res.error);
-      return;
-    }
-
-    if (res.data.status === "OK") {
-      set("mapPin", `${res.data.latitude}, ${res.data.longitude}`);
-      toast.success("Pin resolved");
-    } else {
-      toast.error(
-        "That link expanded, but did not carry coordinates. Paste the full address instead, or type latitude, longitude."
-      );
-    }
   }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -228,16 +158,16 @@ export function EventForm({
       venueAddress: draft.venueAddress.trim(),
       // Null when the field is empty, so clearing the pin genuinely clears it rather than
       // leaving whichever coordinates were saved last.
-      latitude: pin?.ok ? pin.latitude : null,
-      longitude: pin?.ok ? pin.longitude : null,
+      ...mapPin.coords,
       timezone: draft.timezone,
       startsAt: startsAt!,
       endsAt: endsAt!,
       isOnline: false,
+      paymentMode: draft.paymentMode,
     };
 
     // The route handler's own schema. Whatever this rejects, the API would have rejected.
-    const parsed = (isEdit ? eventUpdateSchema : eventCreateSchema).safeParse(payload);
+    const parsed = eventUpdateSchema.safeParse(payload);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
       const path = String(issue?.path?.[0] ?? "") as keyof Draft;
@@ -246,14 +176,8 @@ export function EventForm({
       return;
     }
 
-    // `paymentMode` is not in `eventCreateSchema` / `eventUpdateSchema` yet — merged in after
-    // validation, same technique as `OrgForm`'s `collectionVpa` (see file header).
-    const body = { ...parsed.data, paymentMode: draft.paymentMode };
-
     setPending(true);
-    const res = isEdit
-      ? await api.patch<EventWithPaymentMode>(`/api/events/${event!.id}`, body)
-      : await api.post<EventWithPaymentMode>("/api/events", body);
+    const res = await api.patch<EventWithPaymentMode>(`/api/events/${event.id}`, parsed.data);
 
     if (!res.ok) {
       setPending(false);
@@ -267,28 +191,18 @@ export function EventForm({
       return;
     }
 
-    if (isEdit) {
-      setPending(false);
-      toast.success("Event saved");
-      router.refresh();
-    } else {
-      toast.success("Draft created — add ticket types next");
-      router.push(`/dashboard/events/${res.data.id}`);
-    }
+    setPending(false);
+    toast.success("Event saved");
+    router.refresh();
   }
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{isEdit ? "Event details" : "New event"}</CardTitle>
+        <CardTitle>Event details</CardTitle>
       </CardHeader>
       <CardContent>
-        <form
-          onSubmit={onSubmit}
-          noValidate
-          aria-label={isEdit ? "Event details" : "New event"}
-          className="space-y-5"
-        >
+        <form onSubmit={onSubmit} noValidate aria-label="Event details" className="space-y-5">
           <FormError message={error} />
 
           <Field id="event-title" label="Title" required error={fieldErrors.title}>
@@ -409,28 +323,28 @@ export function EventForm({
               disabled={pending}
             />
           </Field>
-          {pinFeedback ? (
+          {mapPin.feedback ? (
             <div className="flex flex-wrap items-center gap-2">
               <p
                 className={
-                  pinFeedback.tone === "ok"
+                  mapPin.feedback.tone === "ok"
                     ? "text-sm text-[var(--positive)]"
                     : "text-sm text-[var(--warning)]"
                 }
                 role="status"
               >
-                {pinFeedback.message}
+                {mapPin.feedback.message}
               </p>
-              {pin && !pin.ok && pin.reason === "SHORTLINK" ? (
+              {mapPin.canResolve ? (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => void resolveShortLink()}
-                  disabled={resolvingPin || pending}
-                  aria-busy={resolvingPin}
+                  onClick={() => void mapPin.resolve()}
+                  disabled={mapPin.resolving || pending}
+                  aria-busy={mapPin.resolving}
                 >
-                  {resolvingPin ? (
+                  {mapPin.resolving ? (
                     <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
                   ) : null}
                   Resolve this link
@@ -533,9 +447,7 @@ export function EventForm({
             previewShape="wide"
           />
 
-          <SubmitButton pending={pending || uploading}>
-            {isEdit ? "Save changes" : "Create draft event"}
-          </SubmitButton>
+          <SubmitButton pending={pending || uploading}>Save changes</SubmitButton>
         </form>
       </CardContent>
     </Card>

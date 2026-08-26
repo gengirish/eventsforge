@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatEventWindow } from "@/components/format";
+import { formatCapacity, formatEventWindow } from "@/components/format";
 import { EventStatusBadge } from "@/components/dashboard/states";
 import {
   Table,
@@ -91,7 +91,7 @@ export function EventTable({
                   {formatEventWindow(event.startsAt, event.endsAt, event.timezone)}
                 </TableCell>
                 <TableCell className="numeric text-right font-medium">
-                  {count.sold} / {count.total}
+                  {count.sold} / {formatCapacity(count.total)}
                 </TableCell>
                 <TableCell className="numeric text-right font-medium">
                   {event.tierCount}

@@ -194,3 +194,32 @@ export const UPLOADABLE_IMAGE_MIME = ["image/png", "image/jpeg", "image/webp"] a
 
 /** The `accept` attribute for the file input. Derived, never written out a second time. */
 export const UPLOAD_ACCEPT_ATTR = UPLOADABLE_IMAGE_MIME.join(",");
+
+/**
+ * What the composer writes for a tier the organizer marked **Unlimited**.
+ *
+ * There is no unlimited capacity in the schema: `TicketType.quantityTotal` is a required
+ * non-nullable `Int`, `tierBase.quantityTotal` bounds it at 1,000,000, and
+ * `TicketType_quantity_check` backs the counters at the DB level. Modelling a true absence of
+ * a limit would mean a nullable column, a migration to relax that CHECK, and an audit of every
+ * read in `src/lib/inventory.ts` — the one file CLAUDE.md says not to touch casually.
+ *
+ * So "Unlimited" is a **label over a very large number**, and two consequences follow that are
+ * worth knowing rather than discovering:
+ *
+ *   - This is exactly the Zod maximum, so an unlimited tier sits at the ceiling and cannot be
+ *     edited upward. That is the intended trade — nothing sells a million seats.
+ *   - CSV exports and the API report the number, not the word. Only the UI says "Unlimited".
+ */
+export const UNLIMITED_CAPACITY = 1_000_000;
+
+/**
+ * At or above this, a capacity is *displayed* as "Unlimited" rather than as a number.
+ *
+ * A floor rather than an equality test, because an unlimited tier stops equalling
+ * `UNLIMITED_CAPACITY` the moment somebody buys a seat — availability is
+ * `quantityTotal - held - sold`, so the number a page renders is 999,993, not 1,000,000. A
+ * genuinely huge real tier reads as "Unlimited" too, which is the better of the two lies:
+ * "142,000 available" tells an attendee nothing they did not already know.
+ */
+export const UNLIMITED_CAPACITY_FLOOR = 100_000;

@@ -3,7 +3,7 @@
 import { useCallback, useId, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { Minus, Plus } from "lucide-react";
-import { formatDateTime } from "@/components/format";
+import { formatDateTime, isUnlimitedCapacity } from "@/components/format";
 import type { PaymentMode } from "@prisma/client";
 /**
  * Loaded on demand, not with the page.
@@ -57,7 +57,13 @@ import { cn } from "@/lib/utils";
 function SaleNote({ tier, timezone }: { tier: PublicTier; timezone: string }) {
   switch (tier.sale.kind) {
     case "on-sale":
-      return (
+      // A tier the organizer marked "Unlimited" holds `UNLIMITED_CAPACITY`, so the honest
+      // number here is 999,993 — true, and worth nothing to somebody deciding whether to
+      // hurry. Same predicate the dashboard uses, so the two surfaces cannot disagree about
+      // the same tier.
+      return isUnlimitedCapacity(tier.quantityAvailable) ? (
+        <span className="text-[var(--ink-muted)]">Available</span>
+      ) : (
         <span className="text-[var(--ink-muted)]">
           <span className="numeric font-medium">{tier.quantityAvailable}</span> available
         </span>

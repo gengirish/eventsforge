@@ -38,6 +38,7 @@ under `src/`:
 | Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
 | Registration file answers | `src/lib/{blob,registration-uploads,upload-origin}.ts`, `api/checkout/upload`, `api/orders/[id]/files/[fieldId]` |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
+| Event composer | `/dashboard/events/new`, `event-composer.tsx`, `composer-parts.tsx`, `use-map-pin.ts` |
 | Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
 | Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
 
@@ -695,6 +696,78 @@ identity credential.
 forwarded PNG leaks the attendee's name where it used to leak an opaque id. That is the
 feature, and it grants no capability the symbol did not already carry.
 
+### The event composer — one screen, three calls
+
+`/dashboard/events/new` is `event-composer.tsx`, not `event-form.tsx`. **`EventForm` is now
+edit-only** and still carries the full field set on `/dashboard/events/[id]`; the composer is a
+deliberately smaller field set *plus a first ticket type*. They are not two copies of one form —
+what they genuinely share (`useMapPin`, `ImageUploadField`, the Zod schemas) is imported.
+
+It exists because creating an event took three screens, and the middle one was a dead end: you
+filled a fourteen-field form, got redirected, and met a red panel saying the event could not be
+published because it had nothing to sell. That panel asks a first-time organizer to already know
+that "an event" and "a thing somebody can buy" are two rows.
+
+**One submit, three calls, no transaction:** `POST /api/events` → `POST /api/events/{id}/tiers`
+→ `PATCH /api/events/{id} {status:"PUBLISHED"}` (only if the Visibility chip says so). No server
+route does all three, and adding one would put a multi-write path beside the money path for a
+screen that runs once per event. What has to be right instead is the **failure semantics, which
+are asymmetric**:
+
+- **Call 1 fails** — nothing was created. Stay on the composer, render the message verbatim,
+  release `pending`.
+- **Call 2 or 3 fails** — the event *exists*. Navigate to `/dashboard/events/{id}` with the
+  reason toasted, and never release `pending`. Staying put invites a resubmit that earns the slug
+  409 and reads as "it never worked" when half of it did; the event page has `TierEditor` and
+  `PublishToggle` on it already, so that is where the fix is.
+
+**"Publish now" disables itself** when the rail is `UPI_VPA` and the org has no `collectionVpa`,
+rather than letting call 3 earn the 409. That cross-table invariant lives in
+`PATCH /api/events/[id]` and Postgres cannot express it, so the UI pre-empting it is the only
+place the *avoidance* is observable — `event-composer.spec.ts` asserts it.
+
+**Empty means the default, in both directions.** The Ticket price row reads "Free" at rest and
+the Capacity row reads "Unlimited", because an empty box *is* that default. One control per row,
+no mode toggle that can disagree with the value beside it. `TierEditor` follows the same rule for
+capacity, or an organizer learns it on create and is refused on edit.
+
+**"Unlimited" is a label over `UNLIMITED_CAPACITY` (1,000,000).** There is no unlimited in the
+schema — `quantityTotal` is a required non-nullable `Int` and `TicketType_quantity_check` backs
+the counters — and modelling a true absence would mean a nullable column, a migration relaxing
+that CHECK, and an audit of every read in `src/lib/inventory.ts`. So: no schema change, and two
+consequences to know rather than discover. It is exactly `tierBase.quantityTotal`'s Zod maximum,
+so an unlimited tier sits at the ceiling and cannot be raised. And **exports and the API report
+the number; only the UI says the word.**
+
+`isUnlimitedCapacity()` is a *floor* (`UNLIMITED_CAPACITY_FLOOR`, 100,000), not an equality
+test, and that is load-bearing: availability is `quantityTotal - held - sold`, so an unlimited
+tier stops equalling the sentinel the moment somebody buys a seat. An equality test renders
+"Unlimited" on the dashboard and "999,993 available" on `/e/[slug]` for the same tier — and only
+the public half is wrong, which is the half nobody on the team is looking at.
+
+**The visual label goes; the accessible label never does.** The composer is chromeless, and
+`composer-parts.tsx` is a deliberate variant of `form-parts.tsx` (DESIGN.md §4 carries the
+entry). Every row still renders a real `<Label htmlFor>` — `sr-only` on a chromeless row, drawn
+on an options row — wired through the *same* `fieldA11y()` the labelled forms use. The page's
+`<h1>` is `sr-only` for the same reason. `event-composer.spec.ts`'s first test asserts every
+control is reachable by `getByLabel`, and it is the thing standing between this design and a
+form nobody can fill in without a mouse. **This shape does not spread** to other dashboard
+forms; a settings screen read once a quarter earns nothing by hiding its labels.
+
+**No "Require approval" toggle**, despite the design being mimicked having one — nothing in the
+schema backs approval, and DESIGN.md §7.6 rules out shipping a control that does not work. Its
+row went to "How buyers pay". Public/Private became Draft/Publish now, which is the status
+transition this product actually has.
+
+The dates are a date box beside a time box, recombined by a private `joinDateTime` before
+`zonedInputToIso`. **That adds no time arithmetic** — `format.ts`'s two-pass offset correction
+stays the only implementation. The `.slice(0, 5)` in it is not tidying: an `<input type="time">`
+emits `HH:mm:ss` when a seconds step is in play, and `zonedInputToIso` returns `null` for
+anything longer, which surfaces as "That date could not be read" on a field filled in correctly.
+The prefilled window arrives as **ISO props computed in the page**, because a clock read anywhere
+in a client component is either a hydration mismatch or a `setState` in an effect (which the
+React compiler lint rejects outright).
+
 ### Branding uploads — the filename is not evidence
 
 An organizer sets `Organization.logoUrl` and `Event.bannerUrl` either by pasting a URL or by
@@ -753,8 +826,11 @@ the URL being replaced may already be live on a public page and an OpenGraph car
 `PUT /api/org`) and `POST /api/org/event-banner` (MANAGER, matching the event routes). Each floor
 is a literal first statement, so `grep -rn "requireRole" src/app/api/` still enumerates the
 authorization boundary. The banner route lives under `/api/org` rather than `/api/events/[id]`
-because **`event-form.tsx` is one component for create and edit**: on create the banner is chosen
-before the event row exists, so an id-scoped route is unusable in half the flow.
+because **the cover is chosen before the event row exists**: `event-composer.tsx` uploads it as
+the first thing on the create screen, so an id-scoped route is unusable in the half of the flow
+that matters most. (This used to say "`event-form.tsx` is one component for create and edit".
+The composer split those apart and made the argument *stronger*, not weaker — do not read the
+split as licence to move the route.)
 
 **Multipart is the first thing here that gets no CORS preflight.** Every other mutation sends
 `content-type: application/json`, which is a non-simple type a cross-origin page cannot post at
@@ -1248,6 +1324,7 @@ Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were o
 | Manual WhatsApp forward | `whatsapp-share.test.ts` (13), `whatsapp-forward.test.ts` (10) | **`order-delivery.spec.ts` (3)** — guards only |
 | Branding image upload | `blob.test.ts` | **`uploads.spec.ts` (6)** — unconfigured path only |
 | Registration `FILE` answers | `blob.test.ts` (73), `registration-uploads.test.ts` (27) | `registration-file.spec.ts` |
+| Event composer | `event-composer.test.ts` (8) | **`event-composer.spec.ts` (7)**, `dashboard.spec.ts` |
 
 Three rows are deliberately partial, and the reason is the same each time: the green path needs a
 credential this suite withholds on purpose. `uploads.spec.ts` cannot assert a successful upload
@@ -1383,7 +1460,7 @@ diagnosis.
 - **`/help` is not in the service worker's precache** (`public/sw.js` holds `/scan` and
   `/offline`). `src/app/offline/page.tsx` therefore carries no help link — it would be guaranteed
   dead for the one visitor who is certainly offline — and the e2e spec asserts the absence.
-- **Six things have exactly one definition, and each was extracted because a second copy
+- **Seven things have exactly one definition, and each was extracted because a second copy
   would drift silently.** Do not reimplement any of them locally:
   - `siteUrl()` / `unusableBaseUrl()` (`src/lib/site-url.ts`) — the guard that refuses to mail
     a `localhost` link. Every module that sends a link uses it: ticket delivery *and* transfer
@@ -1416,6 +1493,12 @@ diagnosis.
     `src/app/api/org/_upload.ts` until the attendee upload route became a third caller. The
     dangerous direction of a second copy here is not that it drifts loose — it is that it drifts
     *absent*, on the one route (`/api/checkout/upload`) with no session cookie to fall back on.
+  - `useMapPin()` (`src/components/dashboard/use-map-pin.ts`) — how a pasted Google Maps pin is
+    parsed, described and resolved. It was inline in `event-form.tsx` until `event-composer.tsx`
+    became a second caller. Its whole value is the *distinction* between a short link and a
+    string carrying no coordinates: those need opposite advice ("open it, then copy the address
+    bar" vs "paste a Maps link"), a second copy collapses them into one generic error the first
+    time somebody tidies it, and an organizer sent round that loop twice pins the wrong gate.
 - Styling is **Tailwind v4 only** — no CSS Modules, no CSS-in-JS, no inline `style` for
   anything themeable. Category colours are static class strings in a lookup map; a class built
   as `` `bg-cat-${slug}` `` is purged silently. See DESIGN.md.

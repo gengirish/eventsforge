@@ -47,7 +47,12 @@ type Props = {
   disabled?: boolean;
   /** Lets the parent block Save while bytes are in flight. */
   onUploadingChange?: (uploading: boolean) => void;
-  previewShape: "square" | "wide";
+  /**
+   * `"none"` suppresses the thumbnail below the controls, for a caller that renders the image
+   * itself at a size worth looking at — `event-composer.tsx` shows it as a full 16:7 cover well.
+   * Two previews of one value is not a second opinion, it is just noise.
+   */
+  previewShape: "square" | "wide" | "none";
 };
 
 export function ImageUploadField({
@@ -196,7 +201,7 @@ export function ImageUploadField({
           <p className="text-xs text-[var(--ink-muted)]">{status}</p>
         ) : null}
 
-        {value && !previewBroken ? (
+        {value && !previewBroken && previewShape !== "none" ? (
           /* The value is free text and may point at any organizer-hosted origin. `next/image`
              throws at request time on a hostname missing from next.config.ts →
              images.remotePatterns, which is the same failure `event-card.tsx` and

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { loadDashboard, loadEvent } from "@/components/dashboard/data";
-import { formatDateTime, formatEventWindow } from "@/components/format";
+import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
 import { EventForm } from "@/components/dashboard/event-form";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
@@ -93,7 +93,7 @@ export default async function EventPage({ params }: Props) {
             <div>
               <dt className="text-muted-foreground">Seats sold</dt>
               <dd className="tabular-nums">
-                {sold} of {capacity}
+                {sold} of {formatCapacity(capacity)}
               </dd>
             </div>
             <div>
@@ -108,11 +108,7 @@ export default async function EventPage({ params }: Props) {
 
       <ScannerPinCard event={event} />
 
-      <EventForm
-        event={event}
-        orgDefaultPaymentMode={state.org.defaultPaymentMode}
-        orgHasCollectionVpa={Boolean(state.org.collectionVpa)}
-      />
+      <EventForm event={event} orgHasCollectionVpa={Boolean(state.org.collectionVpa)} />
     </div>
   );
 }

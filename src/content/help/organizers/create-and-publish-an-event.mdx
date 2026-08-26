@@ -1,45 +1,73 @@
-{/* Sources: src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/app/dashboard/events/[id]/page.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts */}
+{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts */}
 
-An event starts as a draft. It is invisible to the public until you publish it, and it cannot be
-published until it has something to sell.
+Creating an event is one screen. You give it a name, a start and an end, a price and a capacity,
+and press one button — and what comes out is an event that already has something to sell.
 
-## Create the draft
+## Create it
 
-From **Events**, press **New event**. The fields worth pausing on:
+From **Events**, press **New event**.
 
 <Steps>
 <Step>
-**Summary** — one line, and it is what appears in listings and search results. Write it for
-someone who has never heard of the event.
+**Event name** — the big field at the top. Underneath it you will see the web address the event
+will get, `/e/something-like-this`, built from the name as you type. It is set once, when you
+create the event: renaming the event later does not change the address, so a link you have
+already shared keeps working.
 </Step>
 <Step>
-**Timezone** — the *venue's* own timezone. Every time you enter below is read in it, and every
-time an attendee sees is displayed in it. Get this right before you type the start time.
+**Start and end** — prefilled with the next half hour, and read in the timezone shown beside
+them. The end time matters more than it looks: tickets stay on sale until the event *ends*, not
+until it starts.
 </Step>
 <Step>
-**Starts and ends** — entered in the timezone you just picked. The end time matters more than it
-looks: tickets stay on sale until the event *ends*, not until it starts.
+**Timezone** — click the zone beside the dates to change it. It is the *venue's* own timezone,
+not yours. Every time you type is read in it, and every time an attendee sees is displayed in
+it, so set it before you set the times.
 </Step>
 <Step>
-**How buyers pay** — the payment rail for this event. It is seeded from your organization
-default and can differ per event. See
+**Ticket price** — leave it blank for a free event. Type a number in rupees for a paid one.
+</Step>
+<Step>
+**Capacity** — leave it blank for unlimited, or type the number of tickets you have.
+</Step>
+<Step>
+**How buyers pay** — the payment rail for this event. It starts from your organization default
+and can differ per event. See
 <HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" />.
 </Step>
 <Step>
-**Banner image** — upload a file or paste a URL. This is also the picture that appears when
-someone shares the event link. See
-<HelpLink to="organizers/branding-and-organization-settings" label="Branding and organization settings" />.
+**Cover image** — on the left. Upload a file or paste a URL. This is also the picture that
+appears when someone shares the event link. Until you add one you get a plain panel tinted by
+the category you picked — that is only a preview of this screen, not something attendees see.
+See <HelpLink to="organizers/branding-and-organization-settings" label="Branding and organization settings" />.
 </Step>
 </Steps>
 
-Saving creates a **draft**. Nothing is public yet.
+**Add event location** and **Add description** are folded away because neither is needed to
+create an event. Open them if you want them now; you can also add them later.
+
+Press **Create event**. You land on the event page, with one ticket type — called *General
+admission* — already there.
+
+## Draft or published
+
+The chip at the top right decides what happens when you press the button.
+
+- **Save as draft** — the default. The event exists, only you can see it, and you publish when
+  you are ready.
+- **Publish now** — creates it and makes it public in one go.
+
+**Publish now** greys itself out when the event is set to collect by direct UPI and your
+organization has no collection UPI id yet. That is not a bug: an event cannot sell to an address
+that has not been set. Add one under Settings, or switch the event to the Razorpay gateway. See
+<HelpLink to="organizers/getting-paid-to-your-upi-id" label="Getting paid to your own UPI id" />.
 
 ## The venue pin
 
-Below the venue name and address is an optional **Google Maps pin** field. It exists because a
-typed venue name is a search string — Google resolves "Artillery Centre" to whatever it decides
-that means, which is not always the gate your attendees should walk to. A pin gives them exact
-directions to the point you actually chose.
+Inside **Add event location**, below the venue name and address, is an optional **Google Maps
+pin** field. It exists because a typed venue name is a search string — Google resolves
+"Artillery Centre" to whatever it decides that means, which is not always the gate your
+attendees should walk to. A pin gives them exact directions to the point you actually chose.
 
 Paste a Google Maps link and it is read as you type, offline — no network call happens until you
 save the event. You can also type coordinates directly as `17.385, 78.486` (latitude, then
@@ -53,11 +81,16 @@ there is no need to open it yourself and copy the full address first.
 
 Leave the pin empty and the address text is used instead — less precise, but it still works.
 
-## Add at least one ticket type
+## More ticket types, and everything else
 
-Open the event and use the ticket types panel. An event with no ticket types cannot be published
-— there would be nothing for a visitor to buy. Full detail in
+The event page carries the full set. **Event details** at the bottom has the fields the create
+screen leaves out — summary, city, venue address, and the rest — and the ticket types panel is
+where you add a second tier, set a sales window, or change the capacity. Full detail in
 <HelpLink to="organizers/ticket-types-and-capacity" label="Ticket types and capacity" />.
+
+An event with **no** ticket types cannot be published — there would be nothing for a visitor to
+buy. Creating one through this screen always gives you one, so you only meet that message if you
+archive the last one.
 
 <Callout tone="note" title="Some events ask extra questions at checkout">
 Beyond name, email and phone, an event can collect extra details from buyers — a t-shirt size, a
@@ -65,15 +98,14 @@ dietary note, an emergency contact. There is **no screen to set these up yoursel
 event needs them, get in touch and we will configure them for you.
 </Callout>
 
-## Publish
+## Publishing later
 
 Press **Publish event** in the top right of the event page. Two things can stop it, and the page
 tells you which:
 
 - **"Add at least one ticket type before publishing."** — exactly what it says.
-- **A missing collection UPI id** — only on the direct-UPI rail. An event cannot sell to a UPI
-  address that has not been set. See
-  <HelpLink to="organizers/getting-paid-to-your-upi-id" label="Getting paid to your own UPI id" />.
+- **A missing collection UPI id** — only on the direct-UPI rail, and the same refusal the
+  **Publish now** chip pre-empts on the create screen.
 
 Once published, the status card shows the public URL — `/e/your-event-slug`. That is the link to
 share.

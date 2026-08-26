@@ -150,32 +150,56 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   // Billing and Settings are owner-only links; this account is the OWNER it just created.
   await expect(page.getByRole("link", { name: "Billing" })).toBeVisible();
 
-  // ── 3. Create the event ─────────────────────────────────────────────────────────────────
+  // ── 3. Create the event, in the composer ────────────────────────────────────────────────
+  //
+  // One screen, one submit, and it creates the first ticket type too — see
+  // `event-composer.tsx`. The composer itself is covered in `event-composer.spec.ts`; what this
+  // walkthrough asserts is that a brand-new organizer can get from an empty console to a
+  // published, sellable event without leaving the happy path.
   await page.getByRole("link", { name: /create your first event/i }).click();
 
   const eventForm = page.getByRole("form", { name: "New event" });
   await expect(eventForm).toBeVisible();
-  await eventForm.getByLabel(/^Title/).fill(`Phase One UI Summit ${TAG}`);
-  await eventForm.getByLabel(/^Summary/).fill("Gate verification, through the console");
-  await eventForm.getByLabel(/^Category/).selectOption("TECH");
-  await eventForm.getByLabel(/^City/).selectOption("bengaluru");
-  await eventForm.getByLabel(/^Venue$/).fill("Verification Hall");
-  await eventForm.getByLabel(/^Starts/).fill(localInput(21, 9, 30));
-  await eventForm.getByLabel(/^Ends/).fill(localInput(21, 17, 0));
+  await eventForm.getByLabel("Title").fill(`Phase One UI Summit ${TAG}`);
+
+  // The date and time boxes arrive prefilled with the next half hour. Overwritten here anyway,
+  // because a walkthrough that leans on "now" is a walkthrough that behaves differently at
+  // 23:55 — `localInput` pins a date three weeks out.
+  const [startDate, startTime] = localInput(21, 9, 30).split("T");
+  const [endDate, endTime] = localInput(21, 17, 0).split("T");
+  await eventForm.getByLabel("Start date").fill(startDate);
+  await eventForm.getByLabel("Start time").fill(startTime);
+  await eventForm.getByLabel("End date").fill(endDate);
+  await eventForm.getByLabel("End time").fill(endTime);
+
+  await eventForm.getByLabel("Category").selectOption("TECH");
+
+  // Venue and city live behind a disclosure, because neither is required to create an event.
+  await eventForm.getByRole("button", { name: "Add event location" }).click();
+  await eventForm.getByLabel("Venue", { exact: true }).fill("Verification Hall");
+  // `exact` matters: an unanchored "City" also matches the **Capa**cit**y** row.
+  await eventForm.getByLabel("City", { exact: true }).selectOption("bengaluru");
+
+  await eventForm.getByRole("button", { name: "Add description" }).click();
+  await eventForm.getByLabel("Summary", { exact: true }).fill("Gate verification, through the console");
+
+  // The first tier, in the same submit. Rupees in the box; `rupeesToPaise` is the conversion.
+  await eventForm.getByLabel("Ticket price").fill("1499");
+  await eventForm.getByLabel("Capacity").fill("100");
 
   // **The rail has to be chosen, and the gateway is the only one this walkthrough can publish
-  // on.** The form defaults to `Organization.defaultPaymentMode`, which is `UPI_VPA` for the org
-  // bootstrapped two steps above — and a `UPI_VPA` event whose org has no `collectionVpa` is
+  // on.** The composer defaults to `Organization.defaultPaymentMode`, which is `UPI_VPA` for the
+  // org bootstrapped two steps above — and a `UPI_VPA` event whose org has no `collectionVpa` is
   // refused at publish time (a cross-table invariant Postgres cannot express, enforced in
-  // `PATCH /api/events/[id]`). That refusal is correct and is covered on its own in
-  // `upi.spec.ts`; here it would only stop a console happy-path walkthrough that predates the
-  // rail from ever reaching step 6.
-  await eventForm.getByLabel(/^How buyers pay/).selectOption("GATEWAY");
+  // `PATCH /api/events/[id]`). That refusal is correct, is covered in `upi.spec.ts`, and is
+  // pre-empted by the composer's own Visibility row in `event-composer.spec.ts`; here it would
+  // only stop a console happy-path walkthrough from ever reaching step 6.
+  await eventForm.getByLabel("How buyers pay").selectOption("GATEWAY");
 
-  await eventForm.getByRole("button", { name: "Create draft event" }).click();
+  await eventForm.getByRole("button", { name: "Create event" }).click();
 
   // **`new` must be excluded, or this assertion passes without waiting for anything.**
-  // The create form itself lives at `/dashboard/events/new`, and `new` matches `[a-z0-9]+` — so
+  // The create screen itself lives at `/dashboard/events/new`, and `new` matches `[a-z0-9]+` — so
   // the un-negated pattern was satisfied by the page the click started on. The test then raced
   // ahead to the next locator while the POST was still in flight, and a submit that merely took
   // longer than 10s (a cold compile of `POST /api/events`) surfaced as "Draft badge missing",
@@ -183,18 +207,28 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   await expect(page).toHaveURL(/\/dashboard\/events\/(?!new$)[a-z0-9]+$/i, { timeout: 60_000 });
   await expect(page.getByText("Draft", { exact: true })).toBeVisible();
 
+  // It arrived with something to sell. 1499 typed → 149900 stored → ₹1,499.00 rendered.
+  await expect(page.getByText("General admission")).toBeVisible();
+  await expect(page.getByText("₹1,499.00")).toBeVisible();
+
   // ── 4. Publishing with no ticket types is refused, and says why ──────────────────────────
+  //
+  // The composer always creates one, so this state is no longer reachable by creating an event —
+  // it is reached by archiving the last tier. The guard is real (`PATCH /api/events/[id]` counts
+  // active tiers and 409s) and losing its only coverage because the create flow got better would
+  // be a poor trade, so the walkthrough steps into the state deliberately and steps back out.
+  await page.getByRole("button", { name: "Archive" }).first().click();
+  await expect(page.getByText("This event cannot be published yet")).toBeVisible();
+
   await page.getByRole("button", { name: "Publish event" }).click();
   await expect(
     page.getByText("Add at least one ticket type before publishing")
   ).toBeVisible();
 
-  // ── 5. Two tiers ────────────────────────────────────────────────────────────────────────
-  await addTier(page, { name: "Early Bird", price: "1499", capacity: "100", max: "4" });
-  await expect(page.getByText("Early Bird")).toBeVisible();
-  // Rupees in, paise out, rendered back as rupees: 1499 typed → 149900 stored → ₹1,499.00.
-  await expect(page.getByText("₹1,499.00")).toBeVisible();
+  await page.getByRole("button", { name: "Restore" }).first().click();
+  await expect(page.getByText("This event cannot be published yet")).toBeHidden();
 
+  // ── 5. A second tier, added on the event page ───────────────────────────────────────────
   await addTier(page, { name: "General", price: "2499.50", capacity: "250" });
   await expect(page.getByText("₹2,499.50")).toBeVisible();
 
@@ -238,7 +272,7 @@ test("reducing a tier below what is already sold is refused with the real number
 
     await prisma.$executeRaw`
       UPDATE "TicketType" SET "quantitySold" = 30, "quantityHeld" = 5
-      WHERE "eventId" = ${eventId} AND name = 'Early Bird'`;
+      WHERE "eventId" = ${eventId} AND name = 'General admission'`;
   } finally {
     await prisma.$disconnect();
   }
@@ -246,7 +280,7 @@ test("reducing a tier below what is already sold is refused with the real number
   await page.goto(`/dashboard/events/${eventId}`);
   await page.getByRole("button", { name: "Edit" }).first().click();
 
-  const form = page.getByRole("form", { name: /Edit ticket type Early Bird/ });
+  const form = page.getByRole("form", { name: /Edit ticket type General admission/ });
   await expect(form).toBeVisible();
   await form.getByLabel(/^Capacity/).fill("20");
   await form.getByRole("button", { name: "Save ticket type" }).click();

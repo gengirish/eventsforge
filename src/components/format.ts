@@ -1,4 +1,4 @@
-import { LOCALE } from "@/lib/constants";
+import { LOCALE, UNLIMITED_CAPACITY_FLOOR } from "@/lib/constants";
 
 /**
  * Money and date formatting for the dashboard.
@@ -266,3 +266,26 @@ export function zonedInputToIso(value: string, timeZone: string): string | null 
   guess = wallClock - zoneOffsetMs(new Date(guess), timeZone);
   return new Date(guess).toISOString();
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Capacity
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Whether a capacity or availability count should read as "Unlimited".
+ *
+ * One predicate, used by every surface that renders a seat count — the tier editor, the event
+ * page's status card, the dashboard list, and the public tier picker. A second copy is how the
+ * dashboard ends up saying "Unlimited" while `/e/[slug]` says "999,993 available" about the
+ * same tier. See `UNLIMITED_CAPACITY` for why this is a floor and not an equality test.
+ */
+export function isUnlimitedCapacity(n: number): boolean {
+  return n >= UNLIMITED_CAPACITY_FLOOR;
+}
+
+/** A capacity for display — "Unlimited", or "1,00,000" in `en-IN`. Never feed this back in. */
+export function formatCapacity(n: number): string {
+  return isUnlimitedCapacity(n) ? "Unlimited" : capacityFormatter.format(n);
+}
+
+const capacityFormatter = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
