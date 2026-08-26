@@ -1,12 +1,13 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import type { AnswerIssue, FormFieldDef } from "@/lib/registration-forms";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { hasPendingFiles, resolvePendingFiles } from "@/components/public/registration-file-upload";
 import { Button } from "@/components/ui/button";
+import { useErrorFocus } from "@/components/use-error-focus";
 import { Input } from "@/components/ui/input";
 import type { ApiResponse } from "@/lib/api-response";
 import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
@@ -49,6 +50,10 @@ export function ClaimForm({
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [issues, setIssues] = useState<AnswerIssue[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** Announced *and* focused — see `useErrorFocus`. Matters most on the transfer claim page — the recipient is a stranger to this product and this is the only
+   * screen they will ever see of it. */
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(errorRef, error);
   /** The phone box's own message, from `optionalPhoneSchema` — the same schema
    *  `transferClaimSchema` uses server-side, so the two cannot disagree. */
   const [phoneError, setPhoneError] = useState<string | null>(null);
@@ -230,8 +235,10 @@ export function ClaimForm({
 
       {error ? (
         <p
+          ref={errorRef}
           role="alert"
-          className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm"
+          tabIndex={-1}
+          className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm focus-visible:outline-none"
         >
           {error}
         </p>

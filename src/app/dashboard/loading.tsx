@@ -1,4 +1,4 @@
-import { TableSkeleton } from "@/components/dashboard/states";
+import { PageSkeleton, TableSkeleton } from "@/components/dashboard/states";
 
 /**
  * Shown while the server component resolves the session and reads the org's events. Required,
@@ -6,12 +6,8 @@ import { TableSkeleton } from "@/components/dashboard/states";
  */
 export default function DashboardLoading() {
   return (
-    <div className="space-y-6">
-      <p className="sr-only" role="status">
-        Loading…
-      </p>
-      <div aria-hidden="true" className="h-9 w-48 animate-pulse rounded-lg bg-muted" />
+    <PageSkeleton label="Loading events…">
       <TableSkeleton />
-    </div>
+    </PageSkeleton>
   );
 }

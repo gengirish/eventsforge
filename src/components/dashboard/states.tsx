@@ -103,6 +103,56 @@ export function ErrorPanel({ title, detail }: { title: string; detail?: string }
   );
 }
 
+/**
+ * The frame every `loading.tsx` shares.
+ *
+ * Extracted because there were four of these and each had improvised its own heading bar,
+ * status wording and rounding — a fifth copy is how the set drifts. The status line is the
+ * only part assistive tech sees: the bars themselves are `aria-hidden`, because announcing
+ * six grey rectangles is worse than announcing nothing.
+ *
+ * `role="status"` rather than `role="alert"` — a page that is loading is not a problem, and a
+ * polite live region does not interrupt what the reader is already hearing.
+ */
+export function PageSkeleton({
+  label,
+  headingWidth = "w-48",
+  children,
+}: {
+  /** What is loading, in the reader's words: "Loading orders…", not "Loading…". */
+  label: string;
+  /** Roughly the width of the `PageHeader` title this stands in for, so the swap does not jump. */
+  headingWidth?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="space-y-6">
+      <p className="sr-only" role="status">
+        {label}
+      </p>
+      <div
+        aria-hidden="true"
+        className={`h-9 animate-pulse rounded-[var(--radius-base)] bg-[var(--surface-sunk)] ${headingWidth}`}
+      />
+      {children}
+    </div>
+  );
+}
+
+/**
+ * A rectangular stand-in for a card or panel. Sized by the caller, because the whole point is
+ * to reserve the space the real thing will take — a placeholder of the wrong height trades one
+ * layout shift for another (Core Web Vitals: CLS).
+ */
+export function PanelSkeleton({ className = "h-64" }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`animate-pulse rounded-[var(--radius-lg)] bg-[var(--surface-sunk)] ${className}`}
+    />
+  );
+}
+
 /** Skeleton for a `loading.tsx`. Purely decorative, so it is hidden from assistive tech. */
 export function TableSkeleton({ rows = 4 }: { rows?: number }) {
   return (

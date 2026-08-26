@@ -339,7 +339,7 @@ function TierForm({
       <label className="flex items-start gap-3 rounded-[var(--radius-base)] border border-[var(--line)] p-3">
         <input
           type="checkbox"
-          className="mt-1 size-4 accent-[var(--accent)]"
+          className="mt-1 size-4 accent-[var(--violet-glow)]"
           checked={draft.includesMeal}
           onChange={(e) => set("includesMeal", e.target.checked)}
           disabled={pending}

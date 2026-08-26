@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { PaymentMode } from "@prisma/client";
 import type { FormFieldDef } from "@/lib/registration-forms";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { FieldInput, Labelled } from "@/components/public/registration-fields";
+import { useErrorFocus } from "@/components/use-error-focus";
 import { hasPendingFiles, resolvePendingFiles } from "@/components/public/registration-file-upload";
 import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
@@ -135,6 +136,14 @@ export function CheckoutForm({
   }, [paymentMode, unitPricePaise]);
   const [step, setStep] = useState<Step>("details");
   const [error, setError] = useState<string | null>(null);
+
+  /**
+   * Announced *and* focused. This is the longest form on the public surface — per-ticket
+   * questions for every seat — so a hold failure or a sold-out 409 can render well below the
+   * fold of what the buyer is looking at, above a button that has just stopped spinning.
+   */
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(errorRef, error);
   const [reference, setReference] = useState<string | null>(null);
   /** The tickets the confirm response just handed back, so this screen can give the buyer their
    *  ticket rather than only promising an email. */
@@ -648,8 +657,10 @@ export function CheckoutForm({
 
       {error ? (
         <p
+          ref={errorRef}
           role="alert"
-          className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm text-[var(--ink)]"
+          tabIndex={-1}
+          className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm text-[var(--ink)] focus-visible:outline-none"
         >
           {error}
         </p>

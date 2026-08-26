@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { AlertTriangle, ExternalLink, Loader2 } from "lucide-react";
 import { formatDateTime, formatPaise, zoneLabel } from "@/components/format";
 import { Labelled } from "@/components/public/registration-fields";
 import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
+import { useErrorFocus } from "@/components/use-error-focus";
 import { Input } from "@/components/ui/input";
 import { normalizeUtr } from "@/lib/upi";
 import { HelpLink } from "@/components/help/help-link";
@@ -188,6 +189,14 @@ export function UpiCheckoutPanel({
   const [utrInput, setUtrInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /**
+   * Announced *and* focused — see `useErrorFocus`. This is the rail with no callback: a
+   * rejected UTR is the buyer's only signal that the twelve digits they copied out of a bank
+   * app did not land, and it renders under a field they have already scrolled past.
+   */
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(errorRef, error);
   const [claim, setClaim] = useState<UpiClaimSuccess | null>(null);
 
   const normalized = normalizeUtr(utrInput);
@@ -370,8 +379,10 @@ export function UpiCheckoutPanel({
 
         {error ? (
           <p
+            ref={errorRef}
             role="alert"
-            className="flex gap-2 rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm"
+            tabIndex={-1}
+            className="flex gap-2 rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm focus-visible:outline-none"
           >
             <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--critical)]" />
             <span>{error}</span>

@@ -196,8 +196,13 @@ will disappear.
 9. **Don't** style long-form content with ad-hoc classes. `/help` is the only prose surface in
    the product, it uses `.prose prose-forge`, and nothing else uses `prose` at all — see §10.
 
-10. **Do** respect `prefers-reduced-motion` — the lift-and-glow is the only motion and must be
-   removable.
+10. **Do** respect `prefers-reduced-motion` — and note that the lift-and-glow is the only motion
+   this system *designed*, not the only motion that ships. Two more arrive with the component
+   layer and are covered explicitly in `globals.css`: `animate-pulse` on skeletons loses the
+   throb and keeps the shape (the placeholder is reserving height, which is structure), and
+   `animate-spin` on the busy indicator only slows down. The spinner stays because it is the
+   only thing saying a request is in flight — that is information, and WCAG 2.3.3 asks for
+   non-essential motion. A third animation added later is not covered until it is added there.
 
 ## 8. Responsive Behaviour
 
@@ -288,6 +293,24 @@ and slate-grey body text as the only symptom.
   `--forge` `#f59e0b` that two of them read as competing signatures.
 - Numbers in prose are marked `<Num>` (which sets `.numeric`), per §7 rule 3. Nothing automatic —
   a rule matching digits would set dates and version numbers in mono mid-sentence.
+
+---
+
+## 11. The 404
+
+Three routes answer a 404 in their own words, because the copy has to be careful about what it
+confirms: `/e/[slug]` and `/t/[token]` must not distinguish "never existed" from "draft" or
+"revoked" (that is how an unannounced launch, or a guessed bearer token, gets confirmed), and
+`/dashboard` must not distinguish "deleted" from "belongs to another organization".
+
+Everything else lands on the root `not-found.tsx`, and that page is not an edge case. Two of the
+routes reaching it are *routine*: a `/transfer/[claimToken]` link stops resolving the moment the
+recipient claims it, and a `/refund/[token]` link has a 14-day life. Both were sent to somebody
+who expected them to work, so the page says the one thing true of every route above — the link
+did not resolve — and offers a way out for the attendee and the organizer alike.
+
+Without that file Next serves its own: unstyled, product-less, next-step-less. It is the same
+gap `error.tsx` was written to close, one status code over.
 
 ---
 

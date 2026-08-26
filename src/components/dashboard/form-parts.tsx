@@ -1,10 +1,11 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { CircleAlert, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { HelpLink } from "@/components/help/help-link";
+import { useErrorFocus } from "@/components/use-error-focus";
 import type { HelpArticleId } from "@/lib/help/registry";
 import { cn } from "@/lib/utils";
 
@@ -129,13 +130,32 @@ export function SelectInput({
 /**
  * Form-level failure. `role="alert"` so the message is announced the moment it appears — a
  * 409 that only a sighted user notices is a 409 nobody acts on.
+ *
+ * **It also takes focus, and that is the half that was missing.** Announcing is not the same as
+ * arriving: a reader who pressed Save is left wherever the submit button was, hears a sentence,
+ * and then has to hunt for what it referred to. Worse for a sighted keyboard user, who gets no
+ * announcement at all — on the long forms in this console (`org-form`, `event-form`, the
+ * composer) the banner can render a full screen above the button that was just pressed, so the
+ * only signal that anything happened is a button that stopped spinning.
+ *
+ * Focusing the container fixes both at once: it scrolls the message into view, and it puts the
+ * next Tab in the form rather than after it. `tabIndex={-1}` makes it focusable without adding
+ * a stop to the tab order, so nothing changes for anyone who never hits an error.
+ *
+ * Focus moves only when the *message* changes — see `useErrorFocus`, which is shared with the
+ * public surface so the console and checkout cannot drift apart on this.
  */
 export function FormError({ message }: { message: string | null }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useErrorFocus(ref, message);
+
   if (!message) return null;
   return (
     <div
+      ref={ref}
       role="alert"
-      className="flex gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+      tabIndex={-1}
+      className="flex scroll-mt-6 gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm focus-visible:ring-3 focus-visible:ring-destructive/40 focus-visible:outline-none"
     >
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
       <p>{message}</p>

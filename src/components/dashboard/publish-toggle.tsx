@@ -69,6 +69,17 @@ export function PublishToggle({ event }: { event: EventDto }) {
           "Publish event"
         )}
       </Button>
+      {/*
+        A disabled control with no reason attached is the thing this codebase keeps refusing to
+        ship, and until the danger zone grew a Cancel button this state was unreachable, so the
+        omission cost nothing. It is reachable now: say what happened and where the way back is.
+      */}
+      {event.status === "CANCELLED" ? (
+        <p className="text-xs text-[var(--ink-muted)]">
+          A cancelled event cannot be published. Reopen it as a draft first — at the bottom of
+          this page.
+        </p>
+      ) : null}
       <FormError message={error} />
       {/*
         Shown only alongside a refusal. The two things that block a publish — no ticket type, and

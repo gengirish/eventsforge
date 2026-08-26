@@ -547,4 +547,28 @@
   .lift:active {
     transform: none;
   }
+
+  /*
+   * The lift is the only motion this product *designed*; these two arrived with the component
+   * layer and were never covered, which meant a reader who asked for less motion still got a
+   * full-width skeleton throbbing at 2Hz on every dashboard route.
+   *
+   * The skeleton keeps its shape and loses the pulse — the placeholder is doing structural
+   * work (reserving height so the swap does not shift the page), and only the throb is
+   * decoration. It is dimmed instead, so it still reads as "not the real thing yet".
+   */
+  .animate-pulse {
+    animation: none;
+    opacity: 0.65;
+  }
+
+  /*
+   * The spinner stays. It is the only thing on screen saying a request is still in flight, and
+   * removing it would leave a disabled button with no explanation — that is information, not
+   * decoration, and WCAG 2.3.3 asks for non-essential motion. What it loses is the pace: at
+   * 1s it reads as urgency, at 2.4s as patience, and nothing about the meaning changes.
+   */
+  .animate-spin {
+    animation-duration: 2.4s;
+  }
 }

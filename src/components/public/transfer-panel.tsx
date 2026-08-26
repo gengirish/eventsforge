@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useErrorFocus } from "@/components/use-error-focus";
 import { Input } from "@/components/ui/input";
 import { Labelled } from "@/components/public/registration-fields";
 import type { ApiResponse } from "@/lib/api-response";
@@ -44,6 +45,9 @@ export function TransferPanel({
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Announced *and* focused — see `useErrorFocus`. */
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(errorRef, error);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
 
@@ -185,7 +189,16 @@ export function TransferPanel({
       )}
 
       {warning ? <p className="text-sm text-[var(--warning)]">{warning}</p> : null}
-      {error ? <p role="alert" className="text-sm text-[var(--critical)]">{error}</p> : null}
+      {error ? (
+        <p
+          ref={errorRef}
+          role="alert"
+          tabIndex={-1}
+          className="text-sm font-medium text-[var(--critical)] focus-visible:outline-none"
+        >
+          {error}
+        </p>
+      ) : null}
     </section>
   );
 }

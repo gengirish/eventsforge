@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, ScanLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useErrorFocus } from "@/components/use-error-focus";
 import { Input } from "@/components/ui/input";
 import { clearSession, isExpired, loadSession, saveSession } from "@/components/scan/session";
 import { HelpLink } from "@/components/help/help-link";
@@ -24,6 +25,9 @@ export function ScannerLogin() {
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Announced *and* focused — see `useErrorFocus`. Matters most on a wrong PIN at a venue door, on a phone, with a queue forming. */
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(errorRef, error);
   const [checking, setChecking] = useState(true);
 
   useEffect(() => {
@@ -167,8 +171,10 @@ export function ScannerLogin() {
 
           {error ? (
             <p
+              ref={errorRef}
               role="alert"
-              className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_88%)] px-4 py-3 text-sm"
+              tabIndex={-1}
+              className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_88%)] px-4 py-3 text-sm focus-visible:outline-none"
             >
               {error}
             </p>

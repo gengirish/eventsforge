@@ -47,7 +47,7 @@ export default function PublicError({
   }, [error]);
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-lg flex-col justify-center gap-6 px-5 py-16 sm:px-8">
+    <div className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center gap-6 px-5 py-16 sm:px-8">
       <p className="label-caps text-[var(--ink-muted)]">EventsForge</p>
 
       <div className="space-y-3">

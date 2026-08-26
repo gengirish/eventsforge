@@ -1,8 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { formatPaise } from "@/components/format";
 import { HelpLink } from "@/components/help/help-link";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useErrorFocus } from "@/components/use-error-focus";
 
 /**
  * The buyer names the UPI address their refund should go to.
@@ -14,6 +18,18 @@ import { HelpLink } from "@/components/help/help-link";
  * Submit-once is enforced by the server (`submitBuyerVpa()` is a conditional UPDATE on
  * `buyerVpa IS NULL`), not by this component's state. The disabled button is a courtesy; the
  * guarantee is in Postgres.
+ *
+ * **This file was the last one left on the pre-rework design system, and it did not fail
+ * loudly.** It addressed `--accent`, `--on-accent` and `--danger`, none of which exist in
+ * `globals.css` — an undefined custom property in `background-color` is invalid at
+ * computed-value time, so the submit button resolved to a *transparent* fill with the
+ * near-black `#0b0f19` fallback as its label. About 1.05:1 against the canvas: the only
+ * control on a page where a buyer types where their money should go was, in effect, not drawn.
+ * Neither control carried a focus ring either, and both sat under the 44px minimum.
+ *
+ * It is built out of `Button` and `Input` now rather than restyled by hand, which is the point:
+ * the primitives carry the geometry, the focus ring and the iOS `text-base` rule, so this
+ * screen cannot drift off the system again on its own.
  */
 
 type Props = {
@@ -27,6 +43,10 @@ export function RefundVpaForm({ claimToken, amountPaise, organizationName }: Pro
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+
+  /** Announced *and* focused — `role="alert"` reaches a screen reader and reaches nobody else. */
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(errorRef, error);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -73,41 +93,60 @@ export function RefundVpaForm({ claimToken, amountPaise, organizationName }: Pro
 
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
-      <div className="space-y-1">
-        <label htmlFor="refund-vpa" className="block text-sm font-medium">
+      <div className="space-y-1.5">
+        <label htmlFor="refund-vpa" className="block text-sm font-semibold">
           Your UPI ID
         </label>
-        <input
+        <Input
           id="refund-vpa"
           name="vpa"
           value={vpa}
           onChange={(e) => setVpa(e.target.value)}
           placeholder="name@bank"
+          // A VPA is typed once, from memory, on a phone. Autocorrect and autocapitalisation
+          // are the two things most likely to silently corrupt it.
           autoComplete="off"
           autoCapitalize="none"
+          autoCorrect="off"
           spellCheck={false}
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? "refund-vpa-error" : "refund-vpa-hint"}
-          className="w-full rounded-[var(--radius-base)] border border-[var(--line)] bg-transparent px-3 py-2 font-mono"
+          aria-describedby={error ? "refund-vpa-hint refund-vpa-error" : "refund-vpa-hint"}
+          className="font-mono"
         />
         <p id="refund-vpa-hint" className="text-sm text-[var(--ink-muted)]">
           The UPI ID you use to receive money — it looks like <code>name@bank</code>. Check it
           carefully: UPI transfers cannot be recalled once sent.
         </p>
         {error ? (
-          <p id="refund-vpa-error" role="alert" className="text-sm text-[var(--danger,#f87171)]">
+          <p
+            ref={errorRef}
+            id="refund-vpa-error"
+            role="alert"
+            tabIndex={-1}
+            className="text-sm font-medium text-[var(--critical)] focus-visible:outline-none"
+          >
             {error}
           </p>
         ) : null}
       </div>
 
-      <button
+      <Button
         type="submit"
+        variant="default"
+        size="lg"
+        className="w-full"
         disabled={busy || vpa.trim() === ""}
-        className="w-full rounded-[var(--radius-base)] bg-[var(--accent)] px-4 py-2 font-semibold text-[var(--on-accent,#0b0f19)] disabled:opacity-50"
+        aria-busy={busy}
       >
-        {busy ? "Saving…" : "Send this to the organizer"}
-      </button>
+        {busy ? (
+          <>
+            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+            Saving&hellip;
+          </>
+        ) : (
+          "Send this to the organizer"
+        )}
+      </Button>
 
       <p className="text-sm text-[var(--ink-muted)]">
         This tells {organizationName} where to send your money. It does not transfer anything on
