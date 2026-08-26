@@ -29,7 +29,16 @@ let orgId = "";
 let ownerId = "";
 let scannerId = "";
 
-test.describe.configure({ mode: "serial" });
+/**
+ * 120s per test, because 30s is not enough and the way it failed was misleading.
+ *
+ * Several assertions below wait on a navigation that only happens after **three** sequential API
+ * calls, and say so with `toHaveURL(…, { timeout: 60_000 })`. That 60s was unreachable: a test
+ * gets 30s by default, and the test timeout wins over any expectation inside it. On a cold
+ * Turbopack cache the run died at 30s reporting `chrome-error://chromewebdata/` — which reads as
+ * a broken page rather than as an expectation that was never allowed to finish waiting.
+ */
+test.describe.configure({ mode: "serial", timeout: 120_000 });
 test.skip(!hasDatabase, "DATABASE_URL is not set");
 
 /**
@@ -56,7 +65,12 @@ async function warmRoutes(baseURL: string): Promise<void> {
     label: string,
     send: () => Promise<{ headers(): Record<string, string> }>
   ): Promise<void> {
-    for (let attempt = 0; attempt < 40; attempt++) {
+    // 120 × 500ms = 60s per route. `registration-file.spec.ts` uses 40 (20s) and gets away with
+    // it; this file does not, because `POST /api/events` pulls in the checkout and inventory
+    // modules and is genuinely slow to produce on a cold Turbopack cache — one that any edit to
+    // `globals.css` is enough to invalidate. At 20s the guard fired on the *first* route and
+    // reported "the dev server is not ready", which is true but reads like a broken route.
+    for (let attempt = 0; attempt < 120; attempt++) {
       const res = await send().catch(() => null);
       if ((res?.headers()["content-type"] ?? "").includes("application/json")) return;
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -65,7 +79,21 @@ async function warmRoutes(baseURL: string): Promise<void> {
   }
 
   try {
-    await ctx.get("/dashboard/events/new").catch(() => null);
+    /**
+     * The page, warmed with the same discipline as the routes below.
+     *
+     * `await ctx.get(...).catch(() => null)` was not enough and the failure was well disguised:
+     * the request carries its own 30s ceiling, a cold compile of this page can exceed it, the
+     * rejection is swallowed by the `catch`, and the warm-up moves on satisfied. The first test
+     * then calls `page.goto` against a page still being produced and dies on *its* 30s timeout,
+     * reporting a navigation failure for a page that is merely slow the first time.
+     */
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const res = await ctx
+        .get("/dashboard/events/new", { timeout: 30_000 })
+        .catch(() => null);
+      if (res?.ok()) break;
+    }
     // An empty body is a 400 from the handler — JSON, and therefore proof it compiled and ran.
     await apiIsRouted("POST /api/events", () => ctx.post("/api/events", { data: {} }));
     await apiIsRouted("POST /api/events/[id]/tiers", () =>
@@ -81,6 +109,12 @@ async function warmRoutes(baseURL: string): Promise<void> {
 
 test.beforeAll(async ({ baseURL }) => {
   if (!hasDatabase) return;
+
+  // A hook gets 30s by default, and `warmRoutes` can legitimately need more than twice that: it
+  // polls up to 20s **per route** across three of them, which is the point of it. On a cold
+  // Turbopack cache that ceiling is reachable, and when it is hit the failure reads as "beforeAll
+  // timeout" with no mention of the compile it was waiting on.
+  test.setTimeout(360_000);
 
   const seeded = await seedOrg({
     tag: TAG,
@@ -172,6 +206,80 @@ test("every control is reachable by its label, visible or not", async ({ page })
   await form.getByRole("button", { name: "Add description" }).click();
   await expect(form.getByLabel("Summary", { exact: true })).toBeVisible();
   await expect(form.getByLabel("Description", { exact: true })).toBeVisible();
+});
+
+/**
+ * The open dropdown of a native `<select>` must be readable.
+ *
+ * Chromium renders that popup on a **white** base as soon as the author sets any
+ * `background-color` on the control — `transparent` included — regardless of `color-scheme:
+ * dark`. Every select in this product is `bg-transparent`, so the options inherited `--ink`
+ * (#e5e7eb) and rendered near-white on white. Only the highlighted row was legible, because the
+ * OS paints its own selection colour behind that one.
+ *
+ * Asserted as **contrast**, not as a colour literal: a test pinning `rgb(17, 24, 39)` passes
+ * for the wrong reason the day someone retunes `--surface`, and fails for no reason the day
+ * someone nudges it. What must stay true is that the two are far enough apart to read.
+ *
+ * Playwright cannot screenshot a native popup — it is an OS window, not part of the page — so
+ * the computed style is the only thing reachable from here, and it is exactly the thing that
+ * was wrong. This lives in the composer's spec for convenience; the rule it guards is in
+ * `@layer base` and covers `SelectInput` and every other select in the dashboard too.
+ */
+test("dropdown options are readable, not near-white on white", async ({ page }) => {
+  await openComposer(page);
+  const option = composer(page)
+    .getByLabel("How buyers pay", { exact: true })
+    .locator("option")
+    .first();
+
+  /**
+   * Converted to sRGB **in the browser, through a canvas**, rather than by parsing the computed
+   * string here.
+   *
+   * These tokens are authored in `oklch()`, and Chrome serializes `getComputedStyle().color` for
+   * them as `lab(…)`. A regex that assumes `rgb(r, g, b)` reads L\* as a red channel and reports
+   * a contrast of 1.43 for a pairing that is actually near-white on near-black — which is how
+   * this assertion first failed against a fix that was working perfectly. `ctx.fillStyle` accepts
+   * any CSS colour and `getImageData` hands back real sRGB bytes, so the conversion is the
+   * browser's own and stays correct whatever colour space the tokens move to next.
+   */
+  const { color, background, raw } = await option.evaluate((el) => {
+    const s = getComputedStyle(el);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext("2d")!;
+    const toRgb = (css: string): [number, number, number] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r, g, b];
+    };
+    return {
+      color: toRgb(s.color),
+      background: toRgb(s.backgroundColor),
+      raw: { color: s.color, background: s.backgroundColor },
+    };
+  });
+
+  const luminance = ([r, g, b]: number[]): number => {
+    const lin = (v: number) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  };
+
+  // A transparent background is the bug itself, not a neutral value: it is what makes Chromium
+  // fall back to white behind text that is nearly white.
+  expect(raw.background, "an option needs its own opaque background").not.toMatch(
+    /transparent|rgba\([^)]*,\s*0\)/
+  );
+
+  const [lo, hi] = [luminance(color), luminance(background)].sort((a, b) => a - b);
+  const contrast = (hi + 0.05) / (lo + 0.05);
+  expect(contrast, `option text ${raw.color} on ${raw.background}`).toBeGreaterThanOrEqual(4.5);
 });
 
 test("the defaults — Free and Unlimited — create a sellable event in one submit", async ({

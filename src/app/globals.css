@@ -226,6 +226,37 @@
     font-feature-settings: "tnum";
     letter-spacing: -0.02em;
   }
+
+  /*
+   * The open dropdown of a native <select>. **`color-scheme: dark` is not enough here, and
+   * that is the whole reason this rule exists.**
+   *
+   * Chromium honours `color-scheme` for the popup only while the author has said nothing about
+   * the control's background. The moment a `background-color` is set — *including
+   * `transparent`* — it treats the select as author-styled and renders the popup on a white
+   * base. Every select in this product is `bg-transparent` (`SelectInput` in `form-parts.tsx`,
+   * `bareSelect` in `composer-parts.tsx`), so every one of them tripped it: the options
+   * inherited `--ink`, which is #e5e7eb, and near-white text on white is invisible. Only the
+   * highlighted row could be read, because the OS paints its own selection colour behind it.
+   *
+   * Reported from the "How buyers pay" field on the event page, but it was never specific to
+   * that field or that form — it is one rule short, product-wide, and had been since the dark
+   * theme landed. Hence `@layer base` on the element rather than a class on one component.
+   *
+   * `optgroup` is included though nothing uses one yet: the day something does, it inherits the
+   * same broken default, and a group label is exactly the sort of thing nobody thinks to check.
+   *
+   * macOS draws this popup itself and ignores both rules — it reads `color-scheme` and renders
+   * dark, which is why this never showed up there.
+   */
+  select option,
+  select optgroup {
+    background-color: var(--surface);
+    color: var(--ink);
+  }
+  select option:disabled {
+    color: var(--ink-faint);
+  }
 }
 
 @layer components {
