@@ -93,8 +93,13 @@ export function useMapPin({
       onChange(`${res.data.latitude}, ${res.data.longitude}`);
       toast.success("Pin resolved");
     } else {
+      // Reached most often by a `share.google` link shared from the local panel in Google
+      // *Search* rather than from Maps: it expands to `google.com/search?…&kgmid=…`, which names
+      // the place but carries no coordinates. "Paste the full address" was the whole message
+      // here and is the wrong next step for that — the fix is to open the place in Maps, where
+      // the address bar does carry them.
       toast.error(
-        "That link expanded, but did not carry coordinates. Paste the full address instead, or type latitude, longitude."
+        "That link expanded, but carried no location. Open the place in Google Maps, then copy the URL from the address bar — or type latitude, longitude."
       );
     }
   }

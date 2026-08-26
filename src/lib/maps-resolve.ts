@@ -39,6 +39,9 @@ const FETCH_TIMEOUT_MS = 4_000;
 const ALLOWED_HOSTS = new Set<string>([
   "maps.app.goo.gl",
   "goo.gl",
+  // Google's newer generic share shortener — see SHORT_LINK in maps.ts. It hops straight to
+  // `www.google.com`, which is already below, so this is the entry host only.
+  "share.google",
   "www.google.com",
   "google.com",
   "maps.google.com",

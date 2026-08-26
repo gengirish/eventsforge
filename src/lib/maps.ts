@@ -120,8 +120,22 @@ export type ParsedPin =
   | { ok: false; reason: "SHORTLINK" }
   | { ok: false; reason: "NO_COORDINATES" };
 
-/** `maps.app.goo.gl/…` and `goo.gl/maps/…` — what the Share button on a phone produces. */
-const SHORT_LINK = /(?:maps\.app\.goo\.gl|goo\.gl\/maps)\//i;
+/**
+ * The share links Google's own Share buttons produce. None of them carries coordinates; only
+ * the server they redirect to knows where they point.
+ *
+ * `share.google/…` is the newest and the reason this is a list rather than one pattern. It is
+ * Google's **generic** shortener, not a Maps-specific one: the same host wraps a Maps place
+ * (which expands to a URL carrying `!3d`/`!4d`) *and* the local panel in Google Search (which
+ * expands to `google.com/search?…&kgmid=…` and carries no coordinates at all — verified against
+ * a real one). So the host cannot tell us whether a pin is in there, and guessing either way is
+ * wrong: treating it as `NO_COORDINATES` hides the Resolve button from links that would have
+ * worked, which is exactly how an organizer ends up with no pin and a generic error.
+ *
+ * Reporting it as a short link and letting `resolveMapsShortLink()` find out is the honest
+ * answer — the resolver already reports "expanded, but carried no coordinates" as its own case.
+ */
+const SHORT_LINK = /(?:maps\.app\.goo\.gl|goo\.gl\/maps|share\.google)\//i;
 
 /**
  * Latitude then longitude, the order every Google URL uses. Bounded here rather than only in Zod

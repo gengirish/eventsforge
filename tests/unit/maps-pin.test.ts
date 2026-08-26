@@ -63,6 +63,16 @@ describe("parseMapsLocation", () => {
     for (const raw of [
       "https://maps.app.goo.gl/aBcDeF123",
       "https://goo.gl/maps/aBcDeF123",
+      // Google's newer generic shortener, and the reason this list grew. A real one pasted into
+      // the composer reported NO_COORDINATES, so no "Resolve this link" button appeared and the
+      // organizer was told to paste a Maps link — which is exactly what they had pasted.
+      //
+      // It is deliberately SHORTLINK and not a case of its own even though the sample that found
+      // this expands to `google.com/search?...&kgmid=...` and carries no coordinates: the same
+      // host also wraps Maps places, which do. The host cannot answer the question, so the
+      // resolver is left to, and its "expanded but carried no location" branch is the honest
+      // answer for the half that has nothing.
+      "https://share.google/jA7AiDzLfJqFiMgB0",
     ]) {
       const parsed = parseMapsLocation(raw);
       expect(parsed.ok).toBe(false);
