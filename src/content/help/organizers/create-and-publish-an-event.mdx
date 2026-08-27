@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts */}
+{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/components/dashboard/event-danger-zone.tsx, src/app/api/events/[id]/route.ts, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/components/dashboard/field-editor.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts */}
 
 Creating an event is one screen. You give it a name, a start and an end, a price and a capacity,
 and press one button — and what comes out is an event that already has something to sell.
@@ -92,10 +92,11 @@ An event with **no** ticket types cannot be published — there would be nothing
 buy. Creating one through this screen always gives you one, so you only meet that message if you
 archive the last one.
 
-<Callout tone="note" title="Some events ask extra questions at checkout">
+<Callout tone="note" title="Asking extra questions at checkout">
 Beyond name, email and phone, an event can collect extra details from buyers — a t-shirt size, a
-dietary note, an emergency contact. There is **no screen to set these up yourself yet**. If your
-event needs them, get in touch and we will configure them for you.
+dietary note, an emergency contact, a waiver to tick. **Registration questions** on the event page
+is where you set those up. Full detail in
+<HelpLink to="organizers/registration-questions" label="Registration questions" />.
 </Callout>
 
 ## Publishing later
@@ -115,3 +116,39 @@ share.
 The same button unpublishes. The public page disappears; **orders and tickets already sold stay
 valid**, and anyone holding a ticket link keeps it. Unpublishing stops new sales, it does not
 undo old ones.
+
+## Cancelling an event
+
+At the bottom of the event page there is a **Cancel or delete this event** panel. Cancelling is
+what to do when an event that has already sold tickets is not going ahead.
+
+It is not a quieter unpublish. Unpublishing takes the listing down and leaves every ticket
+working; cancelling changes what the **ticket holders** see — the entry code disappears from
+their ticket page and a "This event was cancelled" notice takes its place. The public page also
+goes, and no new tickets can be bought.
+
+<Callout tone="warning" title="Cancelling does not email anyone and does not refund anyone">
+Nothing is sent and no money moves. Telling attendees is still yours to do, and refunds are
+still one per order, from **Orders**. Cancel first so nobody buys a ticket to an event that is
+not happening, then work through the refunds.
+</Callout>
+
+You can undo it. **Reopen as draft** puts the event back to a draft and gives every holder their
+entry code back — it does not put it back on sale, so you press **Publish event** yourself when
+you are ready, and the usual publishing checks apply. What reopening cannot undo is the notice
+people have already seen.
+
+## Deleting an event
+
+Below cancelling, in the same panel, is **Delete event**. It is the only permanent action in the
+console: the event, its ticket types and its public page go, and nothing brings them back.
+
+It is available **only while nothing has been sold**. The moment an event has a single order or
+a single ticket against it — paid, free, or still pending — the panel stops offering the button
+and tells you the counts instead. That is not a formality. Deleting the event would take those
+orders and tickets with it, and someone would be standing at a door holding a ticket that no
+longer exists. For those events, cancelling is the answer.
+
+Deleting a *published* event with no sales is allowed, and the confirmation says what it costs:
+the address `/e/your-event-slug` starts returning a not-found page, including for a link you
+have already posted somewhere.

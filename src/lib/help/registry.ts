@@ -252,6 +252,36 @@ export const HELP_ARTICLES = [
     order: 15,
     updatedAt: "2026-08-20",
   },
+  {
+    id: "organizers/registration-questions",
+    section: "organizers",
+    slug: "registration-questions",
+    title: "Registration questions",
+    description:
+      "Ask buyers for anything beyond a name and an email — a size, a date of birth, a waiver to tick — and control who is asked what.",
+    order: 16,
+    updatedAt: "2026-08-27",
+  },
+  {
+    id: "organizers/promo-codes",
+    section: "organizers",
+    slug: "promo-codes",
+    title: "Promo codes",
+    description:
+      "Create a discount buyers type at checkout, cap how many times it can be used, and switch it off without undoing orders already placed.",
+    order: 17,
+    updatedAt: "2026-08-27",
+  },
+  {
+    id: "organizers/the-attendee-list",
+    section: "organizers",
+    slug: "the-attendee-list",
+    title: "The attendee list",
+    description:
+      "Everyone coming to one event, one row per ticket, with every answer they gave — on screen and as a spreadsheet.",
+    order: 18,
+    updatedAt: "2026-08-27",
+  },
 
   // ── For attendees ───────────────────────────────────────────────────────────
   {

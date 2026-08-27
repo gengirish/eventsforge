@@ -1,8 +1,16 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { loadDashboard, loadEvent } from "@/components/dashboard/data";
+import {
+  loadDashboard,
+  loadEvent,
+  loadEventFields,
+  loadEventPromos,
+} from "@/components/dashboard/data";
 import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
+import { EventDangerZone } from "@/components/dashboard/event-danger-zone";
 import { EventForm } from "@/components/dashboard/event-form";
+import { FieldEditor } from "@/components/dashboard/field-editor";
+import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
 import { TierEditor } from "@/components/dashboard/tier-editor";
@@ -13,7 +21,10 @@ import {
   PageHeader,
   ROLE_LABELS,
 } from "@/components/dashboard/states";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import Link from "next/link";
+import { Users } from "lucide-react";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -48,6 +59,11 @@ export default async function EventPage({ params }: Props) {
   const event = await loadEvent(state.session, id);
   if (!event) notFound();
 
+  const [promos, form] = await Promise.all([
+    loadEventPromos(state.session, event.id),
+    loadEventFields(state.session, event.id),
+  ]);
+
   const activeTiers = event.tiers.filter((t) => t.archivedAt === null);
   const sold = event.tiers.reduce((n, t) => n + t.quantitySold, 0);
   const capacity = activeTiers.reduce((n, t) => n + t.quantityTotal, 0);
@@ -59,7 +75,19 @@ export default async function EventPage({ params }: Props) {
         description={formatEventWindow(event.startsAt, event.endsAt, event.timezone)}
         backHref="/dashboard"
         backLabel="Events"
-        action={<PublishToggle event={event} />}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Beside Publish rather than buried in a card: on the day of an event this is the
+                page an organizer opens and the manifest is the only thing they want from it. */}
+            <Button asChild variant="outline">
+              <Link href={`/dashboard/events/${event.id}/attendees`}>
+                <Users aria-hidden="true" className="size-4" />
+                Attendees
+              </Link>
+            </Button>
+            <PublishToggle event={event} />
+          </div>
+        }
       />
 
       {event.status === "DRAFT" && activeTiers.length === 0 ? (
@@ -106,9 +134,31 @@ export default async function EventPage({ params }: Props) {
 
       <TierEditor event={event} />
 
+      {/* Directly under the tiers, because a question is routinely scoped to one of them and
+          the tier list is what the checkboxes in here refer to. */}
+      <FieldEditor
+        eventId={event.id}
+        fields={form.fields}
+        tiers={event.tiers}
+        answerCounts={form.answerCounts}
+        semantics={form.semantics}
+      />
+
+      {/* Below the tiers on purpose: a discount is a modifier on something that must already
+          exist, and an event with nothing to sell has nothing to discount. */}
+      <PromoEditor eventId={event.id} timezone={event.timezone} promos={promos} />
+
       <ScannerPinCard event={event} />
 
       <EventForm event={event} orgHasCollectionVpa={Boolean(state.org.collectionVpa)} />
+
+      {/* Last on the page on purpose — the two irreversible-ish actions sit below everything an
+          organizer came here to do, not beside the publish button they press every day. */}
+      <EventDangerZone
+        event={event}
+        orderCount={event.orderCount}
+        ticketCount={event.ticketCount}
+      />
     </div>
   );
 }

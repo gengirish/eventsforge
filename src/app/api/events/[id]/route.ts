@@ -18,6 +18,12 @@ import { toEventDto, type EventDto } from "@/app/api/_dto";
 
 type Ctx = { params: Promise<{ id: string }> };
 
+/**
+ * DELETE /api/events/[id]. Named so the dashboard's delete card and this handler share one
+ * definition of the response, the way `ScannerPinDto` and its card already do.
+ */
+export type EventDeleteDto = { id: string; deleted: true };
+
 export const GET = withApiErrors(
   async (_req: NextRequest, ctx: Ctx): Promise<Response> => {
     const session = await requireRole("MANAGER");
@@ -54,6 +60,7 @@ export const PATCH = withApiErrors(
         endsAt: true,
         publishedAt: true,
         paymentMode: true,
+        registrationClosesAt: true,
         _count: { select: { ticketTypes: true } },
       },
     });
@@ -65,6 +72,25 @@ export const PATCH = withApiErrors(
     const endsAt = input.endsAt ? new Date(input.endsAt) : current.endsAt;
     if (endsAt <= startsAt) {
       return apiError("Event must end after it starts", 400);
+    }
+
+    /*
+     * The same split as the window check above: `eventUpdateSchema` can only compare the two
+     * fields it was handed, so a PATCH that moves *only* the end date — or only the deadline —
+     * is validated here against the stored other half.
+     *
+     * A deadline past `endsAt` is a control that does nothing: `takeHold()` refuses every cart
+     * once the event ends, whatever this column says. Accepting it would leave an organizer
+     * believing registration closes on a date that has no effect.
+     */
+    const registrationClosesAt =
+      input.registrationClosesAt === undefined
+        ? current.registrationClosesAt
+        : input.registrationClosesAt === null
+          ? null
+          : new Date(input.registrationClosesAt);
+    if (registrationClosesAt !== null && registrationClosesAt > endsAt) {
+      return apiError("Registration must close no later than the event ends", 400);
     }
 
     const nextStatus = input.status;
@@ -124,6 +150,11 @@ export const PATCH = withApiErrors(
           latitude: input.latitude,
           longitude: input.longitude,
           paymentMode: input.paymentMode,
+          transfersEnabled: input.transfersEnabled,
+          // `null` clears the deadline; `undefined` leaves it alone. Recomputed above rather
+          // than passed straight through, because the check needs the merged value.
+          registrationClosesAt:
+            input.registrationClosesAt === undefined ? undefined : registrationClosesAt,
           // Not settable here — the PIN is hashed and has its own endpoint. See the note in
           // POST /api/events and PLAN-REFUNDS-SCANNER.md §S0/§S1.
           status: nextStatus,
@@ -169,13 +200,20 @@ export const DELETE = withApiErrors(
 
     await prisma.event.delete({ where: { id: event.id } });
 
-    return apiOk<{ id: string; deleted: true }>({ id: event.id, deleted: true });
+    return apiOk<EventDeleteDto>({ id: event.id, deleted: true });
   }
 );
 
 /**
  * `publishedAt` means "live since", not "was published once" — unpublishing clears it so a
  * DRAFT event never carries a stale live-since date into the discovery feed.
+ *
+ * `cancelledAt` is the same promise in the other direction: it means "cancelled", not "was
+ * cancelled once". **Both** ways out of CANCELLED therefore clear it. The PUBLISHED branch
+ * always did; the DRAFT branch did not, and that mattered the moment the dashboard grew a
+ * Reopen button — `loadScannerEvents()` buckets on `cancelledAt: null`, so an event reopened to
+ * DRAFT kept sorting with the finished ones on `/dashboard/scan`, which is where an organizer
+ * goes to find the door PIN for an event that is back on.
  */
 function statusTimestamps(
   from: EventStatus,
@@ -184,6 +222,6 @@ function statusTimestamps(
   if (!to || to === from) return {};
   if (to === "PUBLISHED") return { publishedAt: new Date(), cancelledAt: null };
   if (to === "CANCELLED") return { cancelledAt: new Date() };
-  if (to === "DRAFT") return { publishedAt: null };
+  if (to === "DRAFT") return { publishedAt: null, cancelledAt: null };
   return {};
 }

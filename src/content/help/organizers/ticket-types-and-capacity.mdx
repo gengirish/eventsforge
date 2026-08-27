@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts */}
+{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx */}
 
 A ticket type is a thing someone can buy: a price, a capacity, and the rules around both.
 
@@ -11,19 +11,50 @@ A ticket type is a thing someone can buy: a price, a capacity, and the rules aro
 <CardContent>
 
 - **Name** — what the buyer picks from. It also prints on the ticket.
+- **Group** — optional heading the type sits under on your event page. Leave it blank and the
+  type is listed on its own. See below.
 - **Price** — in rupees. Use <Num>0</Num> for a free ticket; a free order skips payment
   entirely and issues immediately.
 - **Capacity** — how many exist. Sold and held seats count against it. Leave it blank for
   unlimited.
 - **Min / max per order** — a minimum is for things that only make sense in pairs; a maximum is
   the usual defence against one person taking the room.
-- **Sales start / end** — optional. Outside the window the type shows as not yet on sale, or as
-  closed, rather than disappearing.
+- **Sales start / end** — optional, and **per ticket type**. Outside the window the type shows as
+  not yet on sale, or as closed, rather than disappearing. To close *everything* at once, set
+  **Registration closes** on the event instead — one date rather than one per type.
 - **Includes a meal** — mints a separate meal coupon alongside each ticket, collected at a food
   counter in the scanner's FOOD mode.
 
 </CardContent>
 </Card>
+
+## Grouping the list
+
+An event with a handful of ticket types reads fine as a flat list. One with twenty does not — and
+a running event with a Defence rate, a civil rate, a VIP rate and a spectator ticket for each of
+four distances gets there quickly.
+
+Fill in **Group** and matching types are collected under that heading on your event page. Groups
+start collapsed, each showing how many options it holds and what they cost, so a buyer picks the
+category first and the distance second instead of reading twenty rows.
+
+<Callout tone="warning" title="Groups match on the exact words">
+`VIP` and `Vip` are two groups, not one. The Group box suggests the names you have already used
+on this event — pick from the list rather than retyping, and they will always land together.
+</Callout>
+
+Types with no group are listed last, under no heading. You do not have to group everything.
+
+## Closing registration for the whole event
+
+**Registration closes**, in **Event details**, is a single cutoff for every ticket type. After it
+passes nothing on the event can be bought, whatever each type's own sales window says.
+
+It has to be on or before the event's end — selling stops then regardless, so a later date would
+be a setting that does nothing.
+
+Leave it blank and each ticket type is governed only by its own sales window, which is how every
+event worked before this existed.
 
 ## How capacity actually behaves
 

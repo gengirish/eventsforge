@@ -1,3 +1,6 @@
 {
-  "crons": []
+  "crons": [
+    { "path": "/api/cron/reconcile-orders", "schedule": "0 * * * *" },
+    { "path": "/api/cron/drain-refunds", "schedule": "0 * * * *" }
+  ]
 }

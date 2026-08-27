@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { firstIssueMessage, nullable } from "@/lib/validations";
 import {
@@ -34,6 +35,36 @@ import {
  */
 
 type Ctx = { params: Promise<{ id: string }> };
+
+/**
+ * `RegistrationField_one_live_semantic_per_event` is a partial unique index, so a second live
+ * field claiming the same meaning arrives here as a bare P2002 — which `withApiErrors()` maps
+ * to "That value is already taken". That message names nothing and is unactionable: the
+ * organizer is editing *this* field and the conflict is with a different one they may not have
+ * open. So it is caught and named, the same way the promo route names its duplicate code.
+ */
+const SEMANTIC_LABELS: Record<string, string> = {
+  DATE_OF_BIRTH: "date of birth",
+  TSHIRT_SIZE: "t-shirt size",
+  GENDER: "gender",
+  BLOOD_GROUP: "blood group",
+  EMERGENCY_CONTACT_NAME: "emergency contact name",
+  EMERGENCY_CONTACT_PHONE: "emergency contact phone",
+};
+
+function duplicateSemanticMessage(semantic: string | null | undefined): string {
+  const label = (semantic && SEMANTIC_LABELS[semantic]) ?? "meaning";
+  return `Another question on this event is already marked as the ${label}. Clear it there first.`;
+}
+
+/** True for the partial unique index above, and for nothing else this route can hit. */
+function isDuplicateSemantic(err: unknown): boolean {
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError &&
+    err.code === "P2002" &&
+    JSON.stringify(err.meta ?? {}).includes("semantic")
+  );
+}
 
 /** `RegistrationField` has no `orgId`; it inherits tenancy through `Event`. This is the boundary. */
 async function findOwnedEvent(eventId: string, orgId: string) {
@@ -106,20 +137,29 @@ export const POST = withApiErrors(
       sortOrder = (last._max.sortOrder ?? -1) + 1;
     }
 
-    const field = await prisma.registrationField.create({
-      data: {
-        eventId: event.id,
-        label: input.label,
-        helpText: nullable(input.helpText) ?? null,
-        type: input.type,
-        scope: input.scope ?? "PER_TICKET",
-        required: input.required ?? false,
-        sortOrder,
-        options: isChoiceField(input.type) ? (input.options ?? []) : undefined,
-        maxLength: nullable(input.maxLength) ?? null,
-        ticketTypeIds: input.ticketTypeIds ?? [],
-      },
-    });
+    let field;
+    try {
+      field = await prisma.registrationField.create({
+        data: {
+          eventId: event.id,
+          label: input.label,
+          helpText: nullable(input.helpText) ?? null,
+          type: input.type,
+          scope: input.scope ?? "PER_TICKET",
+          required: input.required ?? false,
+          sortOrder,
+          options: isChoiceField(input.type) ? (input.options ?? []) : undefined,
+          maxLength: nullable(input.maxLength) ?? null,
+          ticketTypeIds: input.ticketTypeIds ?? [],
+          semantic: nullable(input.semantic) ?? null,
+        },
+      });
+    } catch (err) {
+      if (isDuplicateSemantic(err)) {
+        return apiError(duplicateSemanticMessage(input.semantic), 409);
+      }
+      throw err;
+    }
 
     return apiOk<FormFieldDef>(toFormFieldDef(field), 201);
   }
@@ -228,22 +268,34 @@ async function updateField(raw: unknown, eventId: string): Promise<Response> {
         ? input.options
         : [];
 
-  const field = await prisma.registrationField.update({
-    where: { id: existing.id },
-    data: {
-      label: input.label,
-      helpText: nullable(input.helpText),
-      type: input.type,
-      scope: input.scope,
-      required: input.required,
-      sortOrder: input.sortOrder,
-      options,
-      maxLength: nullable(input.maxLength),
-      ticketTypeIds: input.ticketTypeIds,
-      archivedAt:
-        input.archived === undefined ? undefined : input.archived ? new Date() : null,
-    },
-  });
+  let field;
+  try {
+    field = await prisma.registrationField.update({
+      where: { id: existing.id },
+      data: {
+        label: input.label,
+        helpText: nullable(input.helpText),
+        type: input.type,
+        scope: input.scope,
+        required: input.required,
+        sortOrder: input.sortOrder,
+        options,
+        maxLength: nullable(input.maxLength),
+        ticketTypeIds: input.ticketTypeIds,
+        // `null` clears a semantic, which has to be possible: only one live field per event may
+      // hold each one, so an organizer who marked the wrong field as the date of birth cannot
+      // mark the right one until they take it off the first.
+        semantic: nullable(input.semantic),
+        archivedAt:
+          input.archived === undefined ? undefined : input.archived ? new Date() : null,
+      },
+    });
+  } catch (err) {
+    if (isDuplicateSemantic(err)) {
+      return apiError(duplicateSemanticMessage(input.semantic), 409);
+    }
+    throw err;
+  }
 
   return apiOk<FormFieldDef>(toFormFieldDef(field));
 }

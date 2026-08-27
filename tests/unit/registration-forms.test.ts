@@ -103,6 +103,13 @@ function row(field: FormFieldDef, eventId = "evt_test"): RegistrationField {
     ticketTypeIds: field.ticketTypeIds,
     archivedAt: field.archivedAt ? new Date(field.archivedAt) : null,
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    /*
+     * `null` because `FormFieldDef` deliberately does not carry it. `FieldSemantic` says what a
+     * field *means* and never changes how its answer is validated, stored or rendered — so it
+     * has no business in the definition the form engine and the checkout renderer share. If it
+     * ever appears in `FormFieldDef`, that is the moment to ask what rule needed it there.
+     */
+    semantic: null,
   };
 }
 

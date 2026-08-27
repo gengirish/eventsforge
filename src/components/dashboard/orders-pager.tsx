@@ -28,15 +28,28 @@ import { DEFAULT_ORDER_PAGE_SIZE, ORDER_PAGE_SIZES } from "@/lib/validations";
  * `page` is the page the server **returned**, not the one the URL asked for: `loadOrders()`
  * clamps against the real match count, so a stale `?page=7` over two pages of results renders
  * page 2 and this control says 2.
+ *
+ * **Also drives the attendee list**, hence `label` / `pageSizes` / `defaultPageSize`. The three
+ * props are the entire difference between the two callers — everything that makes this control
+ * correct (clamping, the page-1-is-implicit rule, resize-returns-to-page-1, the hand-edited
+ * `?pageSize` fallback option, `replace` over `push`) is behaviour neither screen should have
+ * its own copy of. Defaults keep the orders call site unchanged.
  */
 export function OrdersPager({
   page,
   pageSize,
   total,
+  label = "Orders",
+  pageSizes = ORDER_PAGE_SIZES,
+  defaultPageSize = DEFAULT_ORDER_PAGE_SIZE,
 }: {
   page: number;
   pageSize: number;
   total: number;
+  /** Names the row set in the pagination landmark and the rows-per-page label. */
+  label?: string;
+  pageSizes?: readonly number[];
+  defaultPageSize?: number;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -44,6 +57,9 @@ export function OrdersPager({
   const [pending, startTransition] = useTransition();
 
   const pages = pageCount(total, pageSize);
+  // Derived from `label` so two pagers on one page (or two screens in one test run) cannot
+  // both claim the id `orders-page-size-label` and cross-wire their `aria-labelledby`.
+  const sizeLabelId = `${label.toLowerCase().replace(/\s+/g, "-")}-page-size-label`;
 
   function push(next: URLSearchParams) {
     const query = next.toString();
@@ -66,7 +82,7 @@ export function OrdersPager({
 
   function setPageSize(next: string) {
     const params_ = new URLSearchParams(params.toString());
-    if (Number(next) === DEFAULT_ORDER_PAGE_SIZE) params_.delete("pageSize");
+    if (Number(next) === defaultPageSize) params_.delete("pageSize");
     else params_.set("pageSize", next);
     // **Resizing returns to page 1.** Page 3 of 50 is not page 3 of 200; keeping the number
     // would silently land the organizer somewhere unrelated to what they were reading.
@@ -76,16 +92,16 @@ export function OrdersPager({
 
   // Nothing to navigate and nothing to resize — one page that the smallest size would still
   // hold in one page. The row count line above the table already says how many there are.
-  if (pages <= 1 && total <= ORDER_PAGE_SIZES[0]) return null;
+  if (pages <= 1 && total <= (pageSizes[0] ?? defaultPageSize)) return null;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-2">
-        <span id="orders-page-size-label" className="text-sm text-[var(--ink-muted)]">
+        <span id={sizeLabelId} className="text-sm text-[var(--ink-muted)]">
           Rows per page
         </span>
         <Select value={String(pageSize)} onValueChange={setPageSize}>
-          <SelectTrigger className="w-[5.5rem]" aria-labelledby="orders-page-size-label">
+          <SelectTrigger className="w-[5.5rem]" aria-labelledby={sizeLabelId}>
             {/* The number is passed as a child rather than left to `SelectValue` to resolve.
                 Radix fills an empty `SelectValue` by portaling the selected item's text in from
                 a hidden copy of `SelectContent`, which only exists once React has hydrated — so
@@ -96,7 +112,7 @@ export function OrdersPager({
             <SelectValue>{pageSize}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            {ORDER_PAGE_SIZES.map((size) => (
+            {pageSizes.map((size) => (
               <SelectItem key={size} value={String(size)}>
                 {size}
               </SelectItem>
@@ -104,7 +120,7 @@ export function OrdersPager({
             {/* A hand-edited `?pageSize=75` is accepted by the schema, so the open menu needs an
                 option carrying it — without one, nothing in the list is marked selected and
                 picking a listed size is the only way back to a consistent state. */}
-            {ORDER_PAGE_SIZES.includes(pageSize as (typeof ORDER_PAGE_SIZES)[number]) ? null : (
+            {pageSizes.includes(pageSize) ? null : (
               <SelectItem value={String(pageSize)}>{pageSize}</SelectItem>
             )}
           </SelectContent>
@@ -118,7 +134,7 @@ export function OrdersPager({
       </div>
 
       {pages > 1 ? (
-        <nav aria-label="Orders pagination" className="flex items-center gap-1">
+        <nav aria-label={`${label} pagination`} className="flex items-center gap-1">
           <Button
             type="button"
             variant="outline"

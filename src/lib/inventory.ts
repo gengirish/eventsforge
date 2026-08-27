@@ -109,6 +109,14 @@ export type HoldFailureReason =
   | "EVENT_NOT_FOUND"
   | "EVENT_NOT_PUBLISHED"
   | "EVENT_ENDED"
+  /**
+   * `Event.registrationClosesAt` has passed. Deliberately distinct from `EVENT_ENDED` and from
+   * `SALES_ENDED`: the event has not happened yet and the tier's own window may still be open,
+   * so both of those would be false statements to a buyer standing in front of a live event
+   * page. Telling somebody "this event has already ended" three weeks before it does is the
+   * kind of message that generates a support mail rather than resolving one.
+   */
+  | "REGISTRATION_CLOSED"
   | "TIER_NOT_FOUND"
   | "TIER_ARCHIVED"
   | "SALES_NOT_STARTED"
@@ -851,6 +859,7 @@ const FAILURE_MESSAGES: Record<HoldFailureReason, string> = {
   EVENT_NOT_FOUND: "Event not found",
   EVENT_NOT_PUBLISHED: "Tickets for this event are not on sale",
   EVENT_ENDED: "This event has already ended",
+  REGISTRATION_CLOSED: "Registration for this event has closed",
   TIER_NOT_FOUND: "Ticket type not found",
   TIER_ARCHIVED: "That ticket type is no longer available",
   SALES_NOT_STARTED: "Sales for that ticket type have not opened yet",
@@ -928,13 +937,23 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
       id: true,
       status: true,
       endsAt: true,
+      registrationClosesAt: true,
       ticketTypes: { where: { id: { in: tierIds } }, select: TIER_FIELDS },
     },
   });
   if (!event) return holdFailure("EVENT_NOT_FOUND", []);
 
   const now = new Date();
-  const eventOpen = event.status === "PUBLISHED" && event.endsAt > now;
+  /*
+   * `registrationClosesAt` joins `status` and `endsAt` as a precondition for the *whole* event,
+   * so it belongs in `eventOpen` — that flag is what `toTierAvailability()` uses to decide
+   * whether a tier reports as on sale, and a tier showing "12 left" under a closed registration
+   * is a buy button that cannot work.
+   */
+  const eventOpen =
+    event.status === "PUBLISHED" &&
+    event.endsAt > now &&
+    (event.registrationClosesAt === null || event.registrationClosesAt > now);
   const availability = event.ticketTypes.map((t) =>
     toTierAvailability(t, now, eventOpen)
   );
@@ -944,6 +963,9 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
     return holdFailure("EVENT_NOT_PUBLISHED", availability);
   }
   if (event.endsAt <= now) return holdFailure("EVENT_ENDED", availability);
+  if (event.registrationClosesAt !== null && event.registrationClosesAt <= now) {
+    return holdFailure("REGISTRATION_CLOSED", availability);
+  }
 
   for (const item of items) {
     const tier = byId.get(item.ticketTypeId);
@@ -996,6 +1018,7 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
                 AND e."id" = ${event.id}
                 AND e."status" = 'PUBLISHED'::"EventStatus"
                 AND e."endsAt" > now()
+                AND (e."registrationClosesAt" IS NULL OR e."registrationClosesAt" > now())
             )
         `;
 

@@ -47,6 +47,8 @@ export type PublicTier = {
   maxPerOrder: number;
   salesStartAt: string | null;
   salesEndAt: string | null;
+  /** Heading this tier sits under, or `null` for ungrouped. Matched by exact string. */
+  groupName: string | null;
   sale: TierSale;
 };
 

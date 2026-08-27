@@ -193,8 +193,9 @@ will disappear.
 7. **Do** keep 44×44px touch targets on the tier stepper and every scanner control.
 8. **Don't** let a glow become decoration. One lit surface per screen; more and none of them
    read as focal.
-9. **Don't** style long-form content with ad-hoc classes. `/help` is the only prose surface in
-   the product, it uses `.prose prose-forge`, and nothing else uses `prose` at all — see §10.
+9. **Don't** style long-form content with ad-hoc classes. Two surfaces carry running prose —
+   `/help` and an event's own description — and both use `.prose prose-forge`. Nothing else
+   uses `prose` at all — see §10.
 
 10. **Do** respect `prefers-reduced-motion` — and note that the lift-and-glow is the only motion
    this system *designed*, not the only motion that ships. Two more arrive with the component
@@ -258,8 +259,17 @@ motion: 180ms cubic-bezier(.2,0,0,1), transform + box-shadow only
 
 ## 10. Long-form prose
 
-`/help` is the only surface in this product with running prose, and it is the only surface
-allowed to use `.prose`. The class pair is `prose prose-forge`; `prose-forge` is defined once in
+Two surfaces in this product carry running prose, and they are the only two allowed to use
+`.prose`: `/help`, whose 26 articles are the repo's only authored prose, and the **About this
+event** block on `/e/[slug]`, which renders organizer-written markdown through
+`src/components/public/markdown.tsx`.
+
+They share the class deliberately. An organizer's `##` and a help article's `##` are the same
+typographic object, and a second definition would let them drift — one of them would get a
+heading scale nobody chose. The renderer is likewise single: see §10.1 for why its plugin list
+is a security boundary rather than a formatting preference.
+
+The class pair is `prose prose-forge`; `prose-forge` is defined once in
 `src/app/globals.css` and maps every `--tw-prose-*` variable onto the tokens in §2. There is no
 `prose-invert` and no `dark:` variant — this product is dark-only and there is no second theme
 to invert into.
@@ -293,6 +303,31 @@ and slate-grey body text as the only symptom.
   `--forge` `#f59e0b` that two of them read as competing signatures.
 - Numbers in prose are marked `<Num>` (which sets `.numeric`), per §7 rule 3. Nothing automatic —
   a rule matching digits would set dates and version numbers in mono mid-sentence.
+
+### 10.1 The two prose surfaces are authored very differently
+
+They share a stylesheet and share nothing else, and the difference decides what each may do.
+
+| | `/help` | **About this event** |
+| --- | --- | --- |
+| Author | us, in the repo | an organizer, through a form |
+| Format | MDX, compiled at build time | markdown, rendered per request |
+| Components | real React components (`<Num>`, callouts, `HelpLink`) | none — no JSX is evaluated |
+| Raw HTML | irrelevant; the source is trusted | **dropped, never parsed** |
+
+`/help` may use MDX because we write it. An event description may not, for the obvious reason:
+MDX *evaluates JSX*, so an MDX pipeline pointed at a form field is remote code execution with
+extra steps. `src/components/public/markdown.tsx` is plain markdown through `react-markdown`,
+which builds React elements and never touches `innerHTML`, with `rehype-raw` deliberately
+absent so embedded HTML is discarded rather than run.
+
+**That plugin list is a security boundary, not a formatting preference.** Adding `rehype-raw`
+to get one organizer their `<iframe>` would put a script tag on the most-visited page in the
+product. The answer to "markdown cannot express this" is a new field with its own validation.
+
+The visible consequence to design around: an organizer cannot use callouts, `<Num>`, or any of
+the components a help article gets. Long policy text — waivers, refund terms, eligibility —
+renders as headings, lists and bold, and that has to be enough.
 
 ---
 

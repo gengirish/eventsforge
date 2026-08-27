@@ -276,8 +276,16 @@ describe("claims we must not make", () => {
     [/\bPDF\b[^.]{0,60}\bticket/i, "PDF ticket rendering is not built"],
     [/\bticket[^.]{0,60}\bPDF\b/i, "PDF ticket rendering is not built"],
     [/\b(?:download|print|save)[^.]{0,30}\bas a PDF\b/i, "there is no PDF export"],
-    [/reconcile-orders/, "the reconcile-orders cron has no handler"],
-    [/platform fee of \d/i, "the platform fee is 0 bps under a launch promo — never quote a rate"],
+    [/reconcile-orders/, "internal cron names are not organizer-facing vocabulary"],
+    /*
+     * The fee rate is per-organization and OWNER-editable through `PUT /api/org`, bounded at
+     * 2500 bps. It was 0 under the launch promo and is 300 bps since 2026-08-27, and any
+     * organizer reading these articles may have set a third value. So a quoted rate is wrong
+     * for someone whatever the default currently is — this guard outlives the promo that
+     * prompted it, and its reason no longer depends on a date. `/dashboard/billing` renders
+     * the org's real numbers; that is where a rate belongs.
+     */
+    [/platform fee of \d/i, "the fee is per-org and editable — never quote a rate"],
     [/\bfee is (?:currently )?\d+(?:\.\d+)?\s*%/i, "never quote a specific fee rate"],
     [
       /we(?:'|&rsquo;)?ll (?:send|message|whatsapp) you on whatsapp/i,

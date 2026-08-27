@@ -59,6 +59,8 @@ type Draft = {
   timezone: string;
   startsAt: string;
   endsAt: string;
+  registrationClosesAt: string;
+  transfersEnabled: boolean;
   paymentMode: PaymentMode;
 };
 
@@ -80,6 +82,10 @@ function draftFrom(event: EventWithPaymentMode): Draft {
     timezone,
     startsAt: isoToZonedInput(event.startsAt, timezone),
     endsAt: isoToZonedInput(event.endsAt, timezone),
+    registrationClosesAt: event.registrationClosesAt
+      ? isoToZonedInput(event.registrationClosesAt, timezone)
+      : "",
+    transfersEnabled: event.transfersEnabled,
     paymentMode: event.paymentMode,
   };
 }
@@ -163,6 +169,12 @@ export function EventForm({
       startsAt: startsAt!,
       endsAt: endsAt!,
       isOnline: false,
+      // Empty means no deadline. `null` rather than `undefined`, so clearing the box actually
+      // clears the column instead of leaving whatever was there.
+      registrationClosesAt: draft.registrationClosesAt
+        ? zonedInputToIso(draft.registrationClosesAt, draft.timezone)
+        : null,
+      transfersEnabled: draft.transfersEnabled,
       paymentMode: draft.paymentMode,
     };
 
@@ -407,6 +419,44 @@ export function EventForm({
               />
             </Field>
           </div>
+
+          <Field
+            id="event-registration-closes-at"
+            label="Registration closes"
+            hint={`Optional. Local time in ${draft.timezone}. Leave blank to sell until the event ends.`}
+            error={fieldErrors.registrationClosesAt}
+          >
+            <Input
+              {...fieldA11y("event-registration-closes-at", true, fieldErrors.registrationClosesAt)}
+              type="datetime-local"
+              value={draft.registrationClosesAt}
+              onChange={(e) => set("registrationClosesAt", e.target.value)}
+              disabled={pending}
+            />
+          </Field>
+
+          {/*
+            One switch for the whole event, rather than a per-ticket-type one. A policy that
+            applies to some tiers and not others is a policy an organizer has to explain at the
+            gate, and `Ticket` carries no tier-level transfer rule to enforce it with anyway.
+          */}
+          <label className="flex items-start gap-3 rounded-[var(--radius-base)] border border-[var(--line)] p-3">
+            <input
+              type="checkbox"
+              className="mt-1 size-4 accent-[var(--violet-glow)]"
+              checked={draft.transfersEnabled}
+              onChange={(e) => set("transfersEnabled", e.target.checked)}
+              disabled={pending}
+            />
+            <span className="text-sm">
+              <span className="font-medium">Allow ticket transfers</span>
+              <span className="block text-[var(--ink-muted)]">
+                Holders can pass their ticket to somebody else, once each. Turning this off stops
+                new transfers; one already sent and waiting to be claimed still goes through,
+                because the recipient has already been told it is coming.
+              </span>
+            </span>
+          </label>
 
           <Field
             id="event-payment-mode"

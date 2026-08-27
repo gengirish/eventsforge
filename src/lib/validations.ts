@@ -359,6 +359,22 @@ const eventBase = {
    */
   paymentMode: paymentModeSchema.optional(),
   /**
+   * Whether holders may hand a ticket on. Absent means "leave it alone" on update and "use the
+   * column default (true)" on create.
+   */
+  transfersEnabled: z.boolean().optional(),
+  /**
+   * Event-wide sales cutoff. Refused if it falls after `endsAt` — `takeHold()` stops selling at
+   * `endsAt` regardless, so a deadline past that point is a control that does nothing, and a
+   * control that does nothing is worse than no control: the organizer believes registration is
+   * governed by a date that has no effect.
+   *
+   * A deadline in the *past* is deliberately allowed. That is how an organizer closes entries
+   * immediately, and refusing it would leave them setting a time one minute from now and
+   * waiting.
+   */
+  registrationClosesAt: isoDateTimeSchema.optional().nullable(),
+  /**
    * Deliberately absent. A PIN has to be scrypt-hashed before it is stored (migration 0003
    * dropped the plaintext `scannerPin` column for exactly this reason), so it cannot share a
    * schema with fields written verbatim — see `scannerPinSetSchema` below and
@@ -368,11 +384,26 @@ const eventBase = {
    */
 };
 
+/** A deadline after the event's own end is a control with no effect — see `eventBase`. */
+const deadlineWithinEvent = (v: {
+  endsAt?: string;
+  registrationClosesAt?: string | null;
+}): boolean =>
+  !v.endsAt ||
+  v.registrationClosesAt == null ||
+  new Date(v.registrationClosesAt) <= new Date(v.endsAt);
+
+const DEADLINE_MESSAGE = "Registration must close no later than the event ends";
+
 export const eventCreateSchema = z
   .object(eventBase)
   .refine((v) => new Date(v.endsAt) > new Date(v.startsAt), {
     message: "Event must end after it starts",
     path: ["endsAt"],
+  })
+  .refine(deadlineWithinEvent, {
+    message: DEADLINE_MESSAGE,
+    path: ["registrationClosesAt"],
   });
 
 export type EventCreateInput = z.infer<typeof eventCreateSchema>;
@@ -397,6 +428,15 @@ export const eventUpdateSchema = z
       new Date(v.endsAt) > new Date(v.startsAt),
     { message: "Event must end after it starts", path: ["endsAt"] }
   )
+  /*
+   * Only checkable here when both arrive together. A PATCH that moves only one of them is
+   * validated against the stored value in the handler — the same split the start/end ordering
+   * check above already lives with, and for the same reason.
+   */
+  .refine(deadlineWithinEvent, {
+    message: DEADLINE_MESSAGE,
+    path: ["registrationClosesAt"],
+  })
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
 
 export type EventUpdateInput = z.infer<typeof eventUpdateSchema>;
@@ -417,6 +457,16 @@ export type EventListQuery = z.infer<typeof eventListQuerySchema>;
 const tierBase = {
   name: z.string().trim().min(1, "Tier name is required").max(120),
   description: optionalText(500),
+  /**
+   * The heading this tier sits under on the public list. Matched by **exact string**, so two
+   * tiers group together only if they are spelled identically — the tier editor offers the
+   * event's existing group names precisely so that is the easy path rather than a trap.
+   *
+   * `optionalText` trims and treats `""` as null via `nullable()` at the call site, which is
+   * what makes clearing the box mean "ungrouped" rather than "a group called empty string".
+   */
+  groupName: optionalText(80),
+  groupSortOrder: z.number().int().min(0).max(999).optional(),
   pricePaise: paiseSchema,
   sortOrder: z.number().int().min(0).max(999).optional(),
   /**
@@ -504,6 +554,140 @@ export const tierUpdateSchema = z
   });
 
 export type TierUpdateInput = z.infer<typeof tierUpdateSchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PromoCode
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `src/lib/promo.ts` has redeemed codes since it shipped and `/api/checkout/hold` calls it, but
+ * nothing has ever *written* a `PromoCode` row — there was no route and no screen, so a code
+ * could only be inserted by hand in SQL. These are the schemas for the writer.
+ *
+ * **`redemptions` is absent on purpose, in both directions.** It is incremented by the
+ * conditional UPDATE inside `redeemPromoCode()`, which is what makes `maxRedemptions` hold under
+ * concurrency, and an editable counter is simply a way to hand out more discounts than the cap
+ * allows. An unknown key is stripped by Zod, so a client cannot smuggle one through — the same
+ * reasoning `tierBase` records for `quantityHeld` / `quantitySold`.
+ */
+
+/**
+ * Codes are trimmed and uppercased before storage, so `spring24` and `Spring24` are one code
+ * rather than two.
+ *
+ * The reason is the buyer, not tidiness. A code is typed off a poster or out of a WhatsApp
+ * message, phone keyboards capitalise the first letter on their own, and `@@unique([eventId,
+ * code])` is case-*sensitive* — so storing what the organizer happened to type means the same
+ * printed word can exist twice and match neither of them.
+ *
+ * **This must agree with `normalizePromoCode()` in `src/lib/promo.ts`**, which is applied to
+ * what the *buyer* types at checkout. Two normalisations that disagree produce a code that
+ * saves cleanly and can never be redeemed, with nothing in the row to explain why. They are
+ * not one function because `promo.ts` imports Prisma and this module is reachable from client
+ * components — the same split, and the same remedy, as `help/registry.ts` and `help/links.ts`:
+ * `tests/unit/promo-code-schema.test.ts` asserts the two agree rather than trusting them to.
+ *
+ * Restricted to A–Z, 0–9 and `-`, which also removes any question about inner whitespace:
+ * `SPRING 24` is refused at creation rather than silently becoming `SPRING24` here and staying
+ * `SPRING 24` on the buyer's side.
+ */
+const promoCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .min(3, "A promo code needs at least 3 characters")
+  .max(32, "A promo code cannot be longer than 32 characters")
+  .regex(/^[A-Z0-9-]+$/, "Use letters, numbers and hyphens only");
+
+/**
+ * 10,000 bps = 100%, and that is deliberately allowed: a full-value code is the normal way to
+ * comp a guest, and `computeOrderMoney()` already treats a net of zero as carrying no platform
+ * fee and skipping Razorpay entirely. Above 100% is meaningless — `computeDiscountPaise()`
+ * clamps into `[0, subtotal]` — so it is refused here rather than silently clamped, since a
+ * `50000` typed into a percent box is a fat finger and not an intention.
+ */
+const promoBpsSchema = z
+  .number()
+  .int("Percentage must be a whole number of basis points")
+  .min(1, "A discount of zero is not a discount")
+  .max(10_000, "A discount cannot exceed 100%");
+
+const promoBase = {
+  code: promoCodeSchema,
+  type: z.enum(["PERCENT", "FLAT"]),
+  valueBps: promoBpsSchema.optional().nullable(),
+  valuePaise: paiseSchema.optional().nullable(),
+  /**
+   * `null` is unlimited, and it is the default. A cap of 0 would be a code that can never be
+   * redeemed, which is what `active: false` is for and says far more clearly.
+   */
+  maxRedemptions: z
+    .number()
+    .int("Redemption cap must be a whole number")
+    .min(1, "A cap of zero would make the code unusable — deactivate it instead")
+    .max(1_000_000)
+    .optional()
+    .nullable(),
+  startsAt: isoDateTimeSchema.optional().nullable(),
+  endsAt: isoDateTimeSchema.optional().nullable(),
+  active: z.boolean().optional(),
+};
+
+type PromoWindow = {
+  type?: "PERCENT" | "FLAT";
+  valueBps?: number | null | undefined;
+  valuePaise?: number | null | undefined;
+  startsAt?: string | null | undefined;
+  endsAt?: string | null | undefined;
+};
+
+const promoWindowIsSane = (v: PromoWindow) =>
+  !v.startsAt || !v.endsAt || new Date(v.endsAt) > new Date(v.startsAt);
+
+/**
+ * The value column must match the type. `PromoRecord` carries both as nullable and
+ * `computeDiscountPaise()` switches on `type`, so a PERCENT row with only `valuePaise` set
+ * discounts nothing — a code that validates, saves, and silently does not work. Refusing the
+ * mismatch here is the only place that can tell the difference between "no discount configured"
+ * and "the discount was put in the other box".
+ */
+const promoValueMatchesType = (v: PromoWindow) => {
+  if (v.type === "PERCENT") return v.valueBps != null;
+  if (v.type === "FLAT") return v.valuePaise != null;
+  return true;
+};
+
+export const promoCreateSchema = z
+  .object(promoBase)
+  .refine(promoValueMatchesType, {
+    message: "Set a percentage for a percent code, or an amount for a flat one",
+    path: ["valueBps"],
+  })
+  .refine(promoWindowIsSane, {
+    message: "The code must expire after it starts",
+    path: ["endsAt"],
+  });
+
+export type PromoCreateInput = z.infer<typeof promoCreateSchema>;
+
+export const promoUpdateSchema = z
+  .object({
+    ...promoBase,
+    id: z.string().min(1, "Promo code id is required"),
+    code: promoCodeSchema.optional(),
+    type: promoBase.type.optional(),
+  })
+  .refine((v) => Object.keys(v).length > 1, "Nothing to update")
+  .refine(promoValueMatchesType, {
+    message: "Set a percentage for a percent code, or an amount for a flat one",
+    path: ["valueBps"],
+  })
+  .refine(promoWindowIsSane, {
+    message: "The code must expire after it starts",
+    path: ["endsAt"],
+  });
+
+export type PromoUpdateInput = z.infer<typeof promoUpdateSchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Checkout — the only schemas here that parse input from an anonymous caller
@@ -924,6 +1108,57 @@ export const orderExportQuerySchema = z.object({
 });
 
 export type OrderExportQuery = z.infer<typeof orderExportQuerySchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Attendees
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Offered in the rows-per-page control. Starts higher than the order list's 20: an attendee
+ * manifest is read as a list to scan rather than a queue to work through, and a 12,000-person
+ * event at 20 a page is 600 pages.
+ */
+export const ATTENDEE_PAGE_SIZES = [50, 100, 200] as const;
+
+export const DEFAULT_ATTENDEE_PAGE_SIZE = 50;
+export const ATTENDEE_PAGE_SIZE_MIN = 10;
+export const ATTENDEE_PAGE_SIZE_MAX = 200;
+
+/**
+ * `GET /api/events/[id]/attendees/export` and the `/dashboard/events/[id]/attendees` screen.
+ *
+ * **`.catch()` on every filter, exactly as `orderListQuerySchema` does.** These values come from
+ * whatever is in the address bar — a shared link, a back button, a half-edited query string —
+ * and an ops screen that 400s over a typo is worse than one that ignores it. A malformed filter
+ * narrows nothing rather than erroring.
+ *
+ * `pageSize` is bounded server-side because it becomes a `take`: a pasted `?pageSize=100000`
+ * must not turn a 12,000-ticket event into one response. The export ignores paging entirely and
+ * streams the whole match set in keyset batches, which is why it shares the *filters* here and
+ * not the page fields.
+ */
+export const attendeeQuerySchema = z.object({
+  /** Free text over ticket code, attendee name/email, order reference and buyer name/email. */
+  q: z.string().trim().max(120).optional().catch(undefined),
+  tierId: z.string().trim().min(1).max(64).optional().catch(undefined),
+  status: z.enum(["ISSUED", "REFUNDED", "VOIDED"]).optional().catch(undefined),
+  /**
+   * Presence of `Ticket.checkedInAt`, not a derived "attended" concept. A ticket scanned before
+   * it was voided is still checked in, and the filter says so — see `attendeeWhere()`.
+   */
+  checkedIn: z.enum(["yes", "no"]).optional().catch(undefined),
+  /** Unbounded above; `loadAttendees()` clamps against the real match count. */
+  page: z.coerce.number().int().min(1).default(1).catch(1),
+  pageSize: z.coerce
+    .number()
+    .int()
+    .min(ATTENDEE_PAGE_SIZE_MIN)
+    .max(ATTENDEE_PAGE_SIZE_MAX)
+    .default(DEFAULT_ATTENDEE_PAGE_SIZE)
+    .catch(DEFAULT_ATTENDEE_PAGE_SIZE),
+});
+
+export type AttendeeQuery = z.infer<typeof attendeeQuerySchema>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Ticket transfers

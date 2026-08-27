@@ -55,6 +55,8 @@ export const POST = withApiErrors(
         description: nullable(input.description),
         pricePaise: input.pricePaise,
         sortOrder: input.sortOrder ?? 0,
+        groupName: nullable(input.groupName) ?? null,
+        groupSortOrder: input.groupSortOrder ?? 0,
         quantityTotal: input.quantityTotal,
         minPerOrder: input.minPerOrder ?? 1,
         maxPerOrder: input.maxPerOrder ?? 10,
@@ -118,6 +120,9 @@ export const PATCH = withApiErrors(
         description: nullable(input.description),
         pricePaise: input.pricePaise,
         sortOrder: input.sortOrder,
+        // `null` (from an emptied box) ungroups the tier; `undefined` leaves it alone.
+        groupName: nullable(input.groupName),
+        groupSortOrder: input.groupSortOrder,
         minPerOrder: input.minPerOrder,
         maxPerOrder: input.maxPerOrder,
         salesStartAt: input.salesStartAt ? new Date(input.salesStartAt) : nullable(input.salesStartAt),

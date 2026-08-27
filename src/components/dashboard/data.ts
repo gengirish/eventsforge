@@ -3,6 +3,7 @@ import {
   Prisma,
   type EventStatus,
   type FeeBearer,
+  type FieldSemantic,
   type OrderStatus,
   type PaymentMode,
   type TicketStatus,
@@ -15,16 +16,20 @@ import { clampPage } from "@/lib/pagination";
 import {
   renderAnswers,
   restoreForm,
+  toFormFieldDef,
   FormEngineError,
+  type FormFieldDef,
   type RenderedAnswer,
 } from "@/lib/registration-forms";
 import {
   toEventDto,
   toEventListItemDto,
   toOrgDto,
+  toPromoDto,
   type EventDto,
   type EventListItemDto,
   type OrgDto,
+  type PromoDto,
 } from "@/app/api/_dto";
 
 /**
@@ -238,8 +243,18 @@ export async function loadScannerEvents(
 
 /** `EventDto` plus `paymentMode` — `_dto.ts` does not carry it yet (see `OrgWithCollection`
  * above for why this file widens rather than waits). `EventForm`'s toggle and its
- * "no collectionVpa configured" warning both read this. */
-export type EventWithPaymentMode = EventDto & { paymentMode: PaymentMode };
+ * "no collectionVpa configured" warning both read this.
+ *
+ * `orderCount` / `ticketCount` are what `DELETE /api/events/[id]` refuses on. They are read
+ * here so `EventDangerZone` can say *before* the click that this event cannot be deleted,
+ * rather than offering a control whose only outcome is a 409 — the same state-before-action
+ * posture `DeliveryPanel` takes. They do not make the API's check redundant: an order can be
+ * created between this render and that click, and the route's own count is the guard. */
+export type EventWithPaymentMode = EventDto & {
+  paymentMode: PaymentMode;
+  orderCount: number;
+  ticketCount: number;
+};
 
 export async function loadEvent(
   session: Session,
@@ -249,9 +264,98 @@ export async function loadEvent(
     // An id belonging to another organization simply does not match, so the page 404s rather
     // than confirming the record exists — same posture as GET /api/events/[id].
     where: { id: eventId, orgId: session.orgId },
-    include: { ticketTypes: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] } },
+    include: {
+      ticketTypes: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+      // Counts, never the rows: this page renders neither, and an event with 4,000 orders
+      // would otherwise load all of them to answer a yes/no question.
+      _count: { select: { orders: true, tickets: true } },
+    },
   });
-  return event ? { ...toEventDto(event), paymentMode: event.paymentMode } : null;
+  if (!event) return null;
+  return {
+    ...toEventDto(event),
+    paymentMode: event.paymentMode,
+    orderCount: event._count.orders,
+    ticketCount: event._count.tickets,
+  };
+}
+
+/**
+ * One event's promo codes, for the panel on `/dashboard/events/[id]`.
+ *
+ * Deliberately a **separate loader** rather than another `include` on `loadEvent()`. Promo codes
+ * are their own panel and their own DTO, most events have none, and `loadEvent()` already feeds
+ * four other components — widening `EventDto` would make every one of them carry a list they do
+ * not render. The same argument `ScannerEventRow` records for not reusing `EventDto` there.
+ *
+ * Scoped by `orgId` as well as `eventId`. The event was already matched against the session's
+ * org by the caller, so this is belt and braces rather than the boundary — but the clause is
+ * one line, it is greppable, and CLAUDE.md's rule is that scoping is explicit on every query
+ * precisely so no reader has to reconstruct which earlier call made it safe.
+ */
+export async function loadEventPromos(session: Session, eventId: string): Promise<PromoDto[]> {
+  const promos = await prisma.promoCode.findMany({
+    where: { eventId, orgId: session.orgId },
+    // Matches `GET /api/events/[id]/promos`, tiebreaker included, so a code created here and a
+    // code listed there never appear in a different order for the same data.
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+  return promos.map(toPromoDto);
+}
+
+/**
+ * One event's registration questions, plus how many answers each already has.
+ *
+ * **Archived fields are included**, unlike `GET /api/events/[id]/fields`'s default. This is the
+ * screen that unarchives one, and a field you cannot see is a field you cannot restore.
+ *
+ * The answer counts are what decide which edits the builder locks. `describeFieldEditConflict()`
+ * refuses a type change, a scope change, or the removal of an option somebody chose — but only
+ * once answers exist, and only the database knows that. The builder disabling those controls is
+ * a courtesy that stops an organizer filling in a form that will bounce; the 409 remains the
+ * guard, and the count must come from here rather than being inferred client-side.
+ *
+ * One `groupBy` rather than a per-field count: a form with twelve questions would otherwise be
+ * twelve round trips on a page load.
+ */
+export async function loadEventFields(
+  session: Session,
+  eventId: string
+): Promise<{
+  fields: FormFieldDef[];
+  answerCounts: Record<string, number>;
+  /**
+   * `RegistrationField.semantic`, keyed by field id.
+   *
+   * Carried **alongside** `FormFieldDef` rather than inside it, deliberately. That type is the
+   * contract the form engine and the checkout renderer share, and it describes how to render and
+   * validate an answer — a semantic changes neither. Putting it there would invite a validator to
+   * branch on it, which is how a second type system starts.
+   */
+  semantics: Record<string, FieldSemantic | null>;
+}> {
+  // Scoped through the event, which is where `RegistrationField` inherits its tenancy — the
+  // table has no `orgId` of its own, exactly as `TicketType` does not.
+  const fields = await prisma.registrationField.findMany({
+    where: { eventId, event: { orgId: session.orgId } },
+    orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
+  });
+
+  if (fields.length === 0) return { fields: [], answerCounts: {}, semantics: {} };
+
+  const grouped = await prisma.registrationAnswer.groupBy({
+    by: ["fieldId"],
+    where: { fieldId: { in: fields.map((f) => f.id) } },
+    _count: { _all: true },
+  });
+
+  const answerCounts: Record<string, number> = {};
+  for (const row of grouped) answerCounts[row.fieldId] = row._count._all;
+
+  const semantics: Record<string, FieldSemantic | null> = {};
+  for (const f of fields) semantics[f.id] = f.semantic;
+
+  return { fields: fields.map(toFormFieldDef), answerCounts, semantics };
 }
 
 /** Seats sold across a event's tiers, for the list view. */

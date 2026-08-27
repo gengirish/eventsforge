@@ -93,7 +93,14 @@ export type InitiateFailureReason =
   | "EVENT_OVER"
   | "SAME_RECIPIENT"
   | "ALREADY_PENDING"
-  | "ALREADY_TRANSFERRED";
+  | "ALREADY_TRANSFERRED"
+  /**
+   * `Event.transfersEnabled` is false. Distinct from `NOT_TRANSFERABLE`, which is about the
+   * *ticket* being refunded or voided — here the ticket is perfectly good and the organizer has
+   * simply said this event's tickets do not move. The two need different next steps: one is
+   * "check your ticket", the other is "ask the organizer".
+   */
+  | "TRANSFERS_DISABLED";
 
 export type ClaimFailureReason =
   | "NOT_FOUND"
@@ -170,6 +177,7 @@ const FAIL: Record<InitiateFailureReason | ClaimFailureReason | CancelFailureRea
   SAME_RECIPIENT: "That is already the address on this ticket",
   ALREADY_PENDING: "This ticket already has a transfer waiting to be claimed",
   ALREADY_TRANSFERRED: "This ticket has already been transferred once and cannot be passed on again",
+  TRANSFERS_DISABLED: "The organizer has turned off ticket transfers for this event",
   NOT_FOUND: "This transfer link is not valid",
   NOT_PENDING: "This transfer has already been used or withdrawn",
   EXPIRED: "This transfer link has expired",
@@ -273,7 +281,7 @@ export async function initiateTransfer(input: {
       checkedInAt: true,
       attendeeName: true,
       attendeeEmail: true,
-      event: { select: { startsAt: true, endsAt: true } },
+      event: { select: { startsAt: true, endsAt: true, transfersEnabled: true } },
       // One transfer per ticket, for ever. Counted rather than fetched — the rule needs to know
       // whether a completed hand-over exists, not which one it was.
       _count: { select: { transfers: { where: { status: "CLAIMED" } } } },
@@ -285,6 +293,23 @@ export async function initiateTransfer(input: {
   // generic "not transferable", and a scanned ticket is still ISSUED.
   if (ticket.checkedInAt) return fail("ALREADY_CHECKED_IN");
   if (ticket.status !== "ISSUED") return fail("NOT_TRANSFERABLE");
+
+  /*
+   * The event-level switch, and **it lives here rather than in either route**. There are two
+   * entry points — the holder from `/t/[token]` and an organizer from the order page — and the
+   * whole reason both funnel through this function is that a guard must not be able to drift
+   * between them. A check added at route level reintroduces exactly that.
+   *
+   * Checked before the one-transfer rule and before EVENT_OVER because it is the broadest fact:
+   * on an event that does not allow transfers at all, nothing about *this* ticket's history is
+   * the reason.
+   *
+   * Note what this does NOT do: an offer already PENDING when an organizer flips the switch
+   * stays claimable. `claimTransfer()` does not read this column, deliberately — silently
+   * stranding a seat somebody has already been told they are getting is worse than honouring
+   * the last offer, and the toggle is about new ones.
+   */
+  if (!ticket.event.transfersEnabled) return fail("TRANSFERS_DISABLED");
 
   // Checked before EVENT_OVER and SAME_RECIPIENT because it is the more specific fact: a holder
   // whose seat has already been passed on once needs to hear *that*, not that the event ended.

@@ -33,6 +33,14 @@ under `src/`:
 | Delivery resend | `api/orders/[id]/resend`, `delivery-panel.tsx`, `resend-button.tsx` |
 | Manual WhatsApp forward | `src/lib/{whatsapp-share,whatsapp-forward}.ts`, `api/orders/[id]/whatsapp-forward`, `whatsapp-share-link.tsx`, `whatsapp-forward-button.tsx` |
 | Order search | `/dashboard/orders?q=&status=&delivery=&eventId=`, `order-filters.tsx` |
+| Attendee manifest | `src/lib/attendees.ts`, `api/events/[id]/attendees/export`, `/dashboard/events/[id]/attendees`, `attendee-table.tsx`, `attendee-filters.tsx` |
+| Registration form builder | `field-editor.tsx` (the screen for the long-existing `api/events/[id]/fields`) |
+| Promo code CRUD | `api/events/[id]/promos`, `promo-editor.tsx` |
+| Markdown descriptions | `src/components/public/markdown.tsx` |
+| Tier groups | `TicketType.groupName` / `groupSortOrder`, grouped `tier-picker.tsx` |
+| Field semantics | `RegistrationField.semantic` (`FieldSemantic`), advisory only |
+| Transfer switch | `Event.transfersEnabled`, guarded in `initiateTransfer()` |
+| Registration deadline | `Event.registrationClosesAt`, guarded in `takeHold()` |
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
@@ -73,12 +81,37 @@ manual rail below is the WhatsApp path that works today.
 `POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
 from the dashboard. The `ADMIN_SECRET`-gated route the comments name still does not.
 
-### Crons are switched off — `vercel.json` is `{ "crons": [] }`
+### Crons — two handlers, both hourly on the same tick
 
-**Disabled 2026-08-21.** The array is empty on purpose, not by omission: nothing in this
-project runs on a schedule today. The five route handlers still exist and still check
-`Authorization: Bearer ${CRON_SECRET}` — what was removed is the *schedule*, not the endpoint,
-so every one of them can still be driven by hand (see "Running a sweep by hand" below).
+**Restored 2026-08-27**, after being off entirely since 2026-08-21. `vercel.json` now holds
+exactly two entries, both `0 * * * *`:
+
+```
+/api/cron/reconcile-orders   0 * * * *
+/api/cron/drain-refunds      0 * * * *
+```
+
+**`release-holds` is deliberately still unscheduled.** Its own route comment says why: the cron
+is a *backstop*. `reapInline()` returns seats at the start of every `takeHold()` and every
+`getAvailability()`, so what a schedule adds is bounded staleness on the dashboard numbers of
+events nobody is currently browsing. It is the one handler whose absence costs nothing, so it
+is the one that stays off.
+
+**The same tick is not a coincidence — it is the rule.** Aligned wake windows leave a genuine
+idle gap for the Neon compute to suspend in; staggered ones interleave into continuous uptime
+and reproduce the outage below at a slower burn. Any cron added later goes on `0 * * * *` too,
+or the reasoning here stops holding.
+
+**Hourly is a deliberate trade against recovery latency.** `recoverPayments()` has a 10-minute
+grace and `retryDeliveries()` a 2-minute one, so those are floors on *eligibility*, not on how
+long a buyer waits — at this cadence a lost webhook can leave somebody paid-with-no-ticket for
+up to an hour. That is the cost of the compute budget; on a sale day, drive the sweep by hand
+in between (below) rather than tightening the schedule and re-learning 2026-08-20.
+
+The handlers all still check `Authorization: Bearer ${CRON_SECRET}`, and every one of them —
+including the two unscheduled ones — can still be driven by hand.
+
+#### Why it was ever switched off
 
 The reason is the outage recorded under "When Postgres is gone". `release-holds` ran
 `* * * * *`. Neon suspends a compute after ~5 minutes idle, so a cron every minute means it
@@ -104,10 +137,10 @@ thing to know before shipping to a paying audience:**
   nothing watching. Both of its sweeps exist because that already happened once (2026-08-18
   and 2026-08-19).
 
-So this is a deliberate trade, not a cleanup: **the database staying up is worth more than
-automatic recovery, right up until the moment somebody is selling tickets.** Before a real
-sale, either restore `reconcile-orders` on a schedule the compute budget can afford, or run it
-by hand on the day.
+That was a deliberate trade, not a cleanup: **the database staying up is worth more than
+automatic recovery, right up until the moment somebody is selling tickets.** 2026-08-27 is that
+moment — hence the two hourly entries above. `release-holds`, the only one of the three that
+costs nothing to leave off, stayed off.
 
 #### Running a sweep by hand
 
@@ -118,14 +151,14 @@ curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
   https://eventsforge.intelliforge.tech/api/cron/reconcile-orders
 ```
 
-#### Restoring a schedule
+#### Adding a schedule
 
-Put entries back in `vercel.json`. Two rules, both learned the expensive way:
+Two rules, both learned the expensive way:
 
 - **Never `* * * * *` again.** That single line is what cost an afternoon of production.
-- **Put every cron on the same tick.** Aligned wake windows leave a genuine idle gap for the
-  compute to suspend in; staggered ones overlap into continuous uptime and reproduce the bug
-  at a slower burn rate.
+- **Put every cron on the same tick** — today that tick is `0 * * * *`. Aligned wake windows
+  leave a genuine idle gap for the compute to suspend in; staggered ones overlap into
+  continuous uptime and reproduce the bug at a slower burn rate.
 
 `event-reminder` and `post-event` were scheduled against routes that **404 on every tick** and
 have never had handlers. They were removed with the rest; do not restore them until the routes
@@ -133,10 +166,10 @@ exist.
 
 ### The reconcile sweep — `src/lib/reconcile.ts`
 
-Three sweeps behind one handler that **nothing currently schedules** (see "Crons are switched
-off" above), and **the only thing in the system that performs any of
-them**. Unlike `release-holds`, this one has no inline primary path to fall back on: if it stops
-running, a lost webhook stays lost and a failed ticket email stays unsent.
+Three sweeps behind one handler, scheduled hourly since 2026-08-27 (see "Crons" above), and
+**the only thing in the system that performs any of them**. Unlike `release-holds`, this one has
+no inline primary path to fall back on: if it stops running, a lost webhook stays lost and a
+failed ticket email stays unsent.
 
 ```
 recoverPayments()  PENDING + razorpayOrderId, past a 10-min grace → ask Razorpay → markOrderPaid()
@@ -313,6 +346,15 @@ decrement** — that is what stops two reapers, or a reaper racing a release, fr
 decrementing twice and silently overselling. There is no lock, no `SERIALIZABLE` retry loop,
 and no application-level mutex. Do not add one. `TicketType_quantity_check` (migration 0001)
 backs all of it at the DB level.
+
+`takeHold()`'s conditional UPDATE also carries `Event.registrationClosesAt` (migration
+`20260827140000_tier_groups_and_semantics`), alongside the `status` and `endsAt` conjuncts it
+already had. It is an event-wide sales cutoff independent of the event's own end, and it is
+enforced *in the statement* rather than only in the read above it, for the same reason
+everything else there is: a deadline that passed between the pre-check and the write must still
+refuse. Its refusal is `REGISTRATION_CLOSED`, deliberately distinct from both `EVENT_ENDED` and
+`SALES_ENDED` — the event has not happened and the tier's own window may still be open, so
+either of those would be a false statement to a buyer looking at a live event page.
 
 **Release-on-read is the primary path, not the cron.** Sub-daily Vercel crons need a Pro
 plan, so `reapExpiredHolds()` runs inline at the start of every `takeHold()` and every
@@ -568,12 +610,20 @@ bearing never changes the buyer's total — it comes out of `organizerNetPaise()
 Promo codes are redeemed at **order creation**, in the same transaction as the `Order` row,
 not at payment. Redeeming at payment fails after the buyer has already been charged.
 
-**Launch promotion — the platform fee is currently zero.** Schema defaults are `0` bps / `0`
-paise (migration `zero_platform_fee_launch_promo`, set 2026-08-03) and every existing
-organization was updated to match. **Revisit 2026-09-03** and restore `300` / `300`, which is
-what the fee arithmetic and its unit tests were written against. Razorpay's own cut is
-unaffected and still recorded per order in `gatewayFeePaise`, so payout reconciliation stays
-correct while the platform takes nothing.
+**The launch promotion is over — the fee is back to `300` bps / `300` paise.** Migration
+`20260827090000_restore_platform_fee` (2026-08-27) put the schema defaults back and reset every
+organization still sitting at exactly `0`/`0`, which is the pair the promo migration wrote. An
+org that had since chosen its own rate through `PUT /api/org` kept it: that migration ends a
+promotion, it does not overwrite a decision somebody made.
+
+It was restored a week ahead of the planned 2026-09-03 revisit, and the reason generalises:
+**`platformFeeBpsSnapshot` freezes the rate per order, so a rate change during a sale window
+charges early and late buyers differently on the same tier.** Change the rate *between* sales,
+never during one. Nothing in the code reads a hardcoded rate — `computeOrderMoney()` takes it as
+an argument and every caller sources it from `Organization` — so the whole restoration was a
+default plus an UPDATE.
+
+Razorpay's own cut is unaffected either way and still recorded per order in `gatewayFeePaise`.
 
 Both rates are editable by an `OWNER` through `PUT /api/org` and the settings form, bounded at
 2500 bps and ₹100 — they multiply into every order, and a fat-fingered `30000` would otherwise
@@ -1166,6 +1216,15 @@ The partial indexes mean terminal rows accumulate as history while only one live
 The move is re-checked *inside* the transaction because the holder can walk through the door
 between the claim page loading and its submit — a scanned ticket must not then be handed on.
 
+**An event can refuse transfers outright.** `Event.transfersEnabled` is checked in
+`initiateTransfer()` and **not in either route** — there are two entry points, holder-driven and
+organizer-driven, and the whole reason both funnel through that function is that a guard must not
+drift between them. The refusal is `TRANSFERS_DISABLED`, kept apart from `NOT_TRANSFERABLE`
+(which is about a refunded or voided *ticket*): one means "check your ticket", the other means
+"ask the organizer". An offer already `PENDING` when the switch is flipped **stays claimable** —
+`claimTransfer()` does not read the column — because silently stranding a seat somebody has been
+told is coming is worse than honouring the last offer.
+
 **A ticket may be handed on exactly once.** A → B is allowed; B → C is not. The two partial
 indexes divide the job: PENDING bounds how many offers are *live* (one), CLAIMED bounds how many
 ever *complete* (one). CANCELLED and EXPIRED rows are deliberately left unconstrained — a
@@ -1324,9 +1383,40 @@ Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were o
 | Manual WhatsApp forward | `whatsapp-share.test.ts` (13), `whatsapp-forward.test.ts` (10) | **`order-delivery.spec.ts` (3)** — guards only |
 | Branding image upload | `blob.test.ts` | **`uploads.spec.ts` (6)** — unconfigured path only |
 | Registration `FILE` answers | `blob.test.ts` (73), `registration-uploads.test.ts` (27) | `registration-file.spec.ts` |
+| Event cancel / delete | none | **`event-lifecycle.spec.ts` (7)** |
 | Event composer | `event-composer.test.ts` (8) | **`event-composer.spec.ts` (7)**, `dashboard.spec.ts` |
+| Markdown descriptions | `markdown.test.ts` (10) | none |
+| CSV encoding | `csv.test.ts` (16) | none |
+| Promo code CRUD | `promo-code-schema.test.ts` (22), `promo.test.ts` | none |
+| Registration form builder | `registration-forms.test.ts` (the engine it drives) | **`field-builder.spec.ts` (12)** † |
+| Attendee list / export | none | **`attendees.spec.ts` (11)** † |
+| Tier groups, deadline, transfer switch | `event-deadline.test.ts` (14) | none |
 
-Three rows are deliberately partial, and the reason is the same each time: the green path needs a
+**† These two specs have never been executed.** They were written on a machine with no local
+Postgres and no Docker daemon, and `playwright.config.ts` correctly refuses to run against the
+remote `DATABASE_URL` in `.env.local`. They typecheck, lint, and collect all 23 tests under
+`--list`; nothing beyond that is verified. **Run them before trusting either row** — CI's
+integration job does, or point `DATABASE_URL` at a throwaway locally.
+
+What each is for, since neither is reachable from a unit test:
+
+- **`attendees.spec.ts` seeds 620 tickets on purpose**, past the 500-row export batch, because
+  `walkAttendees()` cursors on the primary key and a non-total ordering under a cursor duplicates
+  one row and drops another *with every batch the right size*. That is the failure
+  `orders-pagination.test.ts` documents on a different query, and only a whole-walk assertion
+  catches it.
+- **`field-builder.spec.ts` asserts the 409 messages verbatim.**
+  `describeFieldEditConflict()` is thoroughly unit-tested as a pure function, but the property
+  that matters to an organizer is that its wording *survives to them* — the `OPTION_IN_USE`
+  refusal names the option attendees chose, and a route mapping it to a generic 409 would leave
+  every unit test green.
+
+**Tier groups, the deadline and the transfer switch have no e2e coverage at all.** The deadline
+is the gap worth closing: it is a conjunct inside `takeHold()`'s conditional UPDATE, which is the
+one statement in this codebase where a refusal has to hold under concurrency, and
+`event-deadline.test.ts` only covers which values the schema accepts.
+
+Three older rows are deliberately partial, and the reason is the same each time: the green path needs a
 credential this suite withholds on purpose. `uploads.spec.ts` cannot assert a successful upload
 without a live Blob token (there is no test mode, and nothing here ever deletes a blob), and
 `order-delivery.spec.ts` cannot assert a delivered email or a live `wa.me` link without a public
@@ -1439,8 +1529,9 @@ diagnosis.
   but is a default.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
   `src/lib/constants.ts`, not inlined in components. **`/help` is the documented exception**
-  (BLUEPRINT §7): its 23 articles are MDX under `src/content/help/`, and they are the only prose
-  in the repo, styled by the only `prose` class in the repo (DESIGN.md §10).
+  (BLUEPRINT §7): its 26 articles are MDX under `src/content/help/`, and they are the only prose
+  *authored in the repo*. They share `prose prose-forge` with one other surface — an event's own
+  description, rendered from organizer markdown (DESIGN.md §10 and §10.1).
 - **`src/lib/help/registry.ts` is the single source of truth for the help centre** — the sidebar,
   `generateMetadata`, the sitemap, the breadcrumb, prev/next and every in-product `HelpLink` read
   it, and nothing hand-writes a `/help/…` URL. `src/lib/help/links.ts` is the client-safe half
@@ -1452,9 +1543,10 @@ diagnosis.
   `grep -rl "src/lib/upi.ts" src/content/help/` answers "what did I just invalidate". A unit test
   asserts every article declares its sources.
 - **Help content must not describe anything on the "Not built at all" list above** — no
-  `/api/admin/*`, no PDF tickets, no `/[city]` discovery, no registration-field *builder* (the
-  engine and API exist; there is no screen, and `create-and-publish-an-event.mdx` says so), and no
-  specific platform-fee rate while it is 0 bps under the launch promo. WhatsApp articles describe
+  `/api/admin/*`, no PDF tickets, no `/[city]` discovery. And **never a specific platform-fee
+  rate**: it is per-organization and OWNER-editable, so any number quoted in an article is wrong
+  for somebody whatever the current default is. `/dashboard/billing` renders the org's real
+  figures; that is where a rate belongs. WhatsApp articles describe
   the manual `wa.me` forward only, because hub sends still answer `NOT_CONFIGURED`.
   `tests/unit/help-registry.test.ts` greps the bodies for each of those claims.
 - **`/help` is not in the service worker's precache** (`public/sw.js` holds `/scan` and
@@ -1493,6 +1585,19 @@ diagnosis.
     `src/app/api/org/_upload.ts` until the attendee upload route became a third caller. The
     dangerous direction of a second copy here is not that it drifts loose — it is that it drifts
     *absent*, on the one route (`/api/checkout/upload`) with no session cookie to fall back on.
+  - `csvCell()` (`src/lib/csv.ts`) — CSV cell encoding, and specifically the **formula guard**
+    that neutralises a leading `=`/`+`/`-`/`@` before Excel treats an attendee's name as a
+    formula. Private to the orders export until the attendee export appeared. The dangerous
+    direction of a second copy is the one the whole one-definition list keeps warning about: not
+    that it drifts loose, but that it drifts *absent* — and the caller that would lose it is the
+    one carrying attendee-typed free text into a spreadsheet an organizer opens on event day.
+    The two rules also have a required **order** (formula guard first, quoting second), which a
+    reimplementation gets wrong silently and only for values containing a comma.
+  - `Markdown` (`src/components/public/markdown.tsx`) — organizer-authored long-form text. Its
+    entire security posture is one absence: `rehype-raw` is not in the plugin list, so embedded
+    HTML is escaped rather than executed. A second renderer is how one surface ends up
+    permitting what another refuses, on a field an organizer types into. DESIGN.md §10.1 carries
+    the entry, and `tests/unit/markdown.test.ts` asserts the behaviour rather than the config.
   - `useMapPin()` (`src/components/dashboard/use-map-pin.ts`) — how a pasted Google Maps pin is
     parsed, described and resolved. It was inline in `event-form.tsx` until `event-composer.tsx`
     became a second caller. Its whole value is the *distinction* between a short link and a

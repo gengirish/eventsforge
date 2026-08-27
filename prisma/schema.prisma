@@ -130,6 +130,31 @@ enum FieldType {
   FILE
 }
 
+/// What a registration field *means*, as opposed to what shape its answer takes.
+///
+/// `FieldType` says "this is a date"; this says "this date is a date of birth". Rules that have
+/// to find one particular field — an age floor reading a DOB, an approximate stock count reading
+/// a shirt size — key on this rather than on the label, because a label is free text an organizer
+/// retypes ("D.O.B.", "Date of Birth", "DOB") and any rule matching it silently stops firing.
+///
+/// **Nullable and advisory.** A field with no semantic is an ordinary field and nothing requires
+/// one. What it must not become is a second type system: it never changes how an answer is
+/// validated, stored or rendered — `FieldType` alone decides all three.
+///
+/// At most one *live* field per semantic per event
+/// (`RegistrationField_one_live_semantic_per_event`, partial on `archivedAt IS NULL`). Two
+/// fields both claiming to be the date of birth makes "which one does the age check read?"
+/// unanswerable; scoping the index to live rows keeps archive-and-replace — the documented way
+/// to change a question's type — working.
+enum FieldSemantic {
+  DATE_OF_BIRTH
+  TSHIRT_SIZE
+  GENDER
+  BLOOD_GROUP
+  EMERGENCY_CONTACT_NAME
+  EMERGENCY_CONTACT_PHONE
+}
+
 enum FieldScope {
   PER_ORDER
   PER_TICKET
@@ -213,17 +238,21 @@ model Organization {
   // Take rate. Snapshotted onto each Order so historical fees stay reproducible
   // even after these change.
   //
-  // LAUNCH PROMOTION — zero platform fee for the first month.
-  // Set 2026-08-03, revisit 2026-09-03. Restore to 300 bps / 300 paise (3% + ₹3 per
-  // paid ticket) when the promotion ends; that is what the fee arithmetic in
+  // 300 bps + 300 paise = 3% + ₹3 per paid ticket. This is what the fee arithmetic in
   // src/lib/checkout.ts and its unit tests were written against.
+  //
+  // The launch promotion (2026-08-03 → 2026-08-27) set both to 0; migration
+  // 20260827090000_restore_platform_fee ended it. It was restored a week ahead of the
+  // planned 2026-09-03 revisit **on purpose**: a sale window that straddles a rate change
+  // charges early and late buyers differently on the same tier, and moving the change to
+  // before a large sale opens is the only way every buyer on a tier pays the same.
   //
   // Changing these affects **new orders only**. Every existing Order carries
   // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md is explicit that a
   // historical fee is never recomputed from current settings — an organizer disputing an
   // old invoice must get the number they were actually charged.
-  platformFeeBps       Int       @default(0) // promo: was 300 (3.00%)
-  platformFeeFlatPaise Int       @default(0) // promo: was 300 (₹3 per ticket)
+  platformFeeBps       Int       @default(300) // 3.00%
+  platformFeeFlatPaise Int       @default(300) // ₹3 per paid ticket
   feeBearer            FeeBearer @default(BUYER)
 
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.
@@ -390,6 +419,29 @@ model Event {
   /// granularity is re-setting the PIN, and the organizer needs to see when that last was.
   scannerPinSetAt DateTime? @db.Timestamptz(3)
 
+  /// Whether a holder may hand their ticket on. `true` is what every event did before this
+  /// column existed, so the default changes nothing.
+  ///
+  /// Enforced in `initiateTransfer()` (`src/lib/transfers.ts`), **not** in the two routes that
+  /// call it. There are two entry points — holder-driven from `/t/[token]` and organizer-driven
+  /// from the order page — and the whole reason both funnel through one function is that a guard
+  /// must not be able to drift between them.
+  ///
+  /// Flipping this off does **not** withdraw an offer already PENDING. Silently stranding a seat
+  /// somebody was told they were getting is worse than honouring the last one; the toggle governs
+  /// new offers.
+  transfersEnabled Boolean @default(true)
+
+  /// Event-wide sales cutoff, independent of `endsAt`. A race that runs on the 27th may close
+  /// entries on the 1st.
+  ///
+  /// Enforced inside `takeHold()`'s conditional UPDATE alongside `status` and `endsAt`, so it is
+  /// evaluated against the row version Postgres locked rather than a value read moments earlier.
+  /// Per-tier `salesEndAt` is checked in the same statement and is not superseded — whichever
+  /// closes first wins. This exists because setting a deadline on a 21-tier event was previously
+  /// twenty-one edits and twenty-one chances to mistype one.
+  registrationClosesAt DateTime? @db.Timestamptz(3)
+
   publishedAt DateTime? @db.Timestamptz(3)
   cancelledAt DateTime? @db.Timestamptz(3)
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
@@ -424,6 +476,20 @@ model TicketType {
   description String?
   pricePaise  Int     @default(0) // 0 = free tier, skips Razorpay entirely
   sortOrder   Int     @default(0)
+
+  /// Optional heading this tier sits under on the public tier list — "Defence Personnel",
+  /// "VIP", "Cheer Buddy". A flat string rather than a `TicketTypeGroup` table: a real event
+  /// carries about five of these, and five strings do not earn a join, a CRUD surface and a
+  /// cascade rule. Null means the tier renders ungrouped, which is what every existing tier does.
+  ///
+  /// Matched by exact string. Two tiers land in one group only if they spell it identically —
+  /// the tier editor offers the event's existing group names to make that the easy path.
+  groupName String?
+
+  /// Orders the *groups* relative to each other; `sortOrder` orders tiers within one. Two
+  /// columns because they answer different questions: moving "VIP" above "General" should not
+  /// require renumbering every tier inside both.
+  groupSortOrder Int @default(0)
 
   quantityTotal Int
   quantityHeld  Int @default(0)
@@ -500,12 +566,15 @@ model RegistrationField {
   label         String
   helpText      String?
   type          FieldType
-  scope         FieldScope @default(PER_TICKET)
-  required      Boolean    @default(false)
-  sortOrder     Int        @default(0)
+  scope         FieldScope     @default(PER_TICKET)
+  required      Boolean        @default(false)
+  sortOrder     Int            @default(0)
   options       Json? // ["S","M","L"] for SELECT / MULTISELECT
   maxLength     Int?
-  ticketTypeIds String[]   @default([]) // empty = applies to every tier
+  /// What this field *means*. See the `FieldSemantic` enum — advisory, never a second type
+  /// system, and at most one live field per semantic per event.
+  semantic      FieldSemantic?
+  ticketTypeIds String[]       @default([]) // empty = applies to every tier
 
   archivedAt DateTime? @db.Timestamptz(3)
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
@@ -828,8 +897,8 @@ model Refund {
   /// OWNER-only) and `Organization.collectionVpa` (theirs, printed publicly). This one is the
   /// buyer's own PII: it is shown to the organizer who must pay it and to nobody else, and it
   /// must never reach a public page. Do not reuse either org column for it.
-  buyerVpa             String?
-  buyerVpaCollectedAt  DateTime? @db.Timestamptz(3)
+  buyerVpa            String?
+  buyerVpaCollectedAt DateTime? @db.Timestamptz(3)
 
   /// Bearer credential for `/refund/[token]` — 32 random bytes, the same shape and reasoning as
   /// `Ticket.token` and `TicketTransfer.claimToken`.
@@ -840,8 +909,8 @@ model Refund {
   /// leaked link cannot silently replace the buyer's address with somebody else's after the fact.
   /// A genuine typo is fixed by the organizer re-issuing, which mints a fresh token and voids this
   /// one. The organizer is still expected to confirm the address with the buyer before paying.
-  vpaClaimToken        String?   @unique
-  vpaClaimExpiresAt    DateTime? @db.Timestamptz(3)
+  vpaClaimToken     String?   @unique
+  vpaClaimExpiresAt DateTime? @db.Timestamptz(3)
 
   /// The organizer's own transfer: the UTR they got from their bank app, and when they recorded it.
   ///
@@ -849,8 +918,8 @@ model Refund {
   /// it the offline path terminates at status FAILED, which reads as "nothing happened, nothing is
   /// owed" — the exact misreading `processRefund()`'s comment warns about — with no way to tell a
   /// paid liability from an outstanding one.
-  payoutReference      String?
-  payoutMarkedAt       DateTime? @db.Timestamptz(3)
+  payoutReference       String?
+  payoutMarkedAt        DateTime? @db.Timestamptz(3)
   payoutMarkedByAdminId String?
 
   @@index([orderId])
@@ -994,11 +1063,11 @@ model MealCoupon {
 
 /// Opt-out is keyed by contact, not by account — attendees have no accounts.
 model NotificationPreference {
-  id            String   @id @default(cuid())
-  email         String?  @unique
-  phone         String?  @unique
-  emailOptOut   Boolean  @default(false)
-  whatsappOptIn Boolean  @default(false)
+  id            String  @id @default(cuid())
+  email         String? @unique
+  phone         String? @unique
+  emailOptOut   Boolean @default(false)
+  whatsappOptIn Boolean @default(false)
 
   /// Consent to be told about FUTURE events. Deliberately a third flag rather than a reuse of
   /// `whatsappOptIn`.
@@ -1010,12 +1079,12 @@ model NotificationPreference {
   ///
   /// Defaults false, and the checkout box that sets it ships unticked. A pre-ticked box is not
   /// consent under the DPDP Act, and this column is the only record that anyone agreed.
-  marketingOptIn Boolean @default(false)
+  marketingOptIn   Boolean   @default(false)
   /// When they agreed, which is the half of a consent record that makes it defensible. A flag with
   /// no timestamp cannot answer "when, and on which form?" a year later.
   marketingOptInAt DateTime? @db.Timestamptz(3)
 
-  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 }
 
 /// A ticket hand-over: the original holder cannot attend and passes their admission to

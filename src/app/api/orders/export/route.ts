@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import type { OrderStatus } from "@prisma/client";
 import { apiError, requireRole, withApiErrors } from "@/lib/auth";
+import { csvCell } from "@/lib/csv";
 import { prisma } from "@/lib/prisma";
 import { firstIssueMessage, orderExportQuerySchema } from "@/lib/validations";
 
@@ -154,24 +155,3 @@ export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => 
     },
   });
 });
-
-/**
- * One CSV cell, safe against both CSV syntax and formula injection.
- *
- * A leading `=`, `+`, `-` or `@` is how Excel/Sheets decide a cell is a formula — a buyer name
- * of `=HYPERLINK(...)` opened in a spreadsheet is a live attack on whoever exports this file, so
- * such a value is prefixed with `'` before anything else happens to it. Quoting (doubling
- * internal `"`) then wraps the cell only when it actually contains a comma, quote or newline —
- * the CSV syntax rule, applied after the formula guard so the prefix survives inside the quotes
- * untouched.
- */
-function csvCell(value: string): string {
-  let cell = value;
-  if (/^[=+\-@]/.test(cell)) {
-    cell = `'${cell}`;
-  }
-  if (/[",\r\n]/.test(cell)) {
-    cell = `"${cell.replace(/"/g, '""')}"`;
-  }
-  return cell;
-}

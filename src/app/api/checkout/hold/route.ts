@@ -97,6 +97,10 @@ const STATUS_BY_REASON: Record<CreateOrderFailureReason, number> = {
   EVENT_NOT_PUBLISHED: 404,
   TIER_ARCHIVED: 404,
   EVENT_ENDED: 409,
+  // A published, future event whose registration deadline has passed. 409, not 404: the event
+  // page is live and the visitor is looking at it, so pretending the event does not exist would
+  // contradict the page they arrived from.
+  REGISTRATION_CLOSED: 409,
   SALES_NOT_STARTED: 409,
   SALES_ENDED: 409,
   BELOW_MIN_PER_ORDER: 409,

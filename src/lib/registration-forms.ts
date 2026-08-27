@@ -1,5 +1,11 @@
 import { z } from "zod";
-import type { FieldScope, FieldType, Prisma, RegistrationField } from "@prisma/client";
+import type {
+  FieldScope,
+  FieldSemantic,
+  FieldType,
+  Prisma,
+  RegistrationField,
+} from "@prisma/client";
 
 /**
  * The registration-form engine. BLUEPRINT.md §4.5, §1.1.
@@ -1150,8 +1156,32 @@ const optionsSchema = z
   .max(MAX_OPTIONS_PER_FIELD, `At most ${MAX_OPTIONS_PER_FIELD} options`)
   .refine((o) => new Set(o).size === o.length, "Options must be unique");
 
+export const FIELD_SEMANTICS = [
+  "DATE_OF_BIRTH",
+  "TSHIRT_SIZE",
+  "GENDER",
+  "BLOOD_GROUP",
+  "EMERGENCY_CONTACT_NAME",
+  "EMERGENCY_CONTACT_PHONE",
+] as const satisfies readonly FieldSemantic[];
+
+/**
+ * What a field *means*, as distinct from what shape its answer takes.
+ *
+ * Absent on create means "no semantic". On update, `null` clears one — which matters, because
+ * `RegistrationField_one_live_semantic_per_event` means an organizer who mislabels a field as
+ * the date of birth has to be able to take it back before they can label the right one.
+ *
+ * **This never reaches `FormFieldDef`.** The definition the form engine and the checkout
+ * renderer share describes how to render and validate an answer, and a semantic changes
+ * neither. Adding it there would invite a validator to branch on it, which is how a second type
+ * system starts.
+ */
+const fieldSemanticSchema = z.enum(FIELD_SEMANTICS);
+
 const fieldBase = {
   label: z.string().trim().min(1, "Label is required").max(MAX_LABEL_LENGTH),
+  semantic: fieldSemanticSchema.optional().nullable(),
   helpText: z.string().trim().max(MAX_HELP_TEXT_LENGTH).optional().nullable(),
   type: fieldTypeSchema,
   scope: fieldScopeSchema.optional(),

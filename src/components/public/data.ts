@@ -46,7 +46,18 @@ async function db() {
  */
 const TIER_SELECT = {
   where: { archivedAt: null, hidden: false },
-  orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+  /*
+   * Group first, then position within the group, then a stable tiebreaker. Ordering here rather
+   * than in the component is what lets `groupTiers()` be a single pass that never has to sort:
+   * the rows arrive already contiguous by group, so a group's tiers cannot end up split into two
+   * headings with the same name.
+   */
+  orderBy: [
+    { groupSortOrder: "asc" },
+    { groupName: "asc" },
+    { sortOrder: "asc" },
+    { createdAt: "asc" },
+  ],
 } satisfies Prisma.Event$ticketTypesArgs;
 
 const ORG_SELECT = {
@@ -77,6 +88,7 @@ function toPublicTier(tier: TicketType, nowMs: number, eventEndsAtMs: number): P
     maxPerOrder: dto.maxPerOrder,
     salesStartAt: dto.salesStartAt,
     salesEndAt: dto.salesEndAt,
+    groupName: dto.groupName,
     sale: tierSale(dto, nowMs, eventEndsAtMs),
   };
 }

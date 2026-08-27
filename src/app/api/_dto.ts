@@ -7,6 +7,8 @@ import type {
   Organization,
   PaymentMode,
   Event as PrismaEvent,
+  PromoCode,
+  PromoType,
   RefundStatus,
   TicketType,
 } from "@prisma/client";
@@ -147,6 +149,10 @@ export type TierDto = {
   description: string | null;
   pricePaise: number;
   sortOrder: number;
+  /** Optional heading this tier sits under on the public list. `null` renders it ungrouped. */
+  groupName: string | null;
+  /** Orders groups against each other; `sortOrder` orders tiers within one. */
+  groupSortOrder: number;
   quantityTotal: number;
   /**
    * Read-only here. Only `src/lib/inventory.ts` (phase 3) writes these — no route does.
@@ -173,6 +179,8 @@ export function toTierDto(tier: TicketType): TierDto {
     description: tier.description,
     pricePaise: tier.pricePaise,
     sortOrder: tier.sortOrder,
+    groupName: tier.groupName,
+    groupSortOrder: tier.groupSortOrder,
     quantityTotal: tier.quantityTotal,
     quantityHeld: tier.quantityHeld,
     quantitySold: tier.quantitySold,
@@ -234,6 +242,10 @@ export type EventDto = EventListItemDto & {
    * when no PIN has ever been set. Written only by `setEventScannerPin()`
    * (src/lib/auth.ts) via `PUT /api/events/[id]/scanner-pin`. */
   scannerPinSetAt: string | null;
+  /** Whether holders may hand a ticket on. Enforced in `initiateTransfer()`, not in a route. */
+  transfersEnabled: boolean;
+  /** Event-wide sales cutoff, or `null` for none. Enforced inside `takeHold()`. */
+  registrationClosesAt: string | null;
   cancelledAt: string | null;
   updatedAt: string;
   tiers: TierDto[];
@@ -278,6 +290,8 @@ export function toEventDto(
     longitude: event.longitude,
     hasScannerPin: Boolean(event.scannerPinHash),
     scannerPinSetAt: isoOrNull(event.scannerPinSetAt),
+    transfersEnabled: event.transfersEnabled,
+    registrationClosesAt: isoOrNull(event.registrationClosesAt),
     cancelledAt: isoOrNull(event.cancelledAt),
     updatedAt: iso(event.updatedAt),
     tiers: tiers.map(toTierDto),
@@ -786,3 +800,62 @@ export type UploadedImageDto = {
   width: number;
   height: number;
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PromoCode
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A promo code as the dashboard sees it.
+ *
+ * `redemptions` is here and `maxRedemptions` is here, and **`redemptionsRemaining` is here as
+ * well rather than being left to the client to subtract.** The cap alone does not answer the
+ * question an organizer is actually asking, and a client-side subtraction is a second place the
+ * `null`-means-unlimited rule has to be remembered — which is exactly how one screen ends up
+ * rendering "-3 left" for an unlimited code.
+ *
+ * `redemptions` is read-only on the wire. It is written only by the conditional UPDATE inside
+ * `redeemPromoCode()`, and `promoUpdateSchema` does not accept it in either direction.
+ */
+export type PromoDto = {
+  id: string;
+  eventId: string | null;
+  code: string;
+  type: PromoType;
+  valueBps: number | null;
+  valuePaise: number | null;
+  maxRedemptions: number | null;
+  redemptions: number;
+  /** `null` when `maxRedemptions` is null — unlimited, not zero. */
+  redemptionsRemaining: number | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  active: boolean;
+  createdAt: string;
+};
+
+export function toPromoDto(promo: PromoCode): PromoDto {
+  return {
+    id: promo.id,
+    eventId: promo.eventId,
+    code: promo.code,
+    type: promo.type,
+    valueBps: promo.valueBps,
+    valuePaise: promo.valuePaise,
+    maxRedemptions: promo.maxRedemptions,
+    redemptions: promo.redemptions,
+    /*
+     * Clamped at zero. `redemptions` can legitimately equal the cap, and a cap lowered below a
+     * count already taken is allowed (the code simply stops working) — so the subtraction can
+     * go negative, and "-4 remaining" is not a thing to render.
+     */
+    redemptionsRemaining:
+      promo.maxRedemptions === null
+        ? null
+        : Math.max(0, promo.maxRedemptions - promo.redemptions),
+    startsAt: isoOrNull(promo.startsAt),
+    endsAt: isoOrNull(promo.endsAt),
+    active: promo.active,
+    createdAt: iso(promo.createdAt),
+  };
+}

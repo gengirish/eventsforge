@@ -39,6 +39,10 @@ const FAILURE_STATUS: Record<InitiateFailureReason, number> = {
   SAME_RECIPIENT: 400,
   ALREADY_PENDING: 409,
   ALREADY_TRANSFERRED: 409,
+  // The event forbids transfers. 409, like every other "the request is fine, the state says
+  // no" refusal here — not 403, which would suggest the caller lacks permission when in fact
+  // nobody has it on this event.
+  TRANSFERS_DISABLED: 409,
 };
 
 export type TransferCreateDto = {

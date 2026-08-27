@@ -19,6 +19,9 @@ import Refunds from "./organizers/refunds.mdx";
 import RefundingADirectUpiPayment from "./organizers/refunding-a-direct-upi-payment.mdx";
 import BrandingAndOrganizationSettings from "./organizers/branding-and-organization-settings.mdx";
 import AskingForAFileUpload from "./organizers/asking-for-a-file-upload.mdx";
+import RegistrationQuestions from "./organizers/registration-questions.mdx";
+import PromoCodes from "./organizers/promo-codes.mdx";
+import TheAttendeeList from "./organizers/the-attendee-list.mdx";
 
 // ── For attendees ─────────────────────────────────────────────────────────────
 import BuyingATicket from "./attendees/buying-a-ticket.mdx";
@@ -43,9 +46,9 @@ type MdxBody = ComponentType<{ components?: MDXComponents }>;
  * property one. `npm run typecheck` catches either before `next build` runs, so the two files
  * cannot drift apart.
  *
- * All 23 bodies land in one server module graph, which is fine at this size — MDX compiles at
+ * All 26 bodies land in one server module graph, which is fine at this size — MDX compiles at
  * build time, every help page is statically prerendered, and none of this reaches the client.
- * If it ever stops being fine, the escape hatch is 23 five-line `page.tsx` files under literal
+ * If it ever stops being fine, the escape hatch is 26 five-line `page.tsx` files under literal
  * route folders, trading the shared route implementation for per-route splitting. Written down
  * so nobody has to rediscover it.
  */
@@ -65,6 +68,9 @@ export const HELP_BODIES: Record<HelpArticleId, MdxBody> = {
   "organizers/refunding-a-direct-upi-payment": RefundingADirectUpiPayment,
   "organizers/branding-and-organization-settings": BrandingAndOrganizationSettings,
   "organizers/asking-for-a-file-upload": AskingForAFileUpload,
+  "organizers/registration-questions": RegistrationQuestions,
+  "organizers/promo-codes": PromoCodes,
+  "organizers/the-attendee-list": TheAttendeeList,
 
   "attendees/buying-a-ticket": BuyingATicket,
   "attendees/paying-by-upi-and-what-the-utr-is": PayingByUpiAndWhatTheUtrIs,

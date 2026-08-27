@@ -48,6 +48,7 @@ import { tierCreateSchema, tierUpdateSchema } from "@/lib/validations";
 
 type TierDraft = {
   name: string;
+  groupName: string;
   description: string;
   priceRupees: string;
   quantityTotal: string;
@@ -63,6 +64,7 @@ type TierFieldErrors = Partial<Record<keyof TierDraft, string>>;
 function draftFrom(tier: TierDto | undefined, timezone: string): TierDraft {
   return {
     name: tier?.name ?? "",
+    groupName: tier?.groupName ?? "",
     description: tier?.description ?? "",
     priceRupees: tier ? paiseToRupeeInput(tier.pricePaise) : "0",
     // Blank round-trips as "unlimited" rather than showing the organizer a bare 1000000 they
@@ -85,12 +87,15 @@ function TierForm({
   eventId,
   timezone,
   tier,
+  groupOptions,
   onDone,
   onCancel,
 }: {
   eventId: string;
   timezone: string;
   tier?: TierDto;
+  /** Group names already used on this event, offered as suggestions. */
+  groupOptions: string[];
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -101,6 +106,7 @@ function TierForm({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<TierFieldErrors>({});
+  const groupOptionsId = `${uid}-group-options`;
 
   function set<K extends keyof TierDraft>(key: K, value: TierDraft[K]) {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -147,6 +153,9 @@ function TierForm({
       ...(isEdit ? { id: tier!.id } : {}),
       name: draft.name.trim(),
       description: draft.description.trim(),
+      // Empty means ungrouped. `nullable()` on the route turns "" into null, so an emptied box
+      // clears the heading rather than creating one named empty string.
+      groupName: draft.groupName.trim(),
       pricePaise: price.ok ? price.paise : 0,
       quantityTotal: quantityTotal!,
       minPerOrder: minPerOrder!,
@@ -163,6 +172,7 @@ function TierForm({
       const map: Record<string, keyof TierDraft> = {
         name: "name",
         description: "description",
+        groupName: "groupName",
         pricePaise: "priceRupees",
         quantityTotal: "quantityTotal",
         minPerOrder: "minPerOrder",
@@ -220,6 +230,33 @@ function TierForm({
             placeholder="Early Bird"
             disabled={pending}
           />
+        </Field>
+
+        <Field
+          id={`${uid}-group`}
+          label="Group"
+          hint="Optional heading on the public list. Tiers sharing a spelling group together."
+          error={fieldErrors.groupName}
+        >
+          <Input
+            {...fieldA11y(`${uid}-group`, true, fieldErrors.groupName)}
+            value={draft.groupName}
+            onChange={(e) => set("groupName", e.target.value)}
+            placeholder="No group"
+            // Existing group names as suggestions rather than a dropdown. The match is by exact
+            // string, so the failure this prevents is a typo splitting one group into two — but
+            // a closed list would also stop an organizer naming a new group, which is the more
+            // common action on an event with none.
+            list={groupOptionsId}
+            disabled={pending}
+          />
+          {groupOptions.length > 0 ? (
+            <datalist id={groupOptionsId}>
+              {groupOptions.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+          ) : null}
         </Field>
 
         <Field
@@ -389,6 +426,7 @@ function TierRow({
           <p className="font-medium">{tier.name}</p>
           {archived ? <Badge variant="outline">Archived</Badge> : null}
           {tier.hidden ? <Badge variant="outline">Hidden</Badge> : null}
+          {tier.groupName ? <Badge variant="outline">{tier.groupName}</Badge> : null}
         </div>
         {/* A tier the composer created as "Unlimited" holds `UNLIMITED_CAPACITY`. Printing
             "999,993 of 1,000,000 available" would be true and useless, so both halves go
@@ -426,6 +464,12 @@ export function TierEditor({ event }: { event: EventDto }) {
   const [listError, setListError] = useState<string | null>(null);
 
   const active = event.tiers.filter((t) => t.archivedAt === null);
+
+  // Every group name already in use, including on archived tiers — an organizer restoring one
+  // should be offered the heading it used to sit under.
+  const groupOptions = [
+    ...new Set(event.tiers.map((t) => t.groupName).filter((g): g is string => Boolean(g))),
+  ].sort();
 
   async function toggleArchive(tier: TierDto) {
     if (busyId) return;
@@ -479,6 +523,7 @@ export function TierEditor({ event }: { event: EventDto }) {
               eventId={event.id}
               timezone={event.timezone}
               tier={tier}
+              groupOptions={groupOptions}
               onDone={() => setEditingId(null)}
               onCancel={() => setEditingId(null)}
             />
@@ -502,6 +547,7 @@ export function TierEditor({ event }: { event: EventDto }) {
             <TierForm
               eventId={event.id}
               timezone={event.timezone}
+              groupOptions={groupOptions}
               onDone={() => setAdding(false)}
               onCancel={() => setAdding(false)}
             />

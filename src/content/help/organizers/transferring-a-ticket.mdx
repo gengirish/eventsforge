@@ -1,4 +1,4 @@
-{/* Sources: src/lib/transfers.ts, src/app/api/transfers/route.ts, src/app/transfer/[claimToken]/page.tsx, src/components/dashboard/ticket-transfer.tsx, src/components/public/transfer-panel.tsx */}
+{/* Sources: src/lib/transfers.ts, src/app/api/transfers/route.ts, src/app/transfer/[claimToken]/page.tsx, src/components/dashboard/ticket-transfer.tsx, src/components/public/transfer-panel.tsx, src/components/dashboard/event-form.tsx */}
 
 Somebody cannot come and wants to give their seat to a friend. A transfer moves the ticket rather
 than voiding and re-issuing it.
@@ -59,6 +59,20 @@ belonging to somebody who is not coming is merely wrong, and an emergency contac
 them is dangerous.
 
 On submit the ticket becomes theirs, and the previous holder's link stops working.
+
+## Turning transfers off
+
+Some events cannot allow them — a ticket priced for defence personnel, a rate tied to a named
+individual, an event whose terms say tickets are non-transferable.
+
+Clear **Allow ticket transfers** in **Event details** and no new offer can be raised on that
+event, by a holder or by you.
+
+<Callout tone="note" title="An offer already waiting still goes through">
+Turning the switch off does not withdraw an offer somebody has already been sent. They have been
+told a ticket is coming, and silently stranding the seat helps nobody. Withdraw those individually
+first if you need to.
+</Callout>
 
 ## The rules
 

@@ -8,6 +8,7 @@ import { hasUnavailableFileField, loadEventFormFields } from "@/components/publi
 import { loadPublicEvent } from "@/components/public/data";
 import { EventBanner } from "@/components/public/event-card";
 import { eventDescription, eventJsonLd, jsonLdScript } from "@/components/public/jsonld";
+import { Markdown } from "@/components/public/markdown";
 import { absoluteUrl, type PublicEvent } from "@/components/public/model";
 import { OrgMark } from "@/components/public/org-mark";
 import { PublicShell } from "@/components/public/site-chrome";
@@ -309,14 +310,16 @@ export default async function EventPage({ params }: Props) {
                   About this event
                 </h2>
                 {/*
-                  `description` is markdown in the schema, rendered here as pre-wrapped text.
-                  No markdown renderer is wired up yet, and interpolating organizer-supplied
-                  HTML would be an XSS hole on the most-visited page in the product — so it is
-                  text until a sanitising renderer exists. React escapes it either way.
+                  `description` is markdown in the schema and is finally rendered as markdown.
+                  `Markdown` never reaches `innerHTML` and does not load `rehype-raw`, so raw
+                  HTML in an organizer's description is dropped rather than executed — see the
+                  header of that file before changing its plugin list.
+
+                  A real event description runs to thousands of words of headings, lists and
+                  policy text (waivers, refund terms, category eligibility). As pre-wrapped
+                  text that shipped as a wall of literal asterisks.
                 */}
-                <p className="text-sm leading-relaxed whitespace-pre-line text-pretty">
-                  {event.description}
-                </p>
+                <Markdown>{event.description}</Markdown>
               </section>
             ) : null}
           </div>

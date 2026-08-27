@@ -36,6 +36,48 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**
+ * Tiers, split into their headings, in the order the server sent them.
+ *
+ * A single pass with no sorting: `TIER_SELECT` in `data.ts` orders by
+ * `groupSortOrder, groupName, sortOrder`, so rows for one group arrive contiguous. Sorting here
+ * as well would be a second ordering to keep in step with that one, and the failure mode of a
+ * drift is a group rendered as two headings with the same name.
+ *
+ * Ungrouped tiers (`groupName: null`) form one unnamed run. Postgres sorts NULLs last under
+ * `ASC`, so on an event that groups *some* of its tiers the ungrouped ones land at the bottom,
+ * which is where a reader expects "everything else" to be.
+ */
+function groupTiers(tiers: PublicTier[]): { name: string | null; tiers: PublicTier[] }[] {
+  const runs: { name: string | null; tiers: PublicTier[] }[] = [];
+  for (const tier of tiers) {
+    const last = runs[runs.length - 1];
+    if (last && last.name === tier.groupName) last.tiers.push(tier);
+    else runs.push({ name: tier.groupName, tiers: [tier] });
+  }
+  return runs;
+}
+
+/**
+ * The one line under a collapsed heading: what it costs and whether anything is left.
+ *
+ * A collapsed group has to answer "is there any point opening this?" without being opened. A
+ * bare count would not — five tiers all sold out and five tiers all available look identical —
+ * so the price range comes from the tiers that are **actually on sale**, and a group with none
+ * says so instead of quoting a price nobody can pay.
+ */
+function groupSummary(tiers: PublicTier[]): string {
+  const live = tiers.filter((t) => t.sale.kind === "on-sale");
+  const count = `${tiers.length} ${tiers.length === 1 ? "option" : "options"}`;
+  if (live.length === 0) return `${count} · none on sale`;
+
+  const prices = live.map((t) => t.pricePaise);
+  const low = Math.min(...prices);
+  const high = Math.max(...prices);
+  const range = low === high ? priceLabel(low) : `${priceLabel(low)}–${priceLabel(high)}`;
+  return `${count} · ${range}`;
+}
+
+/**
  * The tier picker — the only interactive part of `/e/[slug]`, and therefore the only part that
  * ships JavaScript.
  *
@@ -150,6 +192,10 @@ export function TierPicker({
   function selectTier(tier: PublicTier) {
     warmCheckout();
     setSelectedId(tier.id);
+    // Keep the chosen tier's group open. Reachable when a selection is made from outside the
+    // group's own rows — and it means the group never collapses out from under the row the
+    // buyer is looking at.
+    if (tier.groupName) toggleGroup(tier.groupName, true);
     // Re-clamp: a tier with minPerOrder 2 must not inherit a quantity of 1 from the last one.
     const next = quantityRange(tier);
     setQuantity((q) => Math.min(Math.max(q, next.min), next.max));
@@ -160,6 +206,35 @@ export function TierPicker({
     setQuantity((q) => Math.min(Math.max(q + by, range.min), range.max));
   }
 
+  const groups = useMemo(() => groupTiers(tiers), [tiers]);
+
+  /*
+   * Which named groups are open.
+   *
+   * Seeded once, from the tier that is selected on first render — an event with 21 tiers across
+   * five groups is unreadable with all of them expanded, and expanding all of them is also the
+   * one state in which the headings buy the reader nothing.
+   *
+   * A `useState` initialiser rather than an effect: the correct set is knowable at first render
+   * and computing it in an effect would flash every group shut and then open one.
+   */
+  const [openGroups, setOpenGroups] = useState<Set<string>>(() => {
+    const selectedGroup = tiers.find((t) => t.id === selectedId)?.groupName;
+    return new Set(selectedGroup ? [selectedGroup] : []);
+  });
+
+  function toggleGroup(name: string, open: boolean) {
+    setOpenGroups((prev) => {
+      // `<details>` fires `toggle` after it has already changed, including on the very first
+      // paint for a group rendered open — so this has to be idempotent rather than a flip.
+      if (prev.has(name) === open) return prev;
+      const next = new Set(prev);
+      if (open) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+  }
+
   if (tiers.length === 0) {
     return (
       <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
@@ -168,19 +243,12 @@ export function TierPicker({
     );
   }
 
-  return (
-    // The one raised block on the page. This is where money is decided, so it is the surface
-    // that sits highest — DESIGN.md §6 level 3, one per screen.
-    <div className="space-y-5 rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)] p-5 shadow-[var(--shadow-raised)]">
-      {/*
-        The tier list stays visible and readable during checkout, but stops being interactive:
-        changing the tier mid-form would silently invalidate the per-ticket fields already
-        filled in against it.
-      */}
-      <fieldset className="space-y-2" disabled={checkingOut}>
-        <legend className="sr-only">Choose a ticket type</legend>
-
-        {tiers.map((tier) => {
+  /**
+   * One tier row. Extracted so the flat list and the grouped one cannot drift — the row is the
+   * thing a buyer actually reads, and two copies of it is two chances for a price or an
+   * availability note to be rendered differently depending on whether the organizer used groups.
+   */
+  function renderTier(tier: PublicTier) {
           const disabled = tier.sale.kind !== "on-sale";
           const checked = tier.id === selectedId;
           const inputId = `${groupId}-${tier.id}`;
@@ -243,7 +311,65 @@ export function TierPicker({
               </label>
             </div>
           );
-        })}
+  }
+
+  return (
+    // The one raised block on the page. This is where money is decided, so it is the surface
+    // that sits highest — DESIGN.md §6 level 3, one per screen.
+    <div className="space-y-5 rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)] p-5 shadow-[var(--shadow-raised)]">
+      {/*
+        The tier list stays visible and readable during checkout, but stops being interactive:
+        changing the tier mid-form would silently invalidate the per-ticket fields already
+        filled in against it.
+      */}
+      <fieldset className="space-y-2" disabled={checkingOut}>
+        <legend className="sr-only">Choose a ticket type</legend>
+
+        {groups.length <= 1 ? (
+          // No groups configured — every existing event. Rendered exactly as before, with no
+          // heading and no disclosure to click through.
+          tiers.map(renderTier)
+        ) : (
+          <div className="space-y-2">
+            {groups.map((group) => {
+              if (group.name === null) {
+                // The ungrouped run stays flat and un-headed. Inventing a heading for it ("Other")
+                // would be us naming something the organizer chose not to name.
+                return (
+                  <div key="__ungrouped" className="space-y-2">
+                    {group.tiers.map(renderTier)}
+                  </div>
+                );
+              }
+              const open = openGroups.has(group.name);
+              return (
+                /*
+                 * `<details>` rather than a hand-rolled disclosure: it is keyboard-operable and
+                 * announced correctly by assistive tech for free, and — the reason that matters
+                 * here — its content is findable by the browser's own in-page search even while
+                 * collapsed in modern engines. Somebody hunting "Cheer Buddy" among 21 tiers is
+                 * the exact reader this feature is for.
+                 */
+                <details
+                  key={group.name}
+                  open={open}
+                  onToggle={(e) => toggleGroup(group.name!, e.currentTarget.open)}
+                  className="rounded-[var(--radius-base)] border border-[var(--line)]"
+                >
+                  <summary className="flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3 [touch-action:manipulation]">
+                    <span className="font-[family-name:var(--font-display)] text-[15px] font-bold tracking-[-0.01em]">
+                      {group.name}
+                    </span>
+                    <span className="text-[13px] text-[var(--ink-muted)]">
+                      {groupSummary(group.tiers)}
+                    </span>
+                  </summary>
+                  <div className="space-y-2 px-2 pb-2">{group.tiers.map(renderTier)}</div>
+                </details>
+              );
+            })}
+          </div>
+        )}
       </fieldset>
 
       {selected && range && checkingOut ? (
