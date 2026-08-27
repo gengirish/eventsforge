@@ -48,6 +48,10 @@ type ReconcileOrdersDto = {
   deliveriesAbandoned: number;
   upiClaimsStale: number;
   upiClaimsOrphaned: number;
+  /** Abandoned carts found still holding a promo redemption. */
+  promosScanned: number;
+  /** …of which the redemption was handed back to the code's remaining supply. */
+  promosReleased: number;
   /** True when Razorpay is unset and the payment sweep was skipped. A configuration, not a fault. */
   gatewaySkipped: boolean;
   alerts: ReconcileAlert[];
@@ -138,6 +142,8 @@ async function handle(req: NextRequest): Promise<Response> {
         deliveriesAbandoned: result.deliveriesAbandoned,
         upiClaimsStale: result.upiClaimsStale,
         upiClaimsOrphaned: result.upiClaimsOrphaned,
+        promosScanned: result.promosScanned,
+        promosReleased: result.promosReleased,
         gatewaySkipped: result.gatewaySkipped,
         alerts: result.alerts,
         durationMs: result.durationMs,

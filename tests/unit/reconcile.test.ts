@@ -61,6 +61,16 @@ type OrderShape = {
   claimedHoursAgo?: number;
   /** ACTIVE / EXPIRED / CONSUMED, or omitted for no hold row at all. */
   hold?: "ACTIVE" | "EXPIRED" | "CONSUMED";
+  /**
+   * Minutes until the hold expires — negative for a hold that already lapsed. Default `+30`.
+   *
+   * `releaseAbandonedPromos()` filters on the hold's own `expiresAt` rather than on order age,
+   * because a gateway hold runs ten minutes and a UPI hold up to three hours. A fixture that
+   * could not move this could only ever exercise one side of that predicate.
+   */
+  holdExpiresInMinutes?: number;
+  /** Attach a promo code and count one redemption against it, as `redeemPromoCode()` would. */
+  promo?: { maxRedemptions?: number | null };
   tickets?: number;
   /** Pre-existing FAILED TICKET_ISSUED rows on the EMAIL channel — the sweep's attempt counter. */
   priorFailures?: number;
@@ -143,8 +153,30 @@ async function makeOrder(shape: OrderShape): Promise<Fixture> {
         eventId: event.id,
         orderId: order.id,
         status: shape.hold,
-        expiresAt: new Date(now + 30 * MINUTE),
+        expiresAt: new Date(now + (shape.holdExpiresInMinutes ?? 30) * MINUTE),
       },
+    });
+  }
+
+  if (shape.promo) {
+    // Written with `redemptions: 1` because the order above stands in for one that already went
+    // through `redeemPromoCode()` — the claim happens when the PENDING order is written.
+    const promo = await prisma.promoCode.create({
+      data: {
+        orgId,
+        eventId: event.id,
+        code: `PROMO-${slug.slice(-8).toUpperCase()}`,
+        type: "PERCENT",
+        valueBps: 1_000,
+        maxRedemptions:
+          shape.promo.maxRedemptions === undefined ? 5 : shape.promo.maxRedemptions,
+        redemptions: 1,
+      },
+      select: { id: true },
+    });
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { promoCodeId: promo.id },
     });
   }
 
@@ -505,10 +537,191 @@ describe.skipIf(!RAW_DATABASE_URL)("reconcile-orders (real Postgres)", () => {
   });
 
   // -------------------------------------------------------------------------------------
+  // Abandoned promo redemptions
+  //
+  // `redeemPromoCode()` claims a redemption when the PENDING order is written. Nothing gave it
+  // back when the buyer simply closed the tab: `reapExpiredHolds()` returns seats without
+  // touching the order, and the only caller of `releasePromoRedemption()` was the Razorpay
+  // `payment.failed` webhook, which a closed tab never produces. On a capped code that meant
+  // every abandoned cart permanently shrank the supply.
+  //
+  // These tests are about *which rows the query selects*, which is why they need real Postgres:
+  // the predicate joins `Hold.expiresAt` and excludes claimed UPI orders, and a mock would just
+  // hand back whatever the fixture put in.
+  // -------------------------------------------------------------------------------------
+
+  /** The remaining supply of the code attached to an order — the number that actually matters. */
+  async function redemptionsFor(orderId: string): Promise<number> {
+    const order = await prisma.order.findUniqueOrThrow({
+      where: { id: orderId },
+      select: { promoCode: { select: { redemptions: true } } },
+    });
+    return order.promoCode?.redemptions ?? -1;
+  }
+
+  const ONLY_PROMOS = { payments: true, deliveries: true, upiClaims: true } as const;
+
+  it("hands back a redemption once the hold has been expired past the grace", async () => {
+    const fx = await makeOrder({
+      status: "PENDING",
+      createdMinutesAgo: 120,
+      hold: "EXPIRED",
+      holdExpiresInMinutes: -90,
+      promo: {},
+    });
+    expect(await redemptionsFor(fx.orderId)).toBe(1);
+
+    const result = await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+
+    expect(result.promosScanned).toBeGreaterThanOrEqual(1);
+    expect(result.promosReleased).toBeGreaterThanOrEqual(1);
+    // The point of the whole sweep: the code can be used again.
+    expect(await redemptionsFor(fx.orderId)).toBe(0);
+
+    const after = await prisma.order.findUniqueOrThrow({
+      where: { id: fx.orderId },
+      select: { status: true },
+    });
+    expect(after.status).toBe("CANCELLED");
+  });
+
+  it("leaves a hold that lapsed only moments ago alone", async () => {
+    // `consumeHold()` deliberately accepts an expired-but-unreaped hold, so a just-lapsed hold is
+    // not evidence of abandonment — the buyer may be on the payment page right now. Cancelling
+    // here would make `markOrderPaid()` refuse the payment that lands a second later.
+    const fx = await makeOrder({
+      status: "PENDING",
+      createdMinutesAgo: 20,
+      hold: "ACTIVE",
+      holdExpiresInMinutes: -1,
+      promo: {},
+    });
+
+    await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+
+    expect(await redemptionsFor(fx.orderId)).toBe(1);
+    const after = await prisma.order.findUniqueOrThrow({
+      where: { id: fx.orderId },
+      select: { status: true },
+    });
+    expect(after.status).toBe("PENDING");
+  });
+
+  it("never touches a UPI order whose buyer has already claimed a payment", async () => {
+    /*
+     * The 2026-08-18 incident shape. This buyer has paid and is waiting for a human to read a
+     * bank app. Cancelling would drop them out of the verification queue `auditUpiClaims()`
+     * exists to surface, leaving real money against an order nobody looks at again.
+     */
+    const fx = await makeOrder({
+      status: "PENDING",
+      createdMinutesAgo: 300,
+      paymentMode: "UPI_VPA",
+      claimedHoursAgo: 4,
+      hold: "EXPIRED",
+      holdExpiresInMinutes: -240,
+      promo: {},
+    });
+
+    await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+
+    const after = await prisma.order.findUniqueOrThrow({
+      where: { id: fx.orderId },
+      select: { status: true, paymentClaimedAt: true },
+    });
+    expect(after.status).toBe("PENDING");
+    expect(after.paymentClaimedAt).not.toBeNull();
+    expect(await redemptionsFor(fx.orderId)).toBe(1);
+  });
+
+  it("leaves an abandoned order that holds no redemption alone", async () => {
+    /*
+     * Scope guard. This sweep frees a scarce resource; an abandoned order with no code is holding
+     * nothing, and cancelling it would be a different decision — it changes what an organizer's
+     * order list shows — smuggled in under this one.
+     */
+    const fx = await makeOrder({
+      status: "PENDING",
+      createdMinutesAgo: 300,
+      hold: "EXPIRED",
+      holdExpiresInMinutes: -240,
+    });
+
+    await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+
+    const after = await prisma.order.findUniqueOrThrow({
+      where: { id: fx.orderId },
+      select: { status: true },
+    });
+    expect(after.status).toBe("PENDING");
+  });
+
+  it("never cancels an order that was paid", async () => {
+    // `cancelPendingOrder()`'s conditional UPDATE is the real guard, so this asserts the guard
+    // rather than the query: a PAID order must survive even if it somehow reaches the sweep.
+    const fx = await makeOrder({
+      status: "PAID",
+      createdMinutesAgo: 300,
+      paidMinutesAgo: 280,
+      deliveredAt: new Date(),
+      hold: "CONSUMED",
+      holdExpiresInMinutes: -240,
+      promo: {},
+    });
+
+    await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+
+    const after = await prisma.order.findUniqueOrThrow({
+      where: { id: fx.orderId },
+      select: { status: true },
+    });
+    expect(after.status).toBe("PAID");
+    // The redemption stays spent: this order really did consume it.
+    expect(await redemptionsFor(fx.orderId)).toBe(1);
+  });
+
+  it("is idempotent — a second tick releases nothing more", async () => {
+    const fx = await makeOrder({
+      status: "PENDING",
+      createdMinutesAgo: 300,
+      hold: "EXPIRED",
+      holdExpiresInMinutes: -240,
+      promo: {},
+    });
+
+    await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+    expect(await redemptionsFor(fx.orderId)).toBe(0);
+
+    const second = await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+
+    // Already CANCELLED, so the conditional UPDATE claims nothing and the counter cannot be
+    // decremented twice — which would otherwise hand out more discounts than the cap allows.
+    expect(await redemptionsFor(fx.orderId)).toBe(0);
+    expect(second.promosReleased).toBe(0);
+  });
+
+  it("cannot drive a redemption counter below zero", async () => {
+    // Belt and braces on `releasePromoRedemption()`'s own clamp. A counter that went negative
+    // would silently raise a code's effective cap.
+    const fx = await makeOrder({
+      status: "PENDING",
+      createdMinutesAgo: 300,
+      hold: "EXPIRED",
+      holdExpiresInMinutes: -240,
+      promo: { maxRedemptions: 1 },
+    });
+
+    await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+    await reconcile.reconcileOrders({ skip: ONLY_PROMOS });
+
+    expect(await redemptionsFor(fx.orderId)).toBe(0);
+  });
+
+  // -------------------------------------------------------------------------------------
   // Shape
   // -------------------------------------------------------------------------------------
 
-  it("runs all three sweeps on an empty window without throwing", async () => {
+  it("runs all four sweeps on an empty window without throwing", async () => {
     const result = await reconcile.reconcileOrders({
       // A window that predates every fixture, so each sweep runs and selects nothing.
       lookbackMs: 1,

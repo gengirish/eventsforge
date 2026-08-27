@@ -34,9 +34,24 @@ import { prisma } from "@/lib/prisma";
  * discount past its cap, or charge a buyer more than the amount they agreed to. Reserving up
  * front moves the failure to the one moment where a refusal is harmless.
  *
- * The cost is that an abandoned checkout holds a redemption until the order is cancelled.
- * `releasePromoRedemption()` is the compensation, and it is on the same paths that release the
- * inventory hold. Both are conditional updates; neither can go negative.
+ * The cost is that an abandoned checkout holds a redemption until the order is cancelled, and
+ * `releasePromoRedemption()` is the compensation.
+ *
+ * **It is deliberately NOT on the same path that releases the inventory hold, and this comment
+ * used to claim it was.** `reapExpiredHolds()` returns seats without touching the order, so for
+ * a long time the only caller of the release was the Razorpay `payment.failed` webhook — which
+ * fires when a buyer *starts* paying and fails, and never when they simply close the tab. Seats
+ * came back; redemptions did not. On a capped code every abandoned cart permanently shrank the
+ * supply, with nothing to show for it.
+ *
+ * The two now have separate compensations on purpose, because they answer to different clocks.
+ * A seat must come back the moment a hold lapses, or a sold-out event stays sold out. A
+ * redemption must NOT, because `consumeHold()` accepts an expired-but-unreaped hold and the
+ * order may still be paid — so releasing it at lapse would let a code be over-redeemed. The
+ * redemption is freed by `releaseAbandonedPromos()` in `src/lib/reconcile.ts`, a full
+ * `PROMO_RELEASE_GRACE_MS` after the hold's own expiry.
+ *
+ * Both are conditional updates; neither can go negative.
  *
  * ── Arithmetic ───────────────────────────────────────────────────────────────
  *

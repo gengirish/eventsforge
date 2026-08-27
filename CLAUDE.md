@@ -166,7 +166,7 @@ exist.
 
 ### The reconcile sweep — `src/lib/reconcile.ts`
 
-Three sweeps behind one handler, scheduled hourly since 2026-08-27 (see "Crons" above), and
+Four sweeps behind one handler, scheduled hourly since 2026-08-27 (see "Crons" above), and
 **the only thing in the system that performs any of them**. Unlike `release-holds`, this one has
 no inline primary path to fall back on: if it stops running, a lost webhook stays lost and a
 failed ticket email stays unsent.
@@ -175,6 +175,7 @@ failed ticket email stays unsent.
 recoverPayments()  PENDING + razorpayOrderId, past a 10-min grace → ask Razorpay → markOrderPaid()
 retryDeliveries()  PAID + deliveredAt IS NULL, past a 2-min grace → fulfillOrder()
 auditUpiClaims()   PENDING + paymentClaimedAt older than 6h       → REPORTS ONLY, mints nothing
+releaseAbandonedPromos()  PENDING + promoCodeId, hold expired >30m  → cancelPendingOrder()
 ```
 
 Each of the three exists because of a specific production failure:
@@ -185,11 +186,42 @@ Each of the three exists because of a specific production failure:
   `UPI_CLAIM_ORPHANED`, distinguished from a merely slow claim, because the two need different
   actions: one needs a refund, the other needs somebody to look at a bank app. The
   `@@index([orgId, status, paymentClaimedAt])` is what makes it cheap.
+- **2026-08-27.** `redeemPromoCode()` claims a redemption when the PENDING order is written, and
+  nothing gave it back when a buyer closed the tab: `reapExpiredHolds()` returns seats without
+  touching the order, and the only caller of `releasePromoRedemption()` was the Razorpay
+  `payment.failed` webhook, which fires only when somebody *starts* paying and fails. Seats came
+  back, redemptions did not, so on a capped code every abandoned cart permanently shrank the
+  supply — and `src/lib/promo.ts` claimed the opposite ("on the same paths that release the
+  inventory hold"). `releaseAbandonedPromos()` is the compensation.
+
+  **Its three refusals are the whole design**, and each is a way this sweep could become an
+  incident rather than a fix:
+
+  - **Only orders holding a redemption** (`promoCodeId: { not: null }`). Cancelling abandoned
+    orders generally is a different decision — it changes what an organizer's order list shows —
+    and must not ride in under this one.
+  - **Only `PROMO_RELEASE_GRACE_MS` past the hold's own `expiresAt`**, never a fixed age. Gateway
+    holds run 10 minutes and UPI holds up to 180, and `consumeHold()` accepts an
+    expired-but-unreaped hold on purpose — so a just-lapsed hold may still be mid-payment. Cancel
+    too early and `markOrderPaid()`'s `WHERE status = 'PENDING'` refuses the payment landing a
+    second later: money taken, no ticket.
+  - **Never a UPI order with `paymentClaimedAt` set.** That buyer has paid and is waiting on a
+    human — the 2026-08-18 shape above. Cancelling drops them out of the very queue
+    `auditUpiClaims()` exists to surface.
+
+  The write is `cancelPendingOrder()`, already the one definition of "give this order's resources
+  back": its conditional UPDATE means a payment in the same instant wins and the sweep no-ops,
+  which is also what makes a second tick release nothing more.
+
 - **2026-08-19.** An AgentMail platform outage (13:45 UTC, 3h06m) left three paid orders with
   minted tickets and no email. They sat undelivered for two and a half hours and were found only
   because somebody went looking for something else. `retryDeliveries()` is the answer.
 
-Four rules the sweep may not break, each with a test in `tests/unit/reconcile.test.ts`:
+Five rules the sweep may not break, each with a test in `tests/unit/reconcile.test.ts`:
+
+- **It never releases a redemption a paid order really consumed.** See the promo refusals above;
+  the counter is clamped at zero and the cancel is conditional, so neither a replay nor a race
+  can hand out more discounts than a code's cap allows.
 
 - **It never turns a claim into a ticket.** A cron that verified UPI claims would make that rail
   *type twelve digits, get in free*. Step 3 counts and reports and writes nothing — the mirror of

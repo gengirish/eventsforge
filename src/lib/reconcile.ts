@@ -1,4 +1,4 @@
-import { fulfillOrder, markOrderPaid } from "@/lib/checkout";
+import { cancelPendingOrder, fulfillOrder, markOrderPaid } from "@/lib/checkout";
 import { prisma } from "@/lib/prisma";
 import { fetchRazorpayOrderPayments, isRazorpayConfigured } from "@/lib/razorpay";
 
@@ -78,6 +78,22 @@ export const STALE_CLAIM_MS = 6 * 60 * 60_000;
  * weekend outage and short enough that a permanent failure eventually stops being retried and
  * starts being somebody's job.
  */
+/**
+ * How long after a hold has **already expired** an abandoned promo order is left alone.
+ *
+ * Deliberately generous, because the two failure modes are not symmetric. Waiting too long costs
+ * a redemption being held a while longer. Cancelling too early flips a live order to CANCELLED,
+ * and `markOrderPaid()`'s conditional UPDATE (`WHERE status = 'PENDING'`) then refuses the
+ * payment that arrives a moment later — money taken, no ticket, and a human needed. That is the
+ * expensive direction, so this errs hard the other way.
+ *
+ * It is measured from the hold's own `expiresAt`, never from order creation: a gateway hold runs
+ * ten minutes and a UPI hold up to three hours, so any fixed age would be wrong for one of them.
+ * And `consumeHold()` deliberately accepts an expired-but-unreaped hold, which is exactly why a
+ * just-lapsed hold is not yet evidence of abandonment.
+ */
+export const PROMO_RELEASE_GRACE_MS = 30 * 60_000;
+
 export const RECONCILE_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 
 /** Orders examined per sweep per tick. Bounded so one tick cannot run past the function limit. */
@@ -115,7 +131,9 @@ export type ReconcileAlertKind =
    * the reaper returned the seats, and `consumeHold()` will now refuse for ever. Verifying this
    * order cannot mint. It needs a refund or a fresh order, and it needs a human today.
    */
-  | "UPI_CLAIM_ORPHANED";
+  | "UPI_CLAIM_ORPHANED"
+  /** An abandoned promo order could not be cancelled. The redemption is still held. */
+  | "PROMO_RELEASE_FAILED";
 
 export type ReconcileAlert = {
   kind: ReconcileAlertKind;
@@ -148,6 +166,10 @@ export type ReconcileResult = {
   upiClaimsStale: number;
   /** …of which the hold is gone, so verifying can no longer mint. */
   upiClaimsOrphaned: number;
+  /** Abandoned PENDING orders holding a promo redemption, found past their hold's expiry. */
+  promosScanned: number;
+  /** …of which the order was cancelled and the redemption actually handed back. */
+  promosReleased: number;
   /** True when Razorpay is unset, so the payment sweep did not run. Not an error. */
   gatewaySkipped: boolean;
   /** Everything a human needs to look at, bounded to keep one bad tick's log readable. */
@@ -163,7 +185,13 @@ export type ReconcileOptions = {
   lookbackMs?: number;
   limit?: number;
   /** Skip a sweep entirely. Used by tests and by a targeted manual invocation. */
-  skip?: { payments?: boolean; deliveries?: boolean; upiClaims?: boolean };
+  promoReleaseGraceMs?: number;
+  skip?: {
+    payments?: boolean;
+    deliveries?: boolean;
+    upiClaims?: boolean;
+    abandonedPromos?: boolean;
+  };
 };
 
 /** Alerts are capped: a systemic failure should not write a thousand-line log entry. */
@@ -462,6 +490,106 @@ async function auditUpiClaims(
   return state;
 }
 
+type PromoSweepState = Pick<ReconcileResult, "promosScanned" | "promosReleased">;
+
+/**
+ * Hand back promo redemptions held by carts nobody is going to pay for.
+ *
+ * ── Why this sweep has to exist ────────────────────────────────────────────────────────────
+ *
+ * `redeemPromoCode()` claims a redemption when the PENDING order is written, not when it is
+ * paid — reserving up front moves the only possible refusal to the one moment where refusing is
+ * harmless, instead of after the buyer has been charged. The stated cost is that an abandoned
+ * checkout holds its redemption "until the order is cancelled".
+ *
+ * Nothing cancelled it. `releasePromoRedemption()` had exactly one caller, the Razorpay
+ * `payment.failed` webhook, which fires only when a buyer *starts* paying and fails. A closed
+ * tab produces no webhook at all, so the seats came back through `reapExpiredHolds()` and the
+ * redemption never did. On a capped code every abandoned cart permanently shrank the supply,
+ * silently, and `src/lib/promo.ts` claimed the opposite.
+ *
+ * ── What it may and may not touch ──────────────────────────────────────────────────────────
+ *
+ * Three rules, each of which is the difference between a compensation and an incident:
+ *
+ *  1. **Only orders that hold a redemption.** `promoCodeId: { not: null }` — this sweep exists to
+ *     free a scarce resource, and an abandoned order without a code is holding nothing. Cancelling
+ *     those too would be a different decision (it changes what an organizer's order list shows)
+ *     smuggled in under this one.
+ *
+ *  2. **Only past the hold's own expiry, plus a grace.** Never a fixed age: gateway holds run ten
+ *     minutes and UPI holds up to three hours. `consumeHold()` accepts an expired-but-unreaped
+ *     hold on purpose, so a hold that lapsed a second ago may still be mid-payment.
+ *
+ *  3. **Never a UPI order with `paymentClaimedAt` set.** That buyer has paid and is waiting for a
+ *     human to read a bank app — the 2026-08-18 incident exactly. Cancelling it would take the
+ *     order out of the verification queue that `auditUpiClaims()` exists to surface, and leave
+ *     real money against an order nobody will ever look at again.
+ *
+ * The write is `cancelPendingOrder()`, which is already the one definition of "give this order's
+ * resources back": its conditional UPDATE on `status: PENDING` means a payment landing in the
+ * same instant wins and this becomes a no-op, and `releaseHoldForOrder()` inside it is harmless
+ * on a hold the reaper already took.
+ */
+async function releaseAbandonedPromos(
+  now: Date,
+  opts: Required<Pick<ReconcileOptions, "promoReleaseGraceMs" | "lookbackMs" | "limit">>,
+  alerts: ReconcileAlert[]
+): Promise<PromoSweepState> {
+  const state: PromoSweepState = { promosScanned: 0, promosReleased: 0 };
+
+  // Everything whose hold expired before this instant is fair game.
+  const cutoff = new Date(now.getTime() - opts.promoReleaseGraceMs);
+
+  const abandoned = await prisma.order.findMany({
+    where: {
+      status: "PENDING",
+      promoCodeId: { not: null },
+      // Rule 3. A claimed UPI order belongs to the human queue, not to this sweep.
+      paymentClaimedAt: null,
+      createdAt: { gte: new Date(now.getTime() - opts.lookbackMs) },
+      // Rule 2, expressed as a join predicate so the database does the filtering. An order with
+      // no hold row at all is deliberately excluded: every order is written with its hold in one
+      // transaction, so a missing hold is a shape this code does not understand, and cancelling
+      // on a shape you do not understand is how a sweep becomes an incident.
+      hold: { is: { expiresAt: { lt: cutoff } } },
+    },
+    orderBy: { createdAt: "asc" },
+    take: opts.limit,
+    select: {
+      id: true,
+      reference: true,
+      orgId: true,
+      promoCode: { select: { code: true } },
+      hold: { select: { expiresAt: true, status: true } },
+    },
+  });
+
+  for (const order of abandoned) {
+    state.promosScanned += 1;
+    try {
+      const result = await cancelPendingOrder(order.id, {
+        reason: "Abandoned checkout — promo redemption released",
+      });
+      if (result.promoReleased) state.promosReleased += 1;
+    } catch (err) {
+      // Per-order failures never abort the sweep, matching every other sweep here. The next
+      // tick will find this order again — the query is idempotent and the write is conditional.
+      pushAlert(alerts, {
+        kind: "PROMO_RELEASE_FAILED",
+        orderId: order.id,
+        reference: order.reference,
+        orgId: order.orgId,
+        detail:
+          `could not release ${order.promoCode?.code ?? "a promo code"}: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+
+  return state;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -516,10 +644,23 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
         alerts
       );
 
+  const promos = options.skip?.abandonedPromos
+    ? { promosScanned: 0, promosReleased: 0 }
+    : await releaseAbandonedPromos(
+        now,
+        {
+          promoReleaseGraceMs: options.promoReleaseGraceMs ?? PROMO_RELEASE_GRACE_MS,
+          lookbackMs,
+          limit,
+        },
+        alerts
+      );
+
   return {
     ...payments,
     ...deliveries,
     ...claims,
+    ...promos,
     alerts,
     durationMs: Date.now() - startedAt,
   };
