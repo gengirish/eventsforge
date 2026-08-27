@@ -512,9 +512,27 @@ form, and no shared variable in `PUT /api/org` that a later edit could reuse on 
 `UPI_VPA` event whose org has no `collectionVpa` cannot be published — a cross-table invariant
 Postgres cannot express, enforced in the route.
 
-**This rail cannot collect a platform fee, and its refunds are manual.** The money goes
-buyer → organizer directly, so there is no point at which a take rate can be deducted; harmless
-while `platformFeeBps` is 0, silently ineffective if it is ever restored. And a verified UPI
+**This rail cannot collect a platform fee, and `computeOrderMoney()` now enforces that.** The
+money goes buyer → organizer directly, so there is no point at which a take rate can be deducted.
+`FeeSettings.paymentMode` is **required, with no default**, and a `UPI_VPA` order gets
+`platformFeePaise: 0` and `platformFeeBpsSnapshot: 0` whatever the organization is configured to.
+
+This used to read "harmless while `platformFeeBps` is 0, silently ineffective if it is ever
+restored". It was worse than ineffective. Restoring 300 bps / ₹300 on 2026-08-27 took a live ₹699
+ticket to ₹722.97 and a ₹1 early-bird to ₹4.03 — and under `feeBearer: BUYER` every rupee of that
+surplus went to the *organizer*, because on this rail the buyer pays their VPA. An overcharge
+routed to somebody who never asked for it, earning the platform nothing.
+
+Three properties, each with a test in `tests/unit/checkout.test.ts`:
+
+- **The rail decides, not the fee bearer.** `ORGANIZER` bearing is equally zeroed.
+- **The snapshot is zeroed with the charge.** `platformFeeBpsSnapshot` means "what this order was
+  actually charged"; recording 300 while charging nothing makes `order-money-card.tsx` lie.
+- **A corrupt fee configuration still throws.** Validation runs before the zeroing, so a bad org
+  config cannot hide behind the rail that ignores it.
+
+The zeroing lives in the pure function rather than at the call site, so a third caller cannot
+forget — and `paymentMode` has no default for the same reason `SeedEvent.paymentMode` has none. And a verified UPI
 order carries a synthesized `manual_…` reference, so `isGatewayRefundable()` correctly refuses
 it: the refund engine can record a refund it can never execute. Paying it back is the
 organizer's own transfer.
@@ -624,6 +642,10 @@ an argument and every caller sources it from `Organization` — so the whole res
 default plus an UPDATE.
 
 Razorpay's own cut is unaffected either way and still recorded per order in `gatewayFeePaise`.
+
+**A `UPI_VPA` event charges no platform fee regardless of what its organization is set to** — see
+"Direct UPI collection" below. So an org's rate is the rate its *gateway* events charge, and
+`/dashboard/billing` showing 3% does not mean a direct-UPI buyer pays it.
 
 Both rates are editable by an `OWNER` through `PUT /api/org` and the settings form, bounded at
 2500 bps and ₹100 — they multiply into every order, and a fat-fingered `30000` would otherwise

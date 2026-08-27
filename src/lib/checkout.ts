@@ -197,6 +197,13 @@ export type FeeSettings = {
   platformFeeBps: number;
   platformFeeFlatPaise: number;
   feeBearer: FeeBearer;
+  /**
+   * The rail this order settles on. **Required, with no default**, because a default is exactly
+   * how this went wrong: the fee is uncollectible on `UPI_VPA` and a caller that forgets to say
+   * so silently charges a buyer for it. Same discipline `SeedEvent.paymentMode` records in the
+   * e2e helpers — state anything a product default might later move under you.
+   */
+  paymentMode: PaymentMode;
 };
 
 export type CartLine = {
@@ -277,6 +284,18 @@ function requireNonNegativeInt(value: number, what: string): number {
  *  - **`ORGANIZER` fee bearing never changes the buyer's total.** The fee is recorded and comes
  *    out of the settlement (`organizerNetPaise`), not off the price tag.
  *
+ *  - **A `UPI_VPA` order carries no platform fee at all, whatever the organization is set to.**
+ *    On that rail the buyer pays the organizer's own VPA and the money never touches the
+ *    IntelliForge merchant account, so there is no point at which a take rate could be deducted.
+ *    Adding one anyway does not produce revenue — under `feeBearer: BUYER` it inflates the price
+ *    the buyer pays and hands the surplus to the organizer, which is an overcharge routed to
+ *    somebody who never asked for it. This is not hypothetical: restoring the fee on 2026-08-27
+ *    turned a live ₹699 ticket into ₹722.97 and a ₹1 early-bird into ₹4.03 before anyone noticed.
+ *
+ *    Zeroed here rather than at the call site, so a third caller cannot forget. And the *snapshot*
+ *    is zeroed with it — `platformFeeBpsSnapshot` means "what this order was actually charged",
+ *    and recording 300 while charging nothing would make `order-money-card.tsx` lie about it.
+ *
  * `gatewayFeePaise` is always 0 here. Razorpay reports its cut only on capture, so it is filled
  * in by whichever confirmation path carries the payment entity, and it never affects
  * `totalPaise` — the buyer does not pay the gateway's fee, the platform does.
@@ -286,8 +305,14 @@ export function computeOrderMoney(
   fees: FeeSettings,
   requestedDiscountPaise = 0
 ): OrderMoney {
-  const bps = requireNonNegativeInt(fees.platformFeeBps, "platformFeeBps");
-  const flat = requireNonNegativeInt(fees.platformFeeFlatPaise, "platformFeeFlatPaise");
+  // Validated first and zeroed second, deliberately: a corrupt fee configuration must still
+  // throw on a UPI_VPA event rather than being masked by the rail that ignores it.
+  const configuredBps = requireNonNegativeInt(fees.platformFeeBps, "platformFeeBps");
+  const configuredFlat = requireNonNegativeInt(fees.platformFeeFlatPaise, "platformFeeFlatPaise");
+
+  const feeIsCollectible = fees.paymentMode !== "UPI_VPA";
+  const bps = feeIsCollectible ? configuredBps : 0;
+  const flat = feeIsCollectible ? configuredFlat : 0;
 
   let subtotalPaise = 0;
   let ticketCount = 0;
@@ -706,6 +731,9 @@ export async function createPendingOrder(
     platformFeeBps: event.org.platformFeeBps,
     platformFeeFlatPaise: event.org.platformFeeFlatPaise,
     feeBearer: event.org.feeBearer,
+    // The event's rail, not the org's default. `Organization.defaultPaymentMode` only seeds new
+    // events; the live rail is per event and is what `paymentModeSnapshot` records below.
+    paymentMode: event.paymentMode,
   };
 
   const gross = computeOrderMoney(lines, fees, 0);

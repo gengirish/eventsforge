@@ -75,8 +75,14 @@ const FEES_BUYER: FeeSettings = {
   platformFeeBps: 300,
   platformFeeFlatPaise: 300,
   feeBearer: "BUYER",
+  // Stated, never inherited. `FeeSettings.paymentMode` is required precisely because a default
+  // is how a UPI order silently acquired a fee it cannot collect — and a fixture that omits the
+  // rail is the same class of bug as the one `SeedEvent.paymentMode` records in the e2e helpers.
+  paymentMode: "GATEWAY",
 };
 const FEES_ORGANIZER: FeeSettings = { ...FEES_BUYER, feeBearer: "ORGANIZER" };
+/** The direct-UPI rail, where no platform fee can be collected at all. */
+const FEES_UPI: FeeSettings = { ...FEES_BUYER, paymentMode: "UPI_VPA" };
 
 function line(over: Partial<CartLine> = {}): CartLine {
   return {
@@ -129,6 +135,81 @@ describe("isGatewayRefundable — what a refund can be issued against", () => {
 
   it("tolerates surrounding whitespace on a genuine id", () => {
     expect(isGatewayRefundable("  pay_R1a2B3c4  ")).toBe(true);
+  });
+});
+
+/**
+ * The direct-UPI rail cannot collect a platform fee — the buyer pays the organizer's own VPA and
+ * the money never touches the IntelliForge merchant account, so there is no point at which a take
+ * rate could be deducted.
+ *
+ * CLAUDE.md called this "silently ineffective if [the fee] is ever restored". It turned out to be
+ * worse than ineffective. Restoring 300 bps / ₹300 on 2026-08-27 took a live ₹699 ticket to
+ * ₹722.97 and a ₹1 early-bird to ₹4.03, and under `feeBearer: BUYER` every rupee of that surplus
+ * went to the organizer rather than to the platform: an overcharge routed to somebody who never
+ * asked for it.
+ *
+ * These tests are what stops it coming back. They are about the *rail*, not about the
+ * organization's configuration — an org may legitimately carry 300/300 and still sell a UPI event.
+ */
+describe("the UPI rail carries no platform fee", () => {
+  it("charges the buyer exactly the ticket price, whatever the org is configured to", () => {
+    const money = computeOrderMoney([line({ quantity: 2 })], FEES_UPI);
+    expect(money.subtotalPaise).toBe(200_000);
+    expect(money.platformFeePaise).toBe(0);
+    expect(money.platformFeeFlatPaise).toBe(0);
+    // The whole point: the buyer pays the ticket price and nothing more.
+    expect(money.totalPaise).toBe(200_000);
+  });
+
+  it("zeroes the snapshot too, so the order card cannot claim a fee it never charged", () => {
+    const money = computeOrderMoney([line()], FEES_UPI);
+    // `platformFeeBpsSnapshot` means "what this order was actually charged". Recording 300 while
+    // charging nothing would make `order-money-card.tsx` render a fee that does not exist.
+    expect(money.platformFeeBpsSnapshot).toBe(0);
+  });
+
+  it("is decided by the rail, not by the fee bearer", () => {
+    for (const bearer of ["BUYER", "ORGANIZER"] as const) {
+      const money = computeOrderMoney([line()], { ...FEES_UPI, feeBearer: bearer });
+      expect(money.platformFeePaise, bearer).toBe(0);
+      expect(money.totalPaise, bearer).toBe(100_000);
+    }
+  });
+
+  it("leaves the gateway rail untouched", () => {
+    // The guard must be narrow. A change that zeroed the fee everywhere would pass every
+    // assertion above and quietly stop the platform earning anything at all.
+    const gateway = computeOrderMoney([line({ quantity: 2 })], FEES_BUYER);
+    expect(gateway.platformFeePaise).toBe(6_600);
+    expect(gateway.totalPaise).toBe(206_600);
+  });
+
+  /*
+   * Validation still runs on the raw configuration. A corrupt fee must throw on a UPI event as
+   * loudly as it would on a gateway one — masking it behind the rail that ignores it would let a
+   * broken org config sit undetected until its first gateway sale.
+   */
+  it("still rejects a corrupt fee configuration", () => {
+    expect(() =>
+      computeOrderMoney([line()], { ...FEES_UPI, platformFeeBps: -1 })
+    ).toThrow();
+    expect(() =>
+      computeOrderMoney([line()], { ...FEES_UPI, platformFeeFlatPaise: 1.5 })
+    ).toThrow();
+  });
+
+  it("reproduces the exact production overcharge, now at the right price", () => {
+    // d-j-evening, 2026-08-27: ₹699 Regular and ₹1 Early Bird on a UPI_VPA event whose org had
+    // just been moved to 300/300.
+    const regular = computeOrderMoney(
+      [line({ unitPricePaise: 69_900 })],
+      FEES_UPI
+    );
+    expect(regular.totalPaise).toBe(69_900);
+
+    const earlyBird = computeOrderMoney([line({ unitPricePaise: 100 })], FEES_UPI);
+    expect(earlyBird.totalPaise).toBe(100);
   });
 });
 
