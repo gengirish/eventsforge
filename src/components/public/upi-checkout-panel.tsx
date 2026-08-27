@@ -171,6 +171,7 @@ export function UpiCheckoutPanel({
   timezone,
   quantity,
   buyerEmail,
+  appliedPromo,
   onBack,
 }: {
   orderId: string;
@@ -181,6 +182,8 @@ export function UpiCheckoutPanel({
   timezone: string;
   quantity: number;
   buyerEmail: string;
+  /** The discount the server applied, echoed from the hold. `null` when no code was used. */
+  appliedPromo: { code: string; discountPaise: number } | null;
   onBack: () => void;
 }) {
   const formId = useId();
@@ -339,6 +342,14 @@ export function UpiCheckoutPanel({
           <div>
             <p className="text-xs text-[var(--ink-muted)]">Amount</p>
             <p className="numeric font-bold">{formatPaise(upi.amountPaise)}</p>
+            {/* The amount above is already discounted, so this only explains *why* it is lower
+                than the ticket price. Without it a buyer comparing the two has to infer it. */}
+            {appliedPromo ? (
+              <p className="text-xs text-[var(--ink-muted)]">
+                includes <span className="font-mono">{appliedPromo.code}</span> —{" "}
+                {formatPaise(appliedPromo.discountPaise)} off
+              </p>
+            ) : null}
           </div>
           <div>
             <p className="text-xs text-[var(--ink-muted)]">Reference</p>

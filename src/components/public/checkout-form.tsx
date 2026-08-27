@@ -11,6 +11,7 @@ import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { useErrorFocus } from "@/components/use-error-focus";
 import { hasPendingFiles, resolvePendingFiles } from "@/components/public/registration-file-upload";
 import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
+import { formatPaise } from "@/components/format";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
 import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
@@ -165,6 +166,17 @@ export function CheckoutForm({
   // the only signal that ever sets it — never inferred from filling in a phone number or from
   // completing checkout itself.
   const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const [promoCode, setPromoCode] = useState("");
+  /**
+   * The discount the server actually applied, echoed back on the hold.
+   *
+   * Read from `HoldResponse.promo` and never computed here. A discount worked out in the browser
+   * is a discount that can disagree with the one the buyer is charged — the same rule this file's
+   * header states about the total, and the reason nothing else on this form does arithmetic.
+   */
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discountPaise: number } | null>(
+    null
+  );
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [ticketAnswers, setTicketAnswers] = useState<Record<string, unknown>[]>(
     Array.from({ length: quantity }, () => ({}))
@@ -205,6 +217,7 @@ export function CheckoutForm({
         timezone={timezone}
         quantity={quantity}
         buyerEmail={buyerEmail}
+        appliedPromo={appliedPromo}
         onBack={() => {
           // The hold already exists server-side and is left to expire on its own TTL — same
           // posture as dismissing the Razorpay modal below. Nothing here deletes it.
@@ -233,6 +246,22 @@ export function CheckoutForm({
         {reference ? (
           <p className="text-sm text-[var(--ink-muted)]">
             Order reference <span className="numeric font-bold text-[var(--ink)]">{reference}</span>
+          </p>
+        ) : null}
+
+        {/*
+          Confirms the code did something.
+
+          This matters most on the path with no payment step at all: a 100% code brings the total
+          to zero, so `requiresPayment` is false and the buyer never sees an amount anywhere.
+          Without this line they would have no evidence the code was applied rather than ignored.
+
+          The number is the server's (`HoldResponse.promo.discountPaise`), never recomputed here.
+        */}
+        {appliedPromo ? (
+          <p className="text-sm text-[var(--ink-muted)]">
+            Promo code <span className="font-mono font-bold text-[var(--ink)]">{appliedPromo.code}</span>{" "}
+            applied — <span className="numeric font-bold text-[var(--ink)]">{formatPaise(appliedPromo.discountPaise)}</span> off.
           </p>
         ) : null}
 
@@ -407,6 +436,10 @@ export function CheckoutForm({
           // mode this whole shape is meant to make impossible; keep the three in step.
           marketingOptIn,
           items: [{ ticketTypeId, quantity }],
+          // Omitted entirely when blank, rather than sent as "". The schema takes an optional
+          // nullable string and `createPendingOrder` only looks it up when it is non-empty, so an
+          // empty box must not turn into a lookup that fails.
+          ...(promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
           ...(orderFields.length || ticketFields.length
             ? { form: { order: orderAnswers, tickets: perTicketAnswers } }
             : {}),
@@ -421,6 +454,7 @@ export function CheckoutForm({
       }
 
       const data: HoldResponse = hold.data;
+      setAppliedPromo(data.promo);
       setReference(data.reference);
       setBuyerEmail(buyer.email.trim().toLowerCase());
 
@@ -593,6 +627,40 @@ export function CheckoutForm({
               {phoneError}
             </p>
           ) : null}
+        </div>
+
+        {/*
+          Promo code.
+          
+          **There is no separate "Apply" step, and that is deliberate.** A code is redeemed in the
+          same transaction that writes the order (`redeemPromoCode()`'s conditional UPDATE is what
+          makes `maxRedemptions` hold under concurrency), so a quote-then-apply flow would show a
+          discount that a concurrent buyer could take before this one submits. One round trip
+          means the number the buyer is shown is the number they are charged.
+
+          A bad code costs nothing: `createPendingOrder()` validates it *before* `takeHold()`, so
+          `PROMO_INVALID` comes back with no seat reserved and the buyer can correct it in place.
+        */}
+        <div className="space-y-2 border-t border-[var(--line)] pt-5">
+          <Labelled
+            id={`${formId}-promo`}
+            label="Promo code"
+            help="Optional. Leave blank if you do not have one."
+          >
+            <Input
+              id={`${formId}-promo`}
+              name="promoCode"
+              value={promoCode}
+              // Uppercased as they type, because that is how codes are stored and printed. The
+              // server normalises independently — this is the display half, not the control.
+              onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              className="font-mono uppercase"
+              placeholder="TEAM25"
+            />
+          </Labelled>
         </div>
 
         {/*
