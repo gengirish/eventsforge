@@ -18,10 +18,12 @@ import type { ApiResponse } from "@/lib/api-response";
  * for events nobody is currently browsing, so the organizer's dashboard numbers are right even
  * when the public page is idle.
  *
- * **As of 2026-08-21 it does not fire at all**, and the sentence above is why that was the safe
- * one to switch off: `vercel.json` is `{ "crons": [] }` (CLAUDE.md, "Crons are switched off").
- * This route ran `* * * * *`, which kept the Neon compute from ever idling and exhausted its
- * quota. **Do not restore a per-minute schedule to freshen a dashboard number.**
+ * **It still does not fire on a schedule**, and the sentence above is why it is the one that
+ * stayed off when the other two were restored on 2026-08-27 (CLAUDE.md, "Crons"). This route ran
+ * `* * * * *`, which kept the Neon compute from ever idling and exhausted its quota, taking
+ * production down with it. **Do not restore a per-minute schedule to freshen a dashboard
+ * number** — and if it is ever scheduled again, it goes on the same `0 * * * *` tick as the
+ * others, because staggered wake windows interleave into continuous uptime.
  *
  * It is deliberately safe to run concurrently with itself and with any inline reap: the reap
  * claims each hold with a conditional `ACTIVE → EXPIRED` update in the same statement that

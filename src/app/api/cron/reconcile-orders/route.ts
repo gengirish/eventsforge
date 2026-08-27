@@ -9,10 +9,10 @@ import type { ApiResponse } from "@/lib/api-response";
  * It is the recovery path §5.1 and the dual-path idempotency section both name for a payment that
  * arrived when the webhook was lost *and* the buyer closed the tab.
  *
- * **No schedule points at it today.** `vercel.json` is `{ "crons": [] }` as of 2026-08-21 — see
- * CLAUDE.md, "Crons are switched off", for why the schedules were removed and what it costs. The
- * `POST` below is how the sweep is driven in the meantime, and of the three handlers this is the
- * one worth remembering to run.
+ * **Scheduled hourly (`0 * * * *`) since 2026-08-27**, on the same tick as `drain-refunds` so the
+ * Neon compute still gets an idle window — see CLAUDE.md, "Crons". Hourly is a deliberate trade:
+ * a lost webhook can leave a buyer paid-with-no-ticket for up to an hour, so on a sale day drive
+ * the `POST` by hand in between rather than tightening the schedule.
  *
  * `src/middleware.ts` classifies `/api/cron/*` as self-verifying and waves it through without a
  * Clerk session, so this handler authenticates itself against `Authorization: Bearer
@@ -21,8 +21,9 @@ import type { ApiResponse } from "@/lib/api-response";
  * **This route is not a backstop the way `release-holds` is.** An unreaped hold is returned by
  * the next inline reap, so that cron never firing costs staleness. Nothing else in the system
  * performs this sweep. If this route stops running, a lost webhook stays lost, a failed ticket
- * email stays unsent, and a neglected UPI claim stays invisible — all three of which have
- * happened in production, all three found by hand.
+ * email stays unsent, a neglected UPI claim stays invisible, and an abandoned cart keeps its
+ * promo redemption for ever — all four of which have happened in production, all four found by
+ * hand.
  *
  * Vercel Cron issues a `GET`. `POST` is exported for manual invocation with the same secret.
  */

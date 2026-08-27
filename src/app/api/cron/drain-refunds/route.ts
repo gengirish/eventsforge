@@ -62,10 +62,11 @@ const WALL_CLOCK_BUDGET_MS = 8_000;
 
 /** See the module header, "Stuck refunds". The threshold was chosen against a ten-minute cron
  *  — ~144 attempts in 24h, long enough to rule out a transient gateway blip and short enough
- *  that a human finds out the same day. **No schedule drives this route today** (`vercel.json`
- *  is `{ "crons": [] }`), so the attempt count behind a 24h-stuck refund is now however many
- *  times somebody POSTed it by hand — possibly zero. The window still means what it says; what
- *  it no longer implies is that anything has been retrying inside it. */
+ *  that a human finds out the same day. **The schedule is hourly since 2026-08-27**, not the
+ *  ten minutes that threshold was sized against, so a 24h-stuck refund now sits behind ~24
+ *  attempts rather than ~144. The window still means what it says — it is long enough to rule
+ *  out a transient blip either way — but do not read the attempt count as the dense retry
+ *  history the original number implied. */
 const STUCK_AFTER_MS = 24 * 60 * 60 * 1000;
 
 type StuckRefund = {
