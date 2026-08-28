@@ -3,15 +3,22 @@ import { loadDashboard } from "@/components/dashboard/data";
 import { formatPaise } from "@/components/format";
 import { NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { SettlementList } from "@/components/dashboard/settlement-list";
+import { loadSettlements } from "@/lib/settlements";
 
 export const metadata: Metadata = { title: "Billing" };
 
 /**
- * `/dashboard/billing` — OWNER only.
+ * `/dashboard/billing` — OWNER only. The fee configuration the platform applies, and the payout
+ * history it produced.
  *
- * Phase 1 shows the fee configuration the platform will apply. Settlement history and net
- * payable arrive in phase 9, once orders exist; there is deliberately nothing fabricated here
- * in the meantime.
+ * **Read-only on both halves.** The fee fields are edited through the settings form; settlements
+ * are cut and marked paid behind `ADMIN_SECRET` (PLAN-SETTLEMENT.md D1), because an organizer
+ * asserting their own payout landed is an assertion about money they are the interested party in.
+ *
+ * The fee shown here is what this organization's **gateway** events charge. A `UPI_VPA` event
+ * charges no platform fee at all whatever this says, and produces no settlement — the buyer pays
+ * the organizer's own VPA and the money never passes through us.
  */
 export default async function BillingPage() {
   const state = await loadDashboard();
@@ -27,11 +34,13 @@ export default async function BillingPage() {
     );
   }
 
+  const settlements = await loadSettlements(state.session.orgId);
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Billing"
-        description="How the platform fee is calculated on every order you sell."
+        description="How the platform fee is calculated on every order you sell, and what has been paid out to you."
       />
 
       <Card>
@@ -99,10 +108,13 @@ export default async function BillingPage() {
         <CardHeader>
           <CardTitle>Settlements</CardTitle>
           <CardDescription>
-            Net payable and settlement history land in phase 9, alongside refunds. There are no
-            orders to settle until checkout ships.
+            What has been paid out to you, one entry per bank transfer. Each transfer covers one or
+            more events.
           </CardDescription>
         </CardHeader>
+        <CardContent>
+          <SettlementList settlements={settlements} />
+        </CardContent>
       </Card>
     </div>
   );

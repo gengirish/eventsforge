@@ -754,6 +754,19 @@ model Order {
   deliveryError String?
   deliveredAt   DateTime? @db.Timestamptz(3)
 
+  /// Which settlement batch paid this order's `organizerNetPaise()` out to the organizer. NULL
+  /// means "not yet swept"; `cutSettlement()` claims only NULL rows, in a conditional UPDATE with
+  /// RETURNING so that batch membership and batch arithmetic are the same statement.
+  ///
+  /// Never set on a `UPI_VPA` order — that rail is settled at the moment of payment and has no
+  /// net to pay out. The claim carries `paymentModeSnapshot = 'GATEWAY'` for exactly this.
+  ///
+  /// ⚠️ **`SetNull` is a live hazard and there is deliberately no delete path.** Deleting a
+  /// Settlement row silently un-settles every order it contained; the next batch then sweeps them
+  /// up and the organizer is **paid a second time**. Nothing in the codebase deletes a Settlement
+  /// and nothing may be added that does — the reason `Settlement.eventId` is `Restrict` is the
+  /// same reason. `SetNull` is kept over `Cascade` only because the alternative is worse:
+  /// cascading would delete the ORDER, which is a paid ticket somebody holds.
   settlementId String?
   settlement   Settlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
 
@@ -947,6 +960,28 @@ model Refund {
   payoutMarkedAt        DateTime? @db.Timestamptz(3)
   payoutMarkedByAdminId String?
 
+  /// Which settlement batch has ACCOUNTED FOR this refund. Not "which batch paid it" — a refund
+  /// is money going back to a buyer, and no settlement ever moves it. This column exists so the
+  /// carry-forward in PLAN-SETTLEMENT.md D3 is exactly-once.
+  ///
+  /// `cutSettlement()` stamps it from two different places, and the distinction is the whole
+  /// mechanism:
+  ///
+  ///   - a refund against an order settled by an EARLIER batch is claimed as a **debit** by this
+  ///     one, because the organizer was already paid a net that did not know about it;
+  ///   - a refund against an order this batch is claiming right now is stamped **without being
+  ///     debited**, because `Order.refundedPaise` already had it deducted inside
+  ///     `organizerNetPaise()`.
+  ///
+  /// Both end with the row stamped, which is what stops a later batch counting it a second time.
+  /// A NULL here means "no batch has looked at this yet", never "not applicable".
+  ///
+  /// `SetNull` matches `Order.settlementId`, and carries the same hazard: deleting a Settlement
+  /// row un-accounts every refund it absorbed and the next batch would debit them again. There is
+  /// no delete path and none may be added — see the note on `Order.settlementId`.
+  settlementId String?
+  settlement   Settlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
   @@index([orderId])
   /// The organizer's work queue: offline refunds still owed. Cheap because it is partial in spirit
   /// (most refunds are gateway ones and never set these columns).
@@ -984,30 +1019,73 @@ model PromoCode {
   @@index([orgId])
 }
 
-/// Manual settlement ledger for MVP. Automated payouts (RazorpayX) attach here later
-/// without a backfill.
+/// Manual settlement ledger. One batch settles exactly one EVENT (PLAN-SETTLEMENT.md D2), and
+/// nothing here moves money — the transfer is a human at a bank app, and these rows are the
+/// record that it happened. Automated payouts (RazorpayX) attach here later without a backfill.
+///
+/// **Gateway orders only.** A `UPI_VPA` order is settled at the moment it is paid — the buyer
+/// pays the organizer's own `collectionVpa` and the money never touches the IntelliForge
+/// merchant account, so there is no net to pay out. `cutSettlement()` excludes them in SQL; a
+/// UPI order inside a batch is a claim to owe somebody money we never held.
 model Settlement {
-  id      String       @id @default(cuid())
-  orgId   String
-  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  eventId String?
-  event   Event?       @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  /// The event this batch settles. Required, and **`NoAction` rather than `SetNull`**: it is the
+  /// only thing identifying what was paid for, so nulling it on event deletion would leave a
+  /// batch describing a transfer nobody can attribute. The consequence is deliberate — an event
+  /// that has been settled cannot be deleted. Financial history outliving a cancelled event is
+  /// the same argument `Refund.initiatedByAdminId` makes for surviving an admin leaving the org.
+  ///
+  /// **`NoAction`, NOT `Restrict`, and the difference is load-bearing.** Postgres checks
+  /// `RESTRICT` immediately and `NO ACTION` at end of statement. `Organization` cascades to both
+  /// `Event` and `Settlement`, so under `RESTRICT` deleting an organization would abort — the
+  /// cascade reaches the event before it has removed the settlement pointing at it — and
+  /// `scripts/purge-e2e-records.mjs`, every DB-gated test's `afterAll`, and org deletion
+  /// generally would all fail on any org that had ever been settled. `NO ACTION` lets the
+  /// end-of-statement check see both rows gone, while still refusing a bare `DELETE FROM "Event"`.
+  eventId String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: NoAction)
+
+  /// Human-facing, e.g. ST-8KQ2M4. An organizer disputing a payout has to be able to name it,
+  /// the same way `Order.reference` exists for the money coming in.
+  reference String @unique
 
   grossPaise       Int
   platformFeePaise Int
   gatewayFeePaise  Int
   refundedPaise    Int
-  netPaise         Int
 
-  status       SettlementStatus @default(PENDING)
+  /// What was actually transferred, and **immutable once written** (PLAN-SETTLEMENT.md D3). A
+  /// refund landing on an order this batch already paid out does NOT rewrite this number — it is
+  /// carried forward as a debit claimed by the next batch for the same event, via
+  /// `Refund.settlementId`. Recomputing instead would make a settled batch stop matching the bank
+  /// statement, which is the one thing the ledger exists to match.
+  ///
+  /// **May be negative, and there is deliberately no CHECK forbidding it.** A period whose
+  /// carried-forward refunds exceed its new sales genuinely means the organizer owes money back.
+  netPaise Int
+
+  status SettlementStatus @default(PENDING)
+
+  /// The organizer's transfer reference. **Not unique, and must not become so** — one real bank
+  /// transfer may cover several events, and those batches share one UTR. Also deliberately not
+  /// validated as a 12-digit UTR: a payout is usually NEFT/IMPS/RTGS, whose references are not
+  /// UTRs, and the same reasoning already applies to `Refund.payoutReference`.
   utrReference String?
-  settledAt    DateTime?        @db.Timestamptz(3)
+  settledAt    DateTime? @db.Timestamptz(3)
   notes        String?
-  createdAt    DateTime         @default(now()) @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
 
-  orders Order[]
+  orders  Order[]
+  refunds Refund[]
 
   @@index([orgId, status])
+  /// The organizer's billing screen: one org's batches, newest first.
+  @@index([orgId, createdAt])
+  /// "How did this event settle" — the access path D2 exists to make answerable.
+  @@index([eventId, createdAt])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

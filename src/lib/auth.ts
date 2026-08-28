@@ -53,7 +53,12 @@ export function hasRole(role: AdminRole, minimum: AdminRole): boolean {
 // How authorization failures surface
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type AuthErrorCode = "UNAUTHENTICATED" | "NO_ADMIN" | "FORBIDDEN";
+export type AuthErrorCode =
+  | "UNAUTHENTICATED"
+  | "NO_ADMIN"
+  | "FORBIDDEN"
+  /** `/api/admin/*` — a platform operator's shared secret, not an organizer's session. */
+  | "BAD_ADMIN_SECRET";
 
 /**
  * Thrown by `requireSession()` / `requireRole()`. Handlers do not catch it — `withApiErrors`
@@ -259,6 +264,51 @@ export async function requireRole(minimum: AdminRole): Promise<Session> {
     throw new AuthError("FORBIDDEN", 403, "You do not have access to this action");
   }
   return session;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Platform operator — /api/admin/*
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The `/api/admin/*` guard: a shared secret held by whoever operates the platform, checked as
+ * the first statement of a handler exactly like `requireRole()`.
+ *
+ * **This is a different axis of authority from every role in `AdminRole`.** `OWNER` is the
+ * *organizer's* top role — it means "runs this organization", not "runs IntelliForge". Actions
+ * where the organizer is the interested party therefore cannot be OWNER-gated without becoming
+ * self-attested: an organizer marking their own settlement SETTLED is writing themselves a
+ * receipt for money they never received, and (per CLAUDE.md "Fees and promos") an organizer can
+ * already zero their own platform fee. Both belong here.
+ *
+ * Throws like `requireRole()` so `withApiErrors()` is still the only thing turning a failure into
+ * a response, and a handler that forgets the wrapper fails closed.
+ *
+ * **Fails closed when unset.** An unconfigured `ADMIN_SECRET` refuses every request rather than
+ * admitting them — the opposite of the `isXConfigured()` convention, and deliberately so. That
+ * convention exists so the app *boots* without an integration; this is an authorization check,
+ * and a missing key must never widen access. A bare clone therefore has admin routes that
+ * answer 401, which is the correct posture for a surface with no other guard on it.
+ *
+ * The comparison is constant-time. A `===` on a secret leaks its prefix through response timing
+ * to an attacker who can measure it, and this endpoint is reachable without a session.
+ */
+export function requireAdminSecret(request: Request): void {
+  const expected = process.env.ADMIN_SECRET;
+  if (!expected || expected.length === 0) {
+    throw new AuthError("BAD_ADMIN_SECRET", 401, "Not authorized");
+  }
+
+  const header = request.headers.get("authorization") ?? "";
+  const presented = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+
+  // Length is compared first and separately: `timingSafeEqual` throws on a length mismatch, and
+  // the length of a shared secret is not the part worth protecting.
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new AuthError("BAD_ADMIN_SECRET", 401, "Not authorized");
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
