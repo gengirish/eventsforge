@@ -132,7 +132,12 @@ export default async function EventPage({ params }: Props) {
         </CardContent>
       </Card>
 
-      <TierEditor event={event} />
+      <TierEditor
+        event={event}
+        // An age floor is only enforceable when some live question is marked as the date of
+        // birth; the tier editor says so rather than letting the gap surface at a gate.
+        hasDateOfBirthField={Object.values(form.semantics).includes("DATE_OF_BIRTH")}
+      />
 
       {/* Directly under the tiers, because a question is routinely scoped to one of them and
           the tier list is what the checkboxes in here refer to. */}
@@ -142,6 +147,7 @@ export default async function EventPage({ params }: Props) {
         tiers={event.tiers}
         answerCounts={form.answerCounts}
         semantics={form.semantics}
+        optionLimits={form.optionLimits}
       />
 
       {/* Below the tiers on purpose: a discount is a modifier on something that must already

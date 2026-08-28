@@ -52,6 +52,8 @@ export type WalletTicket = {
     latitude: number | null;
     longitude: number | null;
     cancelled: boolean;
+    /** `Event.transfersEnabled`. False hides the hand-over offer — see `transferDisabledReason`. */
+    transfersEnabled: boolean;
   };
   org: {
     name: string;
@@ -90,6 +92,7 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
           title: true,
           startsAt: true,
           endsAt: true,
+          transfersEnabled: true,
           timezone: true,
           isOnline: true,
           onlineUrl: true,
@@ -138,6 +141,7 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
       // A cancelled event still shows the ticket — the holder needs to see what happened to
       // it, and hiding it would look like the ticket vanished.
       cancelled: row.event.status === "CANCELLED",
+      transfersEnabled: row.event.transfersEnabled,
     },
     org: row.org,
   };

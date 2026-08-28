@@ -54,6 +54,7 @@ type TierDraft = {
   quantityTotal: string;
   minPerOrder: string;
   maxPerOrder: string;
+  minAgeYears: string;
   salesStartAt: string;
   salesEndAt: string;
   includesMeal: boolean;
@@ -72,6 +73,9 @@ function draftFrom(tier: TierDto | undefined, timezone: string): TierDraft {
     quantityTotal: tier ? (isUnlimitedCapacity(tier.quantityTotal) ? "" : String(tier.quantityTotal)) : "100",
     minPerOrder: String(tier?.minPerOrder ?? 1),
     maxPerOrder: String(tier?.maxPerOrder ?? 10),
+    // Blank means no floor, matching the nullable column. "0" would be a floor of zero, which
+    // is the same thing in practice but reads as a deliberate setting.
+    minAgeYears: tier?.minAgeYears != null ? String(tier.minAgeYears) : "",
     salesStartAt: tier?.salesStartAt ? isoToZonedInput(tier.salesStartAt, timezone) : "",
     salesEndAt: tier?.salesEndAt ? isoToZonedInput(tier.salesEndAt, timezone) : "",
     includesMeal: tier?.includesMeal ?? false,
@@ -88,6 +92,7 @@ function TierForm({
   timezone,
   tier,
   groupOptions,
+  hasDateOfBirthField,
   onDone,
   onCancel,
 }: {
@@ -96,6 +101,8 @@ function TierForm({
   tier?: TierDto;
   /** Group names already used on this event, offered as suggestions. */
   groupOptions: string[];
+  /** Whether any live field carries the DATE_OF_BIRTH semantic — an age floor needs one. */
+  hasDateOfBirthField: boolean;
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -137,6 +144,13 @@ function TierForm({
     const maxPerOrder = wholeNumber(draft.maxPerOrder);
     if (maxPerOrder === null) next.maxPerOrder = "Enter a whole number";
 
+    // Blank is "no floor" and must stay null, not become 0.
+    const minAgeRaw = draft.minAgeYears.trim();
+    const minAgeYears = minAgeRaw === "" ? null : wholeNumber(minAgeRaw);
+    if (minAgeYears === null && minAgeRaw !== "") {
+      next.minAgeYears = "Enter a whole number of years, or leave it blank";
+    }
+
     const salesStartAt = draft.salesStartAt
       ? zonedInputToIso(draft.salesStartAt, timezone)
       : null;
@@ -160,6 +174,7 @@ function TierForm({
       quantityTotal: quantityTotal!,
       minPerOrder: minPerOrder!,
       maxPerOrder: maxPerOrder!,
+      minAgeYears,
       salesStartAt,
       salesEndAt,
       includesMeal: draft.includesMeal,
@@ -177,6 +192,7 @@ function TierForm({
         quantityTotal: "quantityTotal",
         minPerOrder: "minPerOrder",
         maxPerOrder: "maxPerOrder",
+        minAgeYears: "minAgeYears",
         salesStartAt: "salesStartAt",
         salesEndAt: "salesEndAt",
       };
@@ -331,6 +347,41 @@ function TierForm({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Field
+          id={`${uid}-min-age`}
+          label="Minimum age"
+          hint="Optional. In whole years, measured on the day of the event."
+          error={fieldErrors.minAgeYears}
+        >
+          <Input
+            {...fieldA11y(`${uid}-min-age`, true, fieldErrors.minAgeYears)}
+            inputMode="numeric"
+            value={draft.minAgeYears}
+            onChange={(e) => set("minAgeYears", e.target.value)}
+            placeholder="No limit"
+            disabled={pending}
+          />
+          {/*
+            An age floor is checked against the answer to the question marked as the date of
+            birth. Without one there is nothing to check, and the checkout silently admits
+            everybody — so the gap is stated here rather than discovered at a gate.
+
+            Deliberately a warning and not a refusal: the two are usually configured minutes
+            apart, and blocking the tier until the question exists would force an order of work
+            on the organizer for no safety gain.
+          */}
+          {draft.minAgeYears.trim() !== "" && !hasDateOfBirthField ? (
+            <p
+              role="alert"
+              className="mt-1.5 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-3 py-2 text-xs text-[var(--warning)]"
+            >
+              No registration question on this event is marked as the date of birth, so this age
+              limit cannot be checked and nobody will be refused. Add a Date question and set
+              &ldquo;What this is&rdquo; to Date of birth.
+            </p>
+          ) : null}
+        </Field>
+
+        <Field
           id={`${uid}-sales-start`}
           label="Sales start"
           hint={`Optional. Local time in ${timezone}.`}
@@ -427,6 +478,9 @@ function TierRow({
           {archived ? <Badge variant="outline">Archived</Badge> : null}
           {tier.hidden ? <Badge variant="outline">Hidden</Badge> : null}
           {tier.groupName ? <Badge variant="outline">{tier.groupName}</Badge> : null}
+          {tier.minAgeYears != null ? (
+            <Badge variant="outline">{tier.minAgeYears}+</Badge>
+          ) : null}
         </div>
         {/* A tier the composer created as "Unlimited" holds `UNLIMITED_CAPACITY`. Printing
             "999,993 of 1,000,000 available" would be true and useless, so both halves go
@@ -456,7 +510,14 @@ function TierRow({
   );
 }
 
-export function TierEditor({ event }: { event: EventDto }) {
+export function TierEditor({
+  event,
+  hasDateOfBirthField = false,
+}: {
+  event: EventDto;
+  /** From `loadEventFields()`. Drives the warning on the Minimum age row. */
+  hasDateOfBirthField?: boolean;
+}) {
   const router = useRouter();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -524,6 +585,7 @@ export function TierEditor({ event }: { event: EventDto }) {
               timezone={event.timezone}
               tier={tier}
               groupOptions={groupOptions}
+              hasDateOfBirthField={hasDateOfBirthField}
               onDone={() => setEditingId(null)}
               onCancel={() => setEditingId(null)}
             />
@@ -548,6 +610,7 @@ export function TierEditor({ event }: { event: EventDto }) {
               eventId={event.id}
               timezone={event.timezone}
               groupOptions={groupOptions}
+              hasDateOfBirthField={hasDateOfBirthField}
               onDone={() => setAdding(false)}
               onCancel={() => setAdding(false)}
             />

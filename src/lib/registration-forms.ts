@@ -674,10 +674,216 @@ export type ValidateSubmissionResult =
  * Every issue is collected rather than short-circuiting on the first: a buyer fixing one field
  * at a time through four tickets is how a checkout gets abandoned.
  */
+// ─────────────────────────────────────────────────────────────────────────────
+// Eligibility and approximate option caps — PLAN-EVENT-PARITY.md Phase 3
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What `validateSubmission()` needs in order to check things that are not properties of a field.
+ *
+ * All of it is resolved by the caller, from rows this module never queries. In particular
+ * `dateOfBirthFieldId` is supplied rather than discovered, because `FormFieldDef` deliberately
+ * carries no `semantic` — that type describes how to render and validate one answer, and "which
+ * field is the date of birth" is a question about the event, not about the field.
+ */
+export type EligibilityContext = {
+  /**
+   * When to measure age. This is `Event.startsAt` — "age on race day", which is how every event
+   * that has an age floor states it. Measuring at checkout would admit a 17-year-old who buys in
+   * August for a September event and turn them away at the gate, which is the worst possible
+   * place to discover it.
+   */
+  asOf: Date;
+  /**
+   * The live `DATE_OF_BIRTH` field for this event, or null if it asks for no date of birth.
+   *
+   * Null disables every age check. A tier carrying a floor on an event that never asks for a
+   * birthday is a floor that *cannot* be evaluated, and refusing every buyer on a misconfigured
+   * tier is far worse than admitting one who is too young — the editor warns instead.
+   */
+  dateOfBirthFieldId: string | null;
+  /** `minAgeYears` by ticket type id. An absent entry means no floor. */
+  minAgeByTicketType: Readonly<Record<string, number>>;
+  /** Tier names, for a message that says which ticket was refused. */
+  tierNames?: Readonly<Record<string, string>>;
+};
+
+/**
+ * Per-option usage for the approximate caps.
+ *
+ * `limits` comes from `RegistrationField.optionLimits`; `used` is a count of existing answers,
+ * taken by the caller in a plain query. **Both are a snapshot** — see `optionLimits` in the
+ * schema for why that is deliberate and why nothing here tries to make it exact.
+ */
+export type OptionUsageContext = {
+  /** fieldId → option value → cap. */
+  limits: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** fieldId → option value → how many answers already reference it. */
+  used: Readonly<Record<string, Readonly<Record<string, number>>>>;
+};
+
+/**
+ * Whole years between a `YYYY-MM-DD` birthday and an instant, by the calendar.
+ *
+ * **Calendar arithmetic, never a division by 365.25.** A duration-based age is wrong for anyone
+ * born on 29 February and drifts by a day either side of a birthday for everybody else — and the
+ * people this refuses are, by construction, the ones sitting exactly on the boundary.
+ *
+ * `asOf` is reduced to a calendar date in **UTC**, matching how `FIELD_VALIDATORS.DATE` stores a
+ * bare `YYYY-MM-DD` with no zone. The alternative — resolving the event's own timezone here —
+ * would move somebody's birthday by a day for half the world, and an age floor is not precise
+ * enough for that to be the right kind of correct.
+ *
+ * Returns null for a birthday it cannot read, so an unparseable answer is never silently treated
+ * as age zero.
+ */
+export function ageInYearsAt(birthDate: string, asOf: Date): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate.trim());
+  if (!m) return null;
+  const [by, bm, bd] = [Number(m[1]), Number(m[2]), Number(m[3])];
+
+  const ay = asOf.getUTCFullYear();
+  const am = asOf.getUTCMonth() + 1;
+  const ad = asOf.getUTCDate();
+
+  let age = ay - by;
+  // Birthday has not come round yet in the `asOf` year.
+  if (am < bm || (am === bm && ad < bd)) age -= 1;
+  return age;
+}
+
+/**
+ * Age floors, checked per ticket.
+ *
+ * Runs only over tickets whose answers already parsed — a ticket with a malformed date of birth
+ * has an issue against that field already, and adding "you are too young" on top of "that is not
+ * a date" is two messages for one mistake.
+ */
+function checkEligibility(
+  validated: readonly ValidatedTicketAnswers[],
+  ctx: EligibilityContext
+): SubmissionIssue[] {
+  const issues: SubmissionIssue[] = [];
+  if (!ctx.dateOfBirthFieldId) return issues;
+
+  for (const [index, ticket] of validated.entries()) {
+    const floor = ctx.minAgeByTicketType[ticket.ticketTypeId];
+    if (floor === undefined) continue;
+
+    const answer = ticket.answers[ctx.dateOfBirthFieldId];
+    // Unanswered. Whether that is allowed is `required`'s job, not this one — a floor must not
+    // become a back-door way of making a field mandatory, because the message would be wrong.
+    if (typeof answer !== "string" || answer === "") continue;
+
+    const age = ageInYearsAt(answer, ctx.asOf);
+    if (age === null || age >= floor) continue;
+
+    const tier = ctx.tierNames?.[ticket.ticketTypeId] ?? "This ticket";
+    issues.push({
+      fieldId: ctx.dateOfBirthFieldId,
+      label: null,
+      /*
+       * Names the tier, the floor, and the age we computed. A bare "not eligible" leaves a buyer
+       * unable to tell whether they mistyped their birthday or picked the wrong distance — and on
+       * an event with four categories at four different floors, the right move is usually to
+       * change the ticket rather than to give up.
+       */
+      message:
+        `${tier} is open to ages ${floor} and above. ` +
+        `The date of birth given is ${age} on the day of the event.`,
+      scope: "PER_TICKET",
+      ticketIndex: index,
+    });
+  }
+
+  return issues;
+}
+
+/** One answer's chosen options, whatever the field's arity. */
+function chosenOptions(value: AnswerValue | undefined): string[] {
+  if (typeof value === "string") return value === "" ? [] : [value];
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === "string");
+  return [];
+}
+
+/**
+ * Approximate per-option caps.
+ *
+ * Counts what this submission asks for on top of what is already used, and refuses an option that
+ * would go past its limit. **This is a courtesy, not a guarantee** — two carts submitting at once
+ * both read the same `used` snapshot and both may pass. See `optionLimits` in the schema for why
+ * that trade is the right one, and why nothing here tries to close it with a lock.
+ */
+function checkOptionCaps(
+  validated: readonly ValidatedTicketAnswers[],
+  order: AnswerMap,
+  ctx: OptionUsageContext
+): SubmissionIssue[] {
+  const issues: SubmissionIssue[] = [];
+
+  // Demand from this submission alone, so a cart taking the last three larges is refused on the
+  // third rather than being waved through because each ticket looked fine on its own.
+  const wanted = new Map<string, number>();
+  const key = (fieldId: string, option: string) => `${fieldId} ${option}`;
+
+  const tally = (answers: AnswerMap) => {
+    for (const [fieldId, value] of Object.entries(answers)) {
+      if (!ctx.limits[fieldId]) continue;
+      for (const option of chosenOptions(value)) {
+        wanted.set(key(fieldId, option), (wanted.get(key(fieldId, option)) ?? 0) + 1);
+      }
+    }
+  };
+  tally(order);
+  for (const t of validated) tally(t.answers);
+
+  // Reported against the first ticket that asked for the exhausted option, so the message lands
+  // next to an input the buyer can actually change.
+  const reported = new Set<string>();
+  const report = (fieldId: string, option: string, ticketIndex: number | null) => {
+    const limit = ctx.limits[fieldId]?.[option];
+    if (limit === undefined) return;
+    const used = ctx.used[fieldId]?.[option] ?? 0;
+    const asked = wanted.get(key(fieldId, option)) ?? 0;
+    if (used + asked <= limit) return;
+    if (reported.has(key(fieldId, option))) return;
+    reported.add(key(fieldId, option));
+
+    const left = Math.max(0, limit - used);
+    issues.push({
+      fieldId,
+      label: null,
+      message:
+        left === 0
+          ? `"${option}" is no longer available. Please choose another.`
+          : `Only ${left} left of "${option}". Please choose another for the rest.`,
+      scope: ticketIndex === null ? "PER_ORDER" : "PER_TICKET",
+      ticketIndex,
+    });
+  };
+
+  for (const [fieldId, value] of Object.entries(order)) {
+    for (const option of chosenOptions(value)) report(fieldId, option, null);
+  }
+  for (const [index, t] of validated.entries()) {
+    for (const [fieldId, value] of Object.entries(t.answers)) {
+      for (const option of chosenOptions(value)) report(fieldId, option, index);
+    }
+  }
+
+  return issues;
+}
+
 export function validateSubmission(
   fields: readonly FormFieldDef[],
   input: FormSubmissionInput,
-  opts: { includeArchived?: boolean } = {}
+  opts: {
+    includeArchived?: boolean;
+    /** Age floors. Omitted, no age is checked — see `EligibilityContext`. */
+    eligibility?: EligibilityContext;
+    /** Approximate per-option caps. Omitted, no option is capped. */
+    optionUsage?: OptionUsageContext;
+  } = {}
 ): ValidateSubmissionResult {
   const tickets = input.tickets ?? [];
   const cartTicketTypeIds = [...new Set(tickets.map((t) => t.ticketTypeId))];
@@ -708,12 +914,31 @@ export function validateSubmission(
     validatedTickets.push({ ticketTypeId: ticket.ticketTypeId, answers: result.value });
   }
 
+  /*
+   * Shape first, then policy.
+   *
+   * Both checks below run only once every answer has parsed, and only over the tickets that
+   * parsed — a ticket whose date of birth is not a date already carries an issue saying so, and
+   * stacking "you are too young" on top of it is two messages for one mistake. It also means
+   * neither check ever has to defend itself against a malformed value.
+   */
+  if (issues.length > 0) return { ok: false, issues };
+
+  const orderAnswers = orderResult.ok ? orderResult.value : {};
+
+  if (opts.eligibility) {
+    issues.push(...checkEligibility(validatedTickets, opts.eligibility));
+  }
+  if (opts.optionUsage) {
+    issues.push(...checkOptionCaps(validatedTickets, orderAnswers, opts.optionUsage));
+  }
+
   if (issues.length > 0) return { ok: false, issues };
 
   return {
     ok: true,
     value: {
-      order: orderResult.ok ? orderResult.value : {},
+      order: orderAnswers,
       tickets: validatedTickets,
     },
   };
@@ -1179,9 +1404,26 @@ export const FIELD_SEMANTICS = [
  */
 const fieldSemanticSchema = z.enum(FIELD_SEMANTICS);
 
+/**
+ * Per-option caps: `{"S": 100, "M": 250}`. An option absent from the map is uncapped.
+ *
+ * Keys are not checked against the field's own `options` here, because a partial update may send
+ * one without the other. The route reconciles them — an entry for an option that no longer
+ * exists is dropped rather than refused, since the alternative is a save that fails for a reason
+ * about a row the organizer just deleted.
+ */
+const optionLimitsSchema = z
+  .record(
+    z.string().trim().min(1).max(MAX_OPTION_LENGTH),
+    z.number().int("A limit must be a whole number").min(0).max(1_000_000)
+  )
+  .optional()
+  .nullable();
+
 const fieldBase = {
   label: z.string().trim().min(1, "Label is required").max(MAX_LABEL_LENGTH),
   semantic: fieldSemanticSchema.optional().nullable(),
+  optionLimits: optionLimitsSchema,
   helpText: z.string().trim().max(MAX_HELP_TEXT_LENGTH).optional().nullable(),
   type: fieldTypeSchema,
   scope: fieldScopeSchema.optional(),

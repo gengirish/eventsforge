@@ -153,6 +153,8 @@ export type TierDto = {
   groupName: string | null;
   /** Orders groups against each other; `sortOrder` orders tiers within one. */
   groupSortOrder: number;
+  /** Age floor in whole years, measured at the event's start. `null` admits everybody. */
+  minAgeYears: number | null;
   quantityTotal: number;
   /**
    * Read-only here. Only `src/lib/inventory.ts` (phase 3) writes these — no route does.
@@ -181,6 +183,7 @@ export function toTierDto(tier: TicketType): TierDto {
     sortOrder: tier.sortOrder,
     groupName: tier.groupName,
     groupSortOrder: tier.groupSortOrder,
+    minAgeYears: tier.minAgeYears,
     quantityTotal: tier.quantityTotal,
     quantityHeld: tier.quantityHeld,
     quantitySold: tier.quantitySold,

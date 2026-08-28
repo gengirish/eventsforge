@@ -536,6 +536,17 @@ async function renderQr(
 function transferDisabledReason(ticket: WalletTicket): string | null {
   if (ticket.checkedInAt) return "This ticket has been scanned, so it can no longer be transferred.";
   if (ticket.status !== "ISSUED") return "This ticket is no longer live, so it cannot be transferred.";
+  /*
+   * The organizer's own switch, and the only reason here that is a *policy* rather than a fact
+   * about this ticket. It is checked before the event-state reasons because it is the broadest:
+   * on an event that forbids transfers, nothing about this particular ticket is the explanation.
+   *
+   * `initiateTransfer()` refuses regardless — the guard lives there so the holder-driven and
+   * organizer-driven paths cannot drift. This only stops offering something that would bounce.
+   */
+  if (!ticket.event.transfersEnabled) {
+    return "The organizer has turned off ticket transfers for this event.";
+  }
   if (ticket.event.cancelled) return "This event was cancelled.";
   if (new Date(ticket.event.endsAt) <= new Date()) return "This event has finished.";
   return null;

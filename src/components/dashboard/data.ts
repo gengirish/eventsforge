@@ -333,6 +333,8 @@ export async function loadEventFields(
    * branch on it, which is how a second type system starts.
    */
   semantics: Record<string, FieldSemantic | null>;
+  /** `RegistrationField.optionLimits` per field id — off `FormFieldDef` for the same reason. */
+  optionLimits: Record<string, Record<string, number> | null>;
 }> {
   // Scoped through the event, which is where `RegistrationField` inherits its tenancy — the
   // table has no `orgId` of its own, exactly as `TicketType` does not.
@@ -341,7 +343,8 @@ export async function loadEventFields(
     orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
   });
 
-  if (fields.length === 0) return { fields: [], answerCounts: {}, semantics: {} };
+  if (fields.length === 0)
+    return { fields: [], answerCounts: {}, semantics: {}, optionLimits: {} };
 
   const grouped = await prisma.registrationAnswer.groupBy({
     by: ["fieldId"],
@@ -353,9 +356,26 @@ export async function loadEventFields(
   for (const row of grouped) answerCounts[row.fieldId] = row._count._all;
 
   const semantics: Record<string, FieldSemantic | null> = {};
-  for (const f of fields) semantics[f.id] = f.semantic;
+  const optionLimits: Record<string, Record<string, number> | null> = {};
+  for (const f of fields) {
+    semantics[f.id] = f.semantic;
+    // JSON, so it has no column type to lean on. Anything that is not a whole non-negative
+    // number is dropped rather than rendered into a box the organizer would then re-save.
+    const raw = f.optionLimits;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const parsed: Record<string, number> = {};
+      for (const [option, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+          parsed[option] = value;
+        }
+      }
+      optionLimits[f.id] = Object.keys(parsed).length > 0 ? parsed : null;
+    } else {
+      optionLimits[f.id] = null;
+    }
+  }
 
-  return { fields: fields.map(toFormFieldDef), answerCounts, semantics };
+  return { fields: fields.map(toFormFieldDef), answerCounts, semantics, optionLimits };
 }
 
 /** Seats sold across a event's tiers, for the list view. */

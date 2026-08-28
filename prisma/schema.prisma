@@ -506,6 +506,19 @@ model TicketType {
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
 
+  /// Minimum age for this tier, in whole years, **measured as at `Event.startsAt`** rather than
+  /// at purchase. Every race states eligibility as "age on race day", and measuring at checkout
+  /// would admit a 17-year-old buying in August for a September event and turn them away at the
+  /// gate.
+  ///
+  /// Checked in `validateSubmission()` against whichever `RegistrationField` carries the
+  /// `DATE_OF_BIRTH` semantic. A floor on an event that asks for no date of birth cannot be
+  /// checked and is **not** enforced — refusing every buyer on a misconfigured tier is worse
+  /// than admitting one who is too young, so the editor warns instead.
+  ///
+  /// `TicketType_min_age_range` (0–120) backs it at the DB level.
+  minAgeYears Int?
+
   /// Whether a ticket on this tier comes with a meal. Tier-gated because "dinner included" is a
   /// property of what was sold, not of the event — an early-bird tier and a student tier on the
   /// same event routinely differ.
@@ -563,18 +576,30 @@ model RegistrationField {
   eventId String
   event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
-  label         String
-  helpText      String?
-  type          FieldType
-  scope         FieldScope     @default(PER_TICKET)
-  required      Boolean        @default(false)
-  sortOrder     Int            @default(0)
-  options       Json? // ["S","M","L"] for SELECT / MULTISELECT
-  maxLength     Int?
+  label     String
+  helpText  String?
+  type      FieldType
+  scope     FieldScope     @default(PER_TICKET)
+  required  Boolean        @default(false)
+  sortOrder Int            @default(0)
+  options   Json? // ["S","M","L"] for SELECT / MULTISELECT
+  maxLength Int?
   /// What this field *means*. See the `FieldSemantic` enum — advisory, never a second type
   /// system, and at most one live field per semantic per event.
-  semantic      FieldSemantic?
-  ticketTypeIds String[]       @default([]) // empty = applies to every tier
+  semantic  FieldSemantic?
+
+  /// Per-option caps for a choice field: `{"S": 100, "M": 250}`. An option absent from the map
+  /// is uncapped. A sparse map rather than an array parallel to `options`, because an array has
+  /// to be kept the same length through every edit and the first time it is not, the caps shift
+  /// silently onto the wrong options.
+  ///
+  /// **Approximate by design.** Making a cap exact would mean counting answers inside the tier
+  /// lock, and `persistAnswers` is ordered *before* `consumeHold()` precisely to keep that
+  /// window short. Overselling a seat means somebody paid and cannot get in; overselling size M
+  /// means ordering six more mediums. So there is no counter column and no CHECK on a tally —
+  /// nothing here can drift — and every surface that shows a remaining count says "approximate".
+  optionLimits  Json?
+  ticketTypeIds String[] @default([]) // empty = applies to every tier
 
   archivedAt DateTime? @db.Timestamptz(3)
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)

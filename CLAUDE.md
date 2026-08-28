@@ -41,6 +41,8 @@ under `src/`:
 | Field semantics | `RegistrationField.semantic` (`FieldSemantic`), advisory only |
 | Transfer switch | `Event.transfersEnabled`, guarded in `initiateTransfer()` |
 | Registration deadline | `Event.registrationClosesAt`, guarded in `takeHold()` |
+| Age floors | `TicketType.minAgeYears`, checked in `validateSubmission()` |
+| Approximate option caps | `RegistrationField.optionLimits`, counted at validation |
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
@@ -1113,6 +1115,33 @@ is snapshotted onto `Order.formSnapshot` at checkout, and exports render from th
 not the live field list. Validation Zod schemas are generated from the field list by
 `src/lib/registration-forms.ts`; client and server call the same function so they cannot
 disagree.
+
+**Two policy checks run after the shape checks pass, and both are optional context the caller
+supplies** — `validateSubmission()` stays pure and queries nothing:
+
+- **Age floors.** `TicketType.minAgeYears` is compared against the answer to whichever field
+  carries the `DATE_OF_BIRTH` semantic. Three rules, each with a test in
+  `tests/unit/eligibility.test.ts`: age is measured **at `Event.startsAt`**, not at purchase
+  ("age on race day" is what every event means, and measuring at checkout sells a ticket you then
+  refuse at the gate); the arithmetic is **calendar-based, never `/365.25`**, because the people
+  it judges are by definition sitting on the boundary and a duration is wrong for every leap-day
+  birthday; and a floor **never makes an optional question mandatory** — an unanswered birthday
+  is `required`'s business, not the floor's.
+
+  **A floor on an event with no `DATE_OF_BIRTH` field is not enforced.** It cannot be evaluated,
+  and refusing every buyer on a misconfigured tier is worse than admitting one who is too young;
+  the tier editor warns instead. Note the caller resolves *which* field is the date of birth and
+  passes its id — `FormFieldDef` carries no `semantic`, deliberately, because that type describes
+  how to render and validate one answer.
+
+- **Approximate option caps.** `RegistrationField.optionLimits` is a sparse `option → cap` map,
+  counted against existing answers on `PAID`/`PENDING` orders. **Approximate is the design, not a
+  limitation:** making it exact means counting inside the tier lock, and `persistAnswers` is
+  ordered *before* `consumeHold()` precisely to keep that window short. Overselling a seat means
+  somebody paid and cannot get in; overselling size M means ordering six more mediums. So there
+  is no counter column and no CHECK on a tally — the count is derived, which is also why an
+  abandoned cart gives its size back with nothing to release. Every surface that shows a
+  remaining count says "approximate".
 
 `Order.formSnapshot` also carries a `checkout` envelope (the ticket plan, attendee list and
 validated submission) — everything `markOrderPaid()` needs that a Razorpay webhook cannot

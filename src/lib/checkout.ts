@@ -22,6 +22,7 @@ import {
   validateSubmission,
   type AnswerRow,
   type FormFieldDef,
+  type OptionUsageContext,
   type SubmissionIssue,
   type ValidatedSubmission,
 } from "@/lib/registration-forms";
@@ -601,6 +602,73 @@ export type CreatePendingOrderResult =
  * exists", and BLUEPRINT.md §5.1 requires that a sold-out cart create **no order row**, so the
  * hold has to come first and the link afterwards.
  */
+/**
+ * How many answers already reference each capped option, for the approximate caps.
+ *
+ * Returns null when no live field on the event carries an `optionLimits` map, so the common case
+ * — every event that does not cap anything — costs zero extra queries.
+ *
+ * **Counted over answers on PAID and PENDING orders**, not on tickets. A pending cart is holding
+ * a size in exactly the way it is holding a seat, and ignoring it would let a rush past the cap
+ * before any of them paid. Cancelled and failed orders are excluded so an abandoned cart gives
+ * its size back — which is the same compensation `releaseAbandonedPromos()` performs for a promo
+ * redemption, arrived at from the other direction: here the count is derived, so nothing has to
+ * be released.
+ *
+ * The result is a snapshot and the caps are approximate by design; see `optionLimits` in the
+ * schema for why making them exact would cost a lock on the money path.
+ */
+async function loadOptionUsage(
+  eventId: string,
+  fields: readonly { id: string; archivedAt: Date | null; optionLimits: unknown }[]
+): Promise<OptionUsageContext | null> {
+  const limits: Record<string, Record<string, number>> = {};
+
+  for (const field of fields) {
+    if (field.archivedAt !== null) continue;
+    const raw = field.optionLimits;
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const parsed: Record<string, number> = {};
+    for (const [option, value] of Object.entries(raw as Record<string, unknown>)) {
+      // Anything that is not a non-negative whole number is ignored rather than trusted. This
+      // column is JSON, so it has no column type to lean on.
+      if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+        parsed[option] = value;
+      }
+    }
+    if (Object.keys(parsed).length > 0) limits[field.id] = parsed;
+  }
+
+  const cappedFieldIds = Object.keys(limits);
+  if (cappedFieldIds.length === 0) return null;
+
+  const answers = await prisma.registrationAnswer.findMany({
+    where: {
+      fieldId: { in: cappedFieldIds },
+      OR: [
+        { order: { status: { in: ["PAID", "PENDING", "PARTIALLY_REFUNDED"] } } },
+        { ticket: { order: { status: { in: ["PAID", "PENDING", "PARTIALLY_REFUNDED"] } } } },
+      ],
+    },
+    select: { fieldId: true, value: true, valueJson: true },
+  });
+
+  const used: Record<string, Record<string, number>> = {};
+  for (const answer of answers) {
+    const bucket = (used[answer.fieldId] ??= {});
+    // A SELECT stores its choice in `value`; a MULTISELECT stores an array in `valueJson`. Both
+    // count, and a cap on a multi-select option means "this many people may pick it".
+    const chosen = Array.isArray(answer.valueJson)
+      ? (answer.valueJson as unknown[]).filter((v): v is string => typeof v === "string")
+      : answer.value
+        ? [answer.value]
+        : [];
+    for (const option of chosen) bucket[option] = (bucket[option] ?? 0) + 1;
+  }
+
+  return { limits, used };
+}
+
 export async function createPendingOrder(
   input: CreatePendingOrderInput
 ): Promise<CreatePendingOrderResult> {
@@ -617,6 +685,9 @@ export async function createPendingOrder(
       // hold by the start time truncated every door sale to the floor. See
       // `upiHoldTtlMinutes()`.
       endsAt: true,
+      // Read for the age floors, not for display: `minAgeYears` is measured "on the day of the
+      // event", which is what every event with an age limit means by it.
+      startsAt: true,
       paymentMode: true,
       org: {
         select: {
@@ -627,7 +698,13 @@ export async function createPendingOrder(
         },
       },
       ticketTypes: {
-        select: { id: true, name: true, pricePaise: true, archivedAt: true },
+        select: {
+          id: true,
+          name: true,
+          pricePaise: true,
+          archivedAt: true,
+          minAgeYears: true,
+        },
       },
       fields: true,
     },
@@ -711,13 +788,47 @@ export async function createPendingOrder(
 
   const fields: FormFieldDef[] = event.fields.map(toFormFieldDef);
   const rawTicketAnswers = input.form?.tickets ?? [];
-  const submissionResult = validateSubmission(fields, {
-    order: input.form?.order,
-    tickets: plan.map((entry, index) => ({
-      ticketTypeId: entry.ticketTypeId,
-      answers: rawTicketAnswers[index],
-    })),
-  });
+
+  /*
+   * Which field is the date of birth is a question about the *event*, answered from the rows
+   * loaded above — `FormFieldDef` carries no `semantic` on purpose. Archived fields are excluded:
+   * a floor must be checked against the question buyers are being asked now.
+   *
+   * Null when the event asks for no birthday, which disables every age check. That is deliberate
+   * — a tier carrying a floor on an event with no DOB field is a floor that cannot be evaluated,
+   * and refusing every buyer on a misconfigured tier is worse than admitting one who is young.
+   */
+  const dateOfBirthFieldId =
+    event.fields.find((f) => f.semantic === "DATE_OF_BIRTH" && f.archivedAt === null)?.id ?? null;
+
+  const minAgeByTicketType: Record<string, number> = {};
+  const tierNames: Record<string, string> = {};
+  for (const tier of event.ticketTypes) {
+    tierNames[tier.id] = tier.name;
+    if (tier.minAgeYears !== null) minAgeByTicketType[tier.id] = tier.minAgeYears;
+  }
+
+  const optionUsage = await loadOptionUsage(event.id, event.fields);
+
+  const submissionResult = validateSubmission(
+    fields,
+    {
+      order: input.form?.order,
+      tickets: plan.map((entry, index) => ({
+        ticketTypeId: entry.ticketTypeId,
+        answers: rawTicketAnswers[index],
+      })),
+    },
+    {
+      eligibility: {
+        asOf: event.startsAt,
+        dateOfBirthFieldId,
+        minAgeByTicketType,
+        tierNames,
+      },
+      ...(optionUsage ? { optionUsage } : {}),
+    }
+  );
   if (!submissionResult.ok) {
     return {
       ok: false,

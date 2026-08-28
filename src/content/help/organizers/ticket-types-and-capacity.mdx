@@ -22,6 +22,7 @@ A ticket type is a thing someone can buy: a price, a capacity, and the rules aro
 - **Sales start / end** — optional, and **per ticket type**. Outside the window the type shows as
   not yet on sale, or as closed, rather than disappearing. To close *everything* at once, set
   **Registration closes** on the event instead — one date rather than one per type.
+- **Minimum age** — optional, in whole years. See below.
 - **Includes a meal** — mints a separate meal coupon alongside each ticket, collected at a food
   counter in the scanner's FOOD mode.
 
@@ -55,6 +56,25 @@ be a setting that does nothing.
 
 Leave it blank and each ticket type is governed only by its own sales window, which is how every
 event worked before this existed.
+
+## Age limits
+
+A race with a 21 km, a 10 km and a family walk usually has a different minimum age for each.
+Put the number in **Minimum age** on the ticket type and checkout refuses anybody below it.
+
+Two things about how it is measured:
+
+- **Age is counted on the day of the event, not the day of purchase.** Somebody who is 17 in
+  August and 18 by your September race day is eligible, and buys without trouble. Counting at
+  checkout would sell them a ticket you then have to refuse at the gate.
+- **It needs a date of birth to check against.** Add a **Date** question and set its
+  **What this is** to *Date of birth* — see
+  <HelpLink to="organizers/registration-questions" label="Registration questions" />. Without one
+  there is nothing to compare, so nobody is refused; the ticket type editor warns you when that
+  is the case.
+
+The refusal names the ticket type and the limit, so a buyer who picked the wrong distance can
+change it rather than give up.
 
 ## How capacity actually behaves
 

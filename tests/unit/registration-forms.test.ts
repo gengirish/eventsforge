@@ -110,6 +110,9 @@ function row(field: FormFieldDef, eventId = "evt_test"): RegistrationField {
      * ever appears in `FormFieldDef`, that is the moment to ask what rule needed it there.
      */
     semantic: null,
+    // Same reasoning as `semantic`: a per-option cap is a property of the *event's supply*, not
+    // of how one answer is rendered or validated, so it stays off `FormFieldDef`.
+    optionLimits: null,
   };
 }
 

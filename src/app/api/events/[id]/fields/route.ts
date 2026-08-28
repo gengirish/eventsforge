@@ -74,6 +74,27 @@ async function findOwnedEvent(eventId: string, orgId: string) {
   });
 }
 
+/**
+ * Drop caps for options that are not on the field any more.
+ *
+ * `undefined` leaves the stored map alone; `null` clears it. Anything else is filtered to the
+ * options the field will actually have after this update — a limit for a deleted option is dead
+ * weight, and worse, it would quietly come back into force if somebody re-added an option with
+ * the same name months later.
+ */
+function reconcileOptionLimits(
+  input: Record<string, number> | null | undefined,
+  options: readonly string[]
+): Prisma.InputJsonValue | typeof Prisma.JsonNull | undefined {
+  if (input === undefined) return undefined;
+  if (input === null) return Prisma.JsonNull;
+  const allowed = new Set(options);
+  const kept = Object.fromEntries(
+    Object.entries(input).filter(([option]) => allowed.has(option))
+  );
+  return Object.keys(kept).length === 0 ? Prisma.JsonNull : kept;
+}
+
 /** Tier ids must belong to this event, or a field could be scoped to another org's tier. */
 async function rejectForeignTiers(
   eventId: string,
@@ -152,6 +173,7 @@ export const POST = withApiErrors(
           maxLength: nullable(input.maxLength) ?? null,
           ticketTypeIds: input.ticketTypeIds ?? [],
           semantic: nullable(input.semantic) ?? null,
+          optionLimits: nullable(input.optionLimits) ?? undefined,
         },
       });
     } catch (err) {
@@ -286,6 +308,12 @@ async function updateField(raw: unknown, eventId: string): Promise<Response> {
       // hold each one, so an organizer who marked the wrong field as the date of birth cannot
       // mark the right one until they take it off the first.
         semantic: nullable(input.semantic),
+        /*
+         * Reconciled against the option list this update leaves behind: a cap for an option that
+         * no longer exists is dropped rather than kept, so a stale limit cannot reappear if the
+         * option is later re-added under the same name.
+         */
+        optionLimits: reconcileOptionLimits(input.optionLimits, options ?? current.options),
         archivedAt:
           input.archived === undefined ? undefined : input.archived ? new Date() : null,
       },

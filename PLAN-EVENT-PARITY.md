@@ -33,8 +33,12 @@
 > One deviation from the plan as written: the fee was restored **now** rather than left at 0
 > until a decision date. §1 explains why the timing is the whole point.
 >
-> Phases 3–5 below are unstarted. Phase 3 is now cheap — its three behaviours all read the
-> semantics and the switch that Phase 2 added.
+> **Phase 3 landed 2026-08-28** as `20260828060000_eligibility_and_option_caps`: age floors
+> (`TicketType.minAgeYears`), the transfer refusal reaching the wallet page, and approximate
+> per-option caps (`RegistrationField.optionLimits`). 24 pure tests in `eligibility.test.ts`
+> cover the calendar arithmetic and the cap accounting.
+>
+> Phases 4–5 remain unstarted.
 
 ---
 

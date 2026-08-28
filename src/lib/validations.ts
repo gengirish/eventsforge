@@ -467,6 +467,20 @@ const tierBase = {
    */
   groupName: optionalText(80),
   groupSortOrder: z.number().int().min(0).max(999).optional(),
+  /**
+   * Age floor in whole years, measured **at the event's start** — "age on race day", which is
+   * how every event with a limit states it.
+   *
+   * Bounded 0–120 to match `TicketType_min_age_range`; a fat-fingered `1800` is a tier nobody
+   * can buy, and it would fail silently at checkout rather than here. `null` clears the floor.
+   */
+  minAgeYears: z
+    .number()
+    .int("Minimum age must be a whole number of years")
+    .min(0)
+    .max(120, "That is not a plausible minimum age")
+    .optional()
+    .nullable(),
   pricePaise: paiseSchema,
   sortOrder: z.number().int().min(0).max(999).optional(),
   /**

@@ -107,6 +107,8 @@ type FieldDraft = {
   perTicket: boolean;
   required: boolean;
   options: string[];
+  /** option → cap, as typed. `""` means uncapped; parsed on submit. */
+  optionLimits: Record<string, string>;
   ticketTypeIds: string[];
 };
 
@@ -118,7 +120,8 @@ type FieldErrors = Partial<Record<keyof FieldDraft, string>>;
  */
 function draftFrom(
   field: FormFieldDef | undefined,
-  semantic: FieldSemantic | null
+  semantic: FieldSemantic | null,
+  optionLimits: Record<string, number> | null
 ): FieldDraft {
   return {
     label: field?.label ?? "",
@@ -130,6 +133,9 @@ function draftFrom(
     perTicket: field ? field.scope === "PER_TICKET" : true,
     required: field?.required ?? false,
     options: field?.options ?? [],
+    optionLimits: Object.fromEntries(
+      Object.entries(optionLimits ?? {}).map(([k, v]) => [k, String(v)])
+    ),
     ticketTypeIds: field?.ticketTypeIds ?? [],
   };
 }
@@ -139,6 +145,7 @@ function FieldForm({
   field,
   tiers,
   semantic,
+  optionLimits,
   hasAnswers,
   onDone,
   onCancel,
@@ -148,6 +155,8 @@ function FieldForm({
   tiers: TierDto[];
   /** This field's stored meaning, or null. Not on `FormFieldDef` by design. */
   semantic: FieldSemantic | null;
+  /** Stored per-option caps, or null. Also off `FormFieldDef`, for the same reason. */
+  optionLimits: Record<string, number> | null;
   /** Locks type and scope. Sourced from the server's answer count, never guessed here. */
   hasAnswers: boolean;
   onDone: () => void;
@@ -156,7 +165,9 @@ function FieldForm({
   const router = useRouter();
   const isEdit = Boolean(field);
   const uid = field ? `field-${field.id}` : "field-new";
-  const [draft, setDraft] = useState<FieldDraft>(() => draftFrom(field, semantic));
+  const [draft, setDraft] = useState<FieldDraft>(() =>
+    draftFrom(field, semantic, optionLimits)
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -203,6 +214,19 @@ function FieldForm({
       // non-empty list on any other type, so a field switched from SELECT to TEXT while its old
       // options sat in state would otherwise be refused for a reason the organizer cannot see.
       options: choice ? draft.options : [],
+      /*
+       * Only caps for options that still exist, and only real numbers. A blank box means
+       * uncapped, so it is omitted entirely rather than sent as 0 — which would be a cap of
+       * nothing and refuse every buyer.
+       */
+      optionLimits: choice
+        ? Object.fromEntries(
+            draft.options
+              .map((o) => [o, Number(draft.optionLimits[o] ?? "")] as const)
+              .filter(([, n]) => Number.isInteger(n) && n >= 0 && draft.optionLimits)
+              .filter(([o]) => (draft.optionLimits[o] ?? "").trim() !== "")
+          )
+        : null,
       ticketTypeIds: draft.ticketTypeIds,
     };
 
@@ -410,26 +434,61 @@ function FieldForm({
             </div>
           </Field>
 
-          <ul className="flex flex-wrap gap-2">
+          {/*
+            One row per option: the value, an optional cap, and a remove button.
+
+            The cap is **approximate on purpose** and the hint says so. Making it exact would mean
+            counting answers inside the tier lock at payment time, and that lock is deliberately
+            as short as four statements — overselling a seat means somebody paid and cannot get
+            in, while overselling size M means ordering six more mediums.
+          */}
+          <ul className="space-y-2">
             {draft.options.map((opt) => (
-              <li key={opt}>
-                <span className="inline-flex items-center gap-1 rounded-[var(--radius-base)] border border-[var(--line)] py-1 pr-1 pl-2.5 text-sm">
+              <li key={opt} className="flex flex-wrap items-center gap-2">
+                <span className="min-w-[8rem] flex-1 rounded-[var(--radius-base)] border border-[var(--line)] px-2.5 py-1.5 text-sm">
                   {opt}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="size-6 p-0"
-                    aria-label={`Remove option ${opt}`}
-                    onClick={() => set("options", draft.options.filter((o) => o !== opt))}
-                    disabled={pending}
-                  >
-                    <X aria-hidden="true" className="size-3.5" />
-                  </Button>
                 </span>
+                <Input
+                  inputMode="numeric"
+                  className="w-28"
+                  aria-label={`Limit for ${opt}`}
+                  placeholder="No limit"
+                  value={draft.optionLimits[opt] ?? ""}
+                  onChange={(e) =>
+                    set("optionLimits", { ...draft.optionLimits, [opt]: e.target.value })
+                  }
+                  disabled={pending}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="size-8 p-0"
+                  aria-label={`Remove option ${opt}`}
+                  onClick={() => {
+                    // The cap goes with the option. Leaving it behind means it silently comes
+                    // back into force if the option is ever re-added under the same name.
+                    const nextLimits = { ...draft.optionLimits };
+                    delete nextLimits[opt];
+                    setDraft((d) => ({
+                      ...d,
+                      options: d.options.filter((o) => o !== opt),
+                      optionLimits: nextLimits,
+                    }));
+                  }}
+                  disabled={pending}
+                >
+                  <X aria-hidden="true" className="size-3.5" />
+                </Button>
               </li>
             ))}
           </ul>
+          {draft.options.length > 0 ? (
+            <p className="text-sm text-[var(--ink-muted)]">
+              A limit is approximate — two people checking out at the same moment can both take
+              the last one. Use it to size an order, not to guarantee a count.
+            </p>
+          ) : null}
 
           {/*
             Removing an option somebody has already chosen is refused by the server
@@ -639,6 +698,7 @@ export function FieldEditor({
   tiers,
   answerCounts,
   semantics,
+  optionLimits,
 }: {
   eventId: string;
   /** Includes archived fields — this is the screen that unarchives one. */
@@ -648,6 +708,8 @@ export function FieldEditor({
   answerCounts: Record<string, number>;
   /** Stored meaning per field id — see `loadEventFields()`. */
   semantics: Record<string, FieldSemantic | null>;
+  /** Stored per-option caps per field id. */
+  optionLimits: Record<string, Record<string, number> | null>;
 }) {
   const router = useRouter();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -743,6 +805,7 @@ export function FieldEditor({
               field={field}
               tiers={tiers}
               semantic={semantics[field.id] ?? null}
+              optionLimits={optionLimits[field.id] ?? null}
               hasAnswers={(answerCounts[field.id] ?? 0) > 0}
               onDone={() => setEditingId(null)}
               onCancel={() => setEditingId(null)}
@@ -773,6 +836,7 @@ export function FieldEditor({
               eventId={eventId}
               tiers={tiers}
               semantic={null}
+              optionLimits={null}
               hasAnswers={false}
               onDone={() => setAdding(false)}
               onCancel={() => setAdding(false)}
