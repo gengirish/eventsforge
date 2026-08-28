@@ -1,7 +1,18 @@
 # PLAN — Settlement ledger
 
-> **STATUS: NOT STARTED.** Written 2026-08-28. Three decisions in §0 are **OPEN** and block
-> phase T0; everything else is specified. Mark them up before `ef-schema` starts.
+> **STATUS: READY TO BUILD.** Written 2026-08-28; all three §0 decisions resolved the same day.
+> `ef-schema` can start on T0.
+>
+> | | Decision | Resolved |
+> |---|---|---|
+> | D1 | Who cuts and settles a batch | `ADMIN_SECRET`; organizers read-only |
+> | D2 | Batch granularity | **Per-event** — `Settlement.eventId` always set |
+> | D3 | Refund on an already-settled order | Freeze the batch, carry the debit forward |
+>
+> D2 went against the drafted recommendation and its four consequences are recorded in §0 —
+> `onDelete: Restrict` on `Settlement.eventId`, a bulk settle taking one UTR across several
+> batches, an event-scoped carry-forward, and a billing list grouped by UTR. They are already
+> propagated through T0–T4; do not re-derive them from the decision.
 
 Execution plan for the one gap in the money path that nothing covers: **on the gateway rail,
 nothing settles funds to the organizer.** Follows [BUILD-PLAN.md](BUILD-PLAN.md) conventions —
@@ -79,15 +90,40 @@ Same argument, same helper. Do them together.
 `ADMIN_SECRET=` is already declared in `.env.example:92` — provisioned but unset and unused. No
 new environment variable; it just needs a value in Vercel.
 
-- [ ] **DECIDE:** admin-gated (recommended) / OWNER-gated / both, with OWNER read-only
+- [x] **DECIDED 2026-08-28: admin-gated.** Cutting and settling live behind `ADMIN_SECRET` at
+      `/api/admin/settlements/*`. Organizers get read-only settlement history on
+      `/dashboard/billing` and no cut/settle control anywhere. `requireAdminSecret()` is built
+      here and reused by the GO-TO-MARKET.md:346 platform-fee item.
 
 ### D2. Per-org or per-event batches?
 
-**Recommendation: per-org.** A payout is one bank transfer. `Settlement.eventId` is already
-nullable and stays `null` in v1 — the column exists for a future per-event view; do not consume
-it now.
+- [x] **DECIDED 2026-08-28: per-event.** One batch per event; `Settlement.eventId` is always set.
+      An organizer thinks about their money one event at a time, and this makes "how did this
+      event settle" answerable directly rather than derived from the order list.
 
-- [ ] **DECIDE:** per-org (recommended) / per-event
+**Four consequences, each of which changes a phase below.** They are recorded here because none
+of them is obvious from the decision itself.
+
+1. **`Order.eventId` is `NOT NULL`, so per-event batches partition the org's orders exactly.**
+   No order can fall between two events' batches. This is what makes the choice safe; it would
+   not be if an order could exist without an event.
+
+2. **`Settlement.eventId` must stop being erasable.** It is currently
+   `eventId String?` with `onDelete: SetNull` — so deleting an event nulls it and the batch loses
+   the only thing identifying what it settled. Change the relation to **`onDelete: Restrict`**,
+   matching `OrderItem.ticketType`: **an event that has been settled cannot be deleted.** That is
+   the right answer regardless — financial history outliving a cancelled event is the same
+   argument `Refund.initiatedByAdminId` makes for surviving an admin leaving. Event deletion is
+   a real path (`event-lifecycle.spec.ts` covers it), so this is not theoretical. The column can
+   then be `NOT NULL`, which is safe because the table has zero rows.
+
+3. **One bank transfer may now cover several batches.** `utrReference` is not unique and must not
+   become so. T2 therefore takes a **bulk settle** — one UTR applied to several batch ids in one
+   call — and T3 groups the billing list by UTR so a single transfer reads as a single event.
+
+4. **The D3 carry-forward must be event-scoped.** A refund adjustment belongs to the batch for
+   *its own order's* event, never to whichever event happens to be settled next. The subquery in
+   T1 step 2 carries the `eventId` conjunct for exactly this reason.
 
 ### D3. What happens to a refund on an order that was already settled?
 
@@ -104,7 +140,19 @@ specifies the mechanism; it is the reason `Refund.settlementId` is the one new c
 The alternative — recomputing batch totals live — makes "we paid you ₹X" unanswerable and is
 rejected.
 
-- [ ] **DECIDE:** freeze + carry forward (recommended) / recompute live / hold window only
+- [x] **DECIDED 2026-08-28: freeze + carry forward.** `Settlement.netPaise` is immutable once
+      written. A refund against an already-settled order is claimed as a debit by the **next batch
+      for that same event** (D2 consequence 4), through `Refund.settlementId`. This is what the
+      five-statement ordering in T1 exists to make exactly-once, and it is why `netPaise` must
+      permit a negative value.
+
+      Rejected alternatives, recorded so they are not revisited: **recompute live** (a settled
+      batch's number would change after the money moved, so it stops matching the bank statement —
+      the one thing the ledger exists to match); **block the refund** (puts a settlement concern
+      inside `refunds.ts` and can strand a legitimate buyer refund behind unrelated payout
+      timing); **explicit adjustment approval queue** (better paper trail, but a fourth function,
+      an approval state and a queue somebody has to work — revisit only if automatic sweeping
+      proves surprising in practice).
 
 ---
 
@@ -120,6 +168,15 @@ model Refund {
   settlementId String?
   settlement   Settlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
 }
+
+model Settlement {
+  // Was `String?` / `onDelete: SetNull`. Per D2 a batch settles exactly one event, so the id is
+  // the only thing identifying what was paid for — SetNull erased it whenever an event was
+  // deleted. Restrict instead: an event that has been settled cannot be deleted. Safe to make
+  // NOT NULL because the table has never had a row written to it.
+  eventId String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Restrict)
+}
 ```
 
 Exactly the shape `Order.settlementId` already has, and for the same reason: it marks "this money
@@ -133,11 +190,15 @@ migrations for the CHECK constraints (0001 `TicketType_quantity_check`, 0002
 `Order_refunded_check`), so the precedent is set:
 
 ```sql
-CREATE INDEX "Order_settlement_sweep" ON "Order" ("orgId", "paidAt")
+CREATE INDEX "Order_settlement_sweep" ON "Order" ("eventId", "paidAt")
   WHERE "settlementId" IS NULL AND status = 'PAID';
 CREATE INDEX "Refund_settlement_sweep" ON "Refund" ("orgId", "processedAt")
   WHERE "settlementId" IS NULL AND status = 'PROCESSED';
 ```
+
+Both lead on the column the sweep filters by. `Order` is keyed on `eventId` per D2 — the batch
+claims one event's orders, and `orgId` would make the index a prefix scan over every event the
+org has ever run.
 
 Without them, cutting a batch sequential-scans the org's entire order history — the same argument
 the `@@index([orgId, status, paymentClaimedAt])` comment already makes for the verification queue.
@@ -161,10 +222,17 @@ posture `recordOfflinePayout()` already establishes on the refund side: recordin
 a payout, exactly as `claimUpiPayment()` mints nothing.
 
 ```
-cutSettlement(orgId, { cutoff })                 → claims orders + refunds into a new PENDING batch
-markSettlementPaid(id, { utrReference, notes })  → PENDING → SETTLED, conditional
-loadSettlements(orgId, …)                        → read model for the dashboard
+cutSettlement(eventId, { cutoff })                 → claims orders + refunds into a new PENDING batch
+markSettlementsPaid(ids, { utrReference, notes })  → PENDING → SETTLED, conditional, bulk
+loadSettlements(orgId, …)                          → read model for the dashboard
 ```
+
+`cutSettlement` takes an **event** id per D2 and derives `orgId` from it — never accepts both, or
+a mismatched pair becomes a batch filed under the wrong organization.
+
+`markSettlementsPaid` is **plural** per D2 consequence 3: one real bank transfer may cover several
+events, and they must share one `utrReference` recorded in one call rather than several that can
+half-fail. It settles ids belonging to one org only; a mixed-org list is refused outright.
 
 #### The claim is one transaction, five statements, in this exact order
 
@@ -176,15 +244,16 @@ as `markOrderPaid()`'s conditional claim and `takeHold()`'s conditional decremen
 ```
 1. INSERT "Settlement" (zero totals)     — the FK target must exist before anything references it
 
-2. claim ADJUSTMENTS
+2. claim ADJUSTMENTS  (event-scoped, per D2 consequence 4)
      UPDATE "Refund" SET "settlementId" = $b
-     WHERE "orgId" = $o AND status = 'PROCESSED' AND "settlementId" IS NULL
-       AND "orderId" IN (SELECT id FROM "Order" WHERE "settlementId" IS NOT NULL)
+     WHERE status = 'PROCESSED' AND "settlementId" IS NULL
+       AND "orderId" IN (SELECT id FROM "Order"
+                         WHERE "eventId" = $e AND "settlementId" IS NOT NULL)
      RETURNING "amountPaise", "feePortionPaise"
 
 3. claim ORDERS
      UPDATE "Order" SET "settlementId" = $b
-     WHERE "orgId" = $o AND status = 'PAID' AND "paymentModeSnapshot" = 'GATEWAY'
+     WHERE "eventId" = $e AND status = 'PAID' AND "paymentModeSnapshot" = 'GATEWAY'
        AND "settlementId" IS NULL AND "paidAt" < $cutoff
      RETURNING id, "totalPaise", "platformFeePaise", "gatewayFeePaise",
                "refundedPaise", "feeBearerSnapshot"
@@ -248,9 +317,13 @@ transition in this codebase. A double-clicked settle button must be a no-op, not
 
 | Route | Guard | Does |
 |---|---|---|
-| `POST /api/admin/settlements` | `ADMIN_SECRET` | `cutSettlement()` — body `{ orgId, cutoff? }` |
-| `POST /api/admin/settlements/[id]/settle` | `ADMIN_SECRET` | `markSettlementPaid()` — body `{ utrReference, notes? }` |
-| `GET /api/org/settlements` | `requireRole("OWNER")` | org-scoped read, paged |
+| `POST /api/admin/settlements` | `ADMIN_SECRET` | `cutSettlement()` — body `{ eventId, cutoff? }` |
+| `POST /api/admin/settlements/settle` | `ADMIN_SECRET` | `markSettlementsPaid()` — body `{ ids: string[], utrReference, notes? }` |
+| `GET /api/org/settlements` | `requireRole("OWNER")` | org-scoped read, paged, grouped by event |
+
+The settle route is a **collection** endpoint taking `ids`, not `/[id]/settle`, per D2 consequence
+3 — one transfer, one UTR, one call, one transaction. A per-id route would let a three-event
+transfer half-succeed and leave two batches claiming a UTR that a third does not.
 
 `requireAdminSecret()` lands in `src/lib/auth.ts` beside `requireRole()`: constant-time compare,
 throws an `AuthError` so `withApiErrors()` maps it to 401 with the same JSON shape as everything
@@ -271,8 +344,17 @@ inventing a number to get past the form.
 
 **`/dashboard/billing`** — replace the stale "land in phase 9 … there are no orders to settle
 until checkout ships" card (`src/app/dashboard/billing/page.tsx:100-104`) with a real list:
-reference, period, gross, platform fee, gateway fee, refunds, net, status, UTR, `settledAt`.
-Read-only; no "cut batch" button, per D1.
+reference, **event**, period, gross, platform fee, gateway fee, refunds, net, status, UTR,
+`settledAt`. Read-only; no "cut batch" button, per D1.
+
+**Rows group by `utrReference`, not by event**, per D2 consequence 3. One bank transfer covering
+three events is one thing that happened to the organizer's account, and three ungrouped rows
+carrying the same UTR reads as three payments they cannot find. Batches still `PENDING` are
+ungrouped and sort first — those are the ones nobody has been paid for yet.
+
+**Every event's batches are also reachable from `/dashboard/events/[id]`**, which is where an
+organizer asking "how did this event settle" actually stands. That link is the payoff for D2 and
+should not be dropped from scope.
 
 **Two blocks, not one running column** — the rule `order-money-card.tsx` already establishes.
 Under `BUYER` bearing the platform fee is inside gross and then subtracted, which reads as
@@ -298,8 +380,16 @@ Postgres, which is why the integration CI job exists:
    have to fail if someone "tidied" the statement order.
 3. **A `UPI_VPA` order is never claimed**, whatever the org's fee configuration says.
 4. **`netPaise` goes negative** on a refund-heavy period rather than clamping.
-5. **`markSettlementPaid()` is idempotent** — second call is a no-op, `settledAt` unmoved.
+5. **`markSettlementsPaid()` is idempotent** — a replayed call is a no-op, `settledAt` unmoved,
+   and a list containing one already-SETTLED id does not roll back the others.
 6. **An order with `gatewayFeePaise = 0` inside the cutoff is excluded.**
+7. **A batch never claims another event's orders or refunds.** Two events under one org, both with
+   unsettled orders and both with a refund against an already-settled order: cutting event A
+   leaves every one of event B's rows untouched. This is the D2 test — the failure it catches is
+   an event-scoping conjunct dropped from step 2's subquery, which silently pays event A's
+   organizer a debit belonging to event B.
+8. **An event with a settlement cannot be deleted** — the `onDelete: Restrict` from T0, asserted
+   at the database rather than trusted from the schema file.
 
 `tests/e2e/settlements.spec.ts`: the `ADMIN_SECRET` refusals (absent → 401, wrong → 401) and the
 organizer's read-only view. Use the **sequential JSON warm-up helper** from

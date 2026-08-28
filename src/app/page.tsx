@@ -65,14 +65,26 @@ export default async function Home() {
               Conferences, workshops, marathons, treks, meetups. Collect exactly the
               registration details you need. Free events stay free.
             </p>
+            {/*
+              `/sign-up`, not `/dashboard`.
+              
+              Both work — middleware bounces a signed-out visitor from `/dashboard` to `/sign-in`
+              — but they land a first-time organizer on a *sign in* form, and the only way on from
+              there is to notice Clerk's small "Sign up" link. A landing page's primary call to
+              action is aimed at somebody who has no account yet, so it should open the door they
+              actually need.
+            */}
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <Button asChild variant="default" size="lg">
-                <Link href="/dashboard">Publish your event</Link>
+                <Link href="/sign-up">Create your account</Link>
               </Button>
-              <span className="text-sm text-[var(--ink-muted)]">
-                No setup fee · ₹0 on free tickets
-              </span>
+              <Button asChild variant="outline" size="lg">
+                <Link href="/sign-in">Sign in</Link>
+              </Button>
             </div>
+            <p className="text-sm text-[var(--ink-muted)]">
+              No setup fee · ₹0 on free tickets · nothing to install
+            </p>
           </div>
 
           {/*
@@ -153,8 +165,10 @@ export default async function Home() {
               Create an event, add your tiers, publish. Payments settle to your account and
               every ticket carries a signed QR your staff can scan offline.
             </p>
+            {/* Same destination as the hero. Somebody who has read to the bottom of the page is
+                still, overwhelmingly, somebody without an account. */}
             <Button asChild variant="default" size="lg">
-              <Link href="/dashboard">Start selling</Link>
+              <Link href="/sign-up">Create your account</Link>
             </Button>
           </div>
         </section>

@@ -35,9 +35,33 @@ export function PublicHeader() {
           Events<span className="text-[var(--forge)]">Forge</span>
         </Link>
 
-        <Button asChild variant="outline" size="sm" className="sm:h-11 sm:px-5 sm:text-sm">
-          <Link href="/dashboard">Organizers</Link>
-        </Button>
+        {/*
+          Sign in and Get started, rendered **unconditionally** — this header does not read auth
+          state, and that is deliberate.
+          
+          `/`, `/e/[slug]`, `/o/[orgSlug]` and every `/help` page are statically generated or ISR.
+          Calling `auth()` here to swap the labels would turn all of them dynamic, and CLAUDE.md
+          records that `/e/[slug]` serving *stale ISR* is the only reason the public site stayed
+          up for an hour during the 2026-08-20 database outage. Trading that for a nav label is a
+          bad deal.
+
+          A signed-in visitor who clicks Sign in is not stranded: Clerk's `<SignIn>` redirects an
+          already-authenticated user to `fallbackRedirectUrl`, which `/sign-in` sets to
+          `/dashboard`. Slightly wrong label, correct destination, no dynamic rendering.
+
+          These replace a single "Organizers" button that pointed at `/dashboard`. It worked —
+          middleware bounces a signed-out visitor to `/sign-in` — but it was the only auth
+          affordance on the entire public site, it did not say what it would do, and it offered a
+          returning organizer and a first-time one exactly the same door.
+        */}
+        <nav aria-label="Account" className="flex items-center gap-2 sm:gap-3">
+          <Button asChild variant="ghost" size="sm" className="sm:h-11 sm:px-4 sm:text-sm">
+            <Link href="/sign-in">Sign in</Link>
+          </Button>
+          <Button asChild variant="default" size="sm" className="sm:h-11 sm:px-5 sm:text-sm">
+            <Link href="/sign-up">Get started</Link>
+          </Button>
+        </nav>
       </div>
     </header>
   );
