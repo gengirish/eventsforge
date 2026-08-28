@@ -7,7 +7,7 @@
 > [BUILD-PLAN.md](BUILD-PLAN.md) §0 and §1 — partition by file ownership, one writer for
 > `prisma/`, no parallelism on load-bearing logic.
 >
-> The reference event: 21 ticket tiers in 5 groups, ₹299–₹5,000, ~12,700 seats, five race
+> The reference event: 19 ticket tiers in 5 groups, ₹299–₹5,000, ~15,600 seats, five race
 > categories with hard age floors, per-participant T-shirt sizing, a required waiver, a defence
 > ID upload, and an explicit non-transferable / non-refundable policy.
 >
@@ -55,7 +55,7 @@ The payment transaction body is exactly four statements and everything it writes
 before `$transaction(` opens (CLAUDE.md, "The payment transaction is a lock window"). A BIB
 allocated at mint needs a per-event counter read-and-increment *inside* that window — a fifth
 statement, and a lock that is **event-wide** rather than tier-wide. That is strictly worse than
-the `TicketType` row lock it would sit beside: every concurrent buyer on all 21 tiers would
+the `TicketType` row lock it would sit beside: every concurrent buyer on all 19 tiers would
 serialize on one row.
 
 Races do not assign numbers at purchase either. They assign them once entries close, in category
@@ -214,7 +214,7 @@ dispatch: BUILD-PLAN.md's 2026-08-04 amendment records an agent that silently br
 `master` and had to be caught mid-flight.
 
 **Gate.** The reference event is configured end to end through the dashboard with no curl and no
-SQL — 21 tiers, ~12 fields, a working promo code — and one test purchase produces an attendee CSV
+SQL — 19 tiers, 9 questions, a working promo code — and one test purchase produces an attendee CSV
 carrying every answer.
 
 ---

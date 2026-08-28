@@ -438,7 +438,7 @@ model Event {
   /// Enforced inside `takeHold()`'s conditional UPDATE alongside `status` and `endsAt`, so it is
   /// evaluated against the row version Postgres locked rather than a value read moments earlier.
   /// Per-tier `salesEndAt` is checked in the same statement and is not superseded — whichever
-  /// closes first wins. This exists because setting a deadline on a 21-tier event was previously
+  /// closes first wins. This exists because setting a deadline on a 19-tier event was previously
   /// twenty-one edits and twenty-one chances to mistype one.
   registrationClosesAt DateTime? @db.Timestamptz(3)
 

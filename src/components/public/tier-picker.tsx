@@ -211,7 +211,7 @@ export function TierPicker({
   /*
    * Which named groups are open.
    *
-   * Seeded once, from the tier that is selected on first render — an event with 21 tiers across
+   * Seeded once, from the tier that is selected on first render — an event with 19 tiers across
    * five groups is unreadable with all of them expanded, and expanding all of them is also the
    * one state in which the headings buy the reader nothing.
    *
@@ -347,7 +347,7 @@ export function TierPicker({
                  * `<details>` rather than a hand-rolled disclosure: it is keyboard-operable and
                  * announced correctly by assistive tech for free, and — the reason that matters
                  * here — its content is findable by the browser's own in-page search even while
-                 * collapsed in modern engines. Somebody hunting "Cheer Buddy" among 21 tiers is
+                 * collapsed in modern engines. Somebody hunting "Cheer Buddy" among 19 tiers is
                  * the exact reader this feature is for.
                  */
                 <details
