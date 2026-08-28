@@ -31,6 +31,7 @@ import {
   type OrgDto,
   type PromoDto,
 } from "@/app/api/_dto";
+import { TIER_ORDER_BY } from "@/lib/tier-order";
 
 /**
  * Server-side reads for the dashboard.
@@ -265,7 +266,7 @@ export async function loadEvent(
     // than confirming the record exists — same posture as GET /api/events/[id].
     where: { id: eventId, orgId: session.orgId },
     include: {
-      ticketTypes: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+      ticketTypes: { orderBy: TIER_ORDER_BY },
       // Counts, never the rows: this page renders neither, and an event with 4,000 orders
       // would otherwise load all of them to answer a yes/no question.
       _count: { select: { orders: true, tickets: true } },

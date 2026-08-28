@@ -8,6 +8,7 @@ import {
   type PublicOrg,
   type PublicTier,
 } from "@/components/public/model";
+import { TIER_ORDER_BY } from "@/lib/tier-order";
 
 /**
  * Server-side reads for the public pages. Same shape as `src/components/dashboard/data.ts` —
@@ -47,17 +48,12 @@ async function db() {
 const TIER_SELECT = {
   where: { archivedAt: null, hidden: false },
   /*
-   * Group first, then position within the group, then a stable tiebreaker. Ordering here rather
-   * than in the component is what lets `groupTiers()` be a single pass that never has to sort:
-   * the rows arrive already contiguous by group, so a group's tiers cannot end up split into two
-   * headings with the same name.
+   * `TIER_ORDER_BY` — group first, then position within the group. Ordering here rather than in
+   * the component is what lets `groupTiers()` be a single pass that never has to sort: the rows
+   * arrive already contiguous by group, so one group cannot end up split into two headings with
+   * the same name.
    */
-  orderBy: [
-    { groupSortOrder: "asc" },
-    { groupName: "asc" },
-    { sortOrder: "asc" },
-    { createdAt: "asc" },
-  ],
+  orderBy: TIER_ORDER_BY,
 } satisfies Prisma.Event$ticketTypesArgs;
 
 const ORG_SELECT = {

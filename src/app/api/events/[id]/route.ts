@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { eventUpdateSchema, firstIssueMessage, nullable } from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
+import { TIER_ORDER_BY } from "@/lib/tier-order";
 
 /**
  * GET    /api/events/[id]  — one event with its tiers. MANAGER+.
@@ -31,7 +32,7 @@ export const GET = withApiErrors(
 
     const event = await prisma.event.findFirst({
       where: { id, orgId: session.orgId },
-      include: { ticketTypes: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] } },
+      include: { ticketTypes: { orderBy: TIER_ORDER_BY } },
     });
     if (!event) return apiError("Event not found", 404);
 
@@ -161,7 +162,7 @@ export const PATCH = withApiErrors(
           ...statusTimestamps(current.status, nextStatus),
         },
         include: {
-          ticketTypes: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+          ticketTypes: { orderBy: TIER_ORDER_BY },
         },
       });
 

@@ -31,7 +31,7 @@ export const loadEventFormFields = cache(
       const prisma = await db();
       const rows = await prisma.registrationField.findMany({
         where: { eventId, archivedAt: null },
-        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
       });
 
       return rows.map((row) => ({

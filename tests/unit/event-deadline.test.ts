@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { eventCreateSchema, eventUpdateSchema, tierCreateSchema } from "@/lib/validations";
+import { TIER_ORDER_BY } from "@/lib/tier-order";
 
 /**
  * Phase 2 of PLAN-EVENT-PARITY.md — the validation half of the registration deadline and tier
@@ -148,5 +149,33 @@ describe("tier grouping", () => {
       expect(parsed.data.groupSortOrder).toBe(3);
       expect(parsed.data.sortOrder).toBe(0);
     }
+  });
+});
+
+describe("TIER_ORDER_BY", () => {
+  /*
+   * Found by looking at the screen, not by a test: `sortOrder` numbers a tier *within* its group,
+   * so ordering by it alone interleaves a 19-tier event into a jumble — every group's first tier,
+   * then every group's second. The public page read correctly because it had its own ordering;
+   * the organizer's list did not.
+   *
+   * These assertions are shallow on purpose. The real fix is that one constant now feeds all four
+   * tier reads, and the thing worth pinning is that nobody quietly puts `sortOrder` back in front.
+   */
+  it("orders by group before position within the group", () => {
+    const keys = TIER_ORDER_BY.map((o) => Object.keys(o)[0]);
+    expect(keys.indexOf("groupSortOrder")).toBeLessThan(keys.indexOf("sortOrder"));
+    expect(keys[0]).toBe("groupSortOrder");
+  });
+
+  /*
+   * `id`, not `createdAt`. A nineteen-row `createMany` gives every tier the same timestamp to the
+   * millisecond, so `createdAt` is not a tiebreaker at all on exactly the import this was built
+   * for — two loads of unchanged data could come back in different orders.
+   */
+  it("ends on a unique tiebreaker so the order is total", () => {
+    const keys = TIER_ORDER_BY.map((o) => Object.keys(o)[0]);
+    expect(keys[keys.length - 1]).toBe("id");
+    expect(keys).not.toContain("createdAt");
   });
 });

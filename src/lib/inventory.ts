@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { HOLD_TTL_MINUTES } from "@/lib/constants";
+import { TIER_ORDER_BY } from "@/lib/tier-order";
 
 /**
  * Inventory. The only module in this codebase that writes `TicketType.quantityHeld` or
@@ -804,7 +805,7 @@ export async function getAvailability(
       ticketTypes: {
         where: "ticketTypeId" in scope ? { id: scope.ticketTypeId } : {},
         select: TIER_FIELDS,
-        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        orderBy: TIER_ORDER_BY,
       },
     },
   });
