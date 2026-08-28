@@ -688,12 +688,22 @@ export type ValidateSubmissionResult =
  */
 export type EligibilityContext = {
   /**
-   * When to measure age. This is `Event.startsAt` — "age on race day", which is how every event
-   * that has an age floor states it. Measuring at checkout would admit a 17-year-old who buys in
-   * August for a September event and turn them away at the gate, which is the worst possible
-   * place to discover it.
+   * Race day as a **calendar date in the event's own timezone**, `YYYY-MM-DD`.
+   *
+   * "Age on race day" is how every event with a floor states it. Measuring at checkout would
+   * admit a 17-year-old who buys in August for a September event and turn them away at the gate.
+   *
+   * **A date string, not a `Date`, and that is the fix for a live bug.** This used to take the
+   * `Event.startsAt` instant and reduce it to a calendar date in UTC, on the reasoning that
+   * resolving the event's zone here would move a birthday for half the world. That reasoning was
+   * wrong in the one direction that matters: a 05:00 IST flag-off is 23:30 UTC *the previous
+   * day*, so every entrant came out a year young and anybody sitting exactly on the floor was
+   * refused. Early-morning races are precisely the events that carry age limits.
+   *
+   * Passing the date already reduced removes the whole class of error — no zone logic survives
+   * in here, and the caller resolves it once with `calendarDateIn()`.
    */
-  asOf: Date;
+  asOfDate: string;
   /**
    * The live `DATE_OF_BIRTH` field for this event, or null if it asks for no date of birth.
    *
@@ -723,33 +733,50 @@ export type OptionUsageContext = {
 };
 
 /**
- * Whole years between a `YYYY-MM-DD` birthday and an instant, by the calendar.
+ * Whole years between two `YYYY-MM-DD` calendar dates.
  *
  * **Calendar arithmetic, never a division by 365.25.** A duration-based age is wrong for anyone
  * born on 29 February and drifts by a day either side of a birthday for everybody else — and the
  * people this refuses are, by construction, the ones sitting exactly on the boundary.
  *
- * `asOf` is reduced to a calendar date in **UTC**, matching how `FIELD_VALIDATORS.DATE` stores a
- * bare `YYYY-MM-DD` with no zone. The alternative — resolving the event's own timezone here —
- * would move somebody's birthday by a day for half the world, and an age floor is not precise
- * enough for that to be the right kind of correct.
+ * **Two date strings, no `Date` and no timezone.** Both sides are already calendar dates by the
+ * time they reach here — the birthday because `FIELD_VALIDATORS.DATE` stores a bare `YYYY-MM-DD`,
+ * race day because the caller reduced it with `calendarDateIn()`. An earlier version took the
+ * event *instant* and reduced it in UTC, which made a 05:00 IST flag-off land on the previous
+ * day and refused everybody sitting exactly on the floor. Keeping zones out of this function
+ * entirely is what stops that returning.
  *
- * Returns null for a birthday it cannot read, so an unparseable answer is never silently treated
- * as age zero.
+ * Returns null for a date it cannot read, so an unparseable answer is never silently treated as
+ * age zero.
  */
-export function ageInYearsAt(birthDate: string, asOf: Date): number | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate.trim());
-  if (!m) return null;
-  const [by, bm, bd] = [Number(m[1]), Number(m[2]), Number(m[3])];
-
-  const ay = asOf.getUTCFullYear();
-  const am = asOf.getUTCMonth() + 1;
-  const ad = asOf.getUTCDate();
+export function ageInYearsAt(birthDate: string, asOfDate: string): number | null {
+  const b = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate.trim());
+  const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(asOfDate.trim());
+  if (!b || !a) return null;
+  const [by, bm, bd] = [Number(b[1]), Number(b[2]), Number(b[3])];
+  const [ay, am, ad] = [Number(a[1]), Number(a[2]), Number(a[3])];
 
   let age = ay - by;
-  // Birthday has not come round yet in the `asOf` year.
+  // Birthday has not come round yet in the `asOfDate` year.
   if (am < bm || (am === bm && ad < bd)) age -= 1;
   return age;
+}
+
+/**
+ * An instant reduced to its calendar date in a given IANA zone, `YYYY-MM-DD`.
+ *
+ * `en-CA` because it is the locale whose short date format *is* ISO order; building the string
+ * from `formatToParts` avoids depending on that being true.
+ */
+export function calendarDateIn(instant: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(instant);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 /**
@@ -775,7 +802,7 @@ function checkEligibility(
     // become a back-door way of making a field mandatory, because the message would be wrong.
     if (typeof answer !== "string" || answer === "") continue;
 
-    const age = ageInYearsAt(answer, ctx.asOf);
+    const age = ageInYearsAt(answer, ctx.asOfDate);
     if (age === null || age >= floor) continue;
 
     const tier = ctx.tierNames?.[ticket.ticketTypeId] ?? "This ticket";

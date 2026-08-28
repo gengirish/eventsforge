@@ -14,6 +14,7 @@ import {
 } from "@/lib/inventory";
 import {
   buildAnswerRows,
+  calendarDateIn,
   normalizeE164,
   persistAnswers,
   restoreForm,
@@ -685,6 +686,7 @@ export async function createPendingOrder(
       // hold by the start time truncated every door sale to the floor. See
       // `upiHoldTtlMinutes()`.
       endsAt: true,
+      timezone: true,
       // Read for the age floors, not for display: `minAgeYears` is measured "on the day of the
       // event", which is what every event with an age limit means by it.
       startsAt: true,
@@ -821,7 +823,13 @@ export async function createPendingOrder(
     },
     {
       eligibility: {
-        asOf: event.startsAt,
+        /*
+         * Race day in the EVENT'S OWN ZONE, not UTC. A 05:00 IST flag-off is 23:30 UTC the
+         * previous day, so reducing the instant in UTC made every entrant a year young and
+         * refused anybody sitting exactly on the floor — and an early-morning race is precisely
+         * the kind of event that carries an age limit.
+         */
+        asOfDate: calendarDateIn(event.startsAt, event.timezone),
         dateOfBirthFieldId,
         minAgeByTicketType,
         tierNames,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ageInYearsAt,
+  calendarDateIn,
   validateSubmission,
   type FormFieldDef,
 } from "@/lib/registration-forms";
@@ -52,8 +53,11 @@ function sizeField(): FormFieldDef {
   };
 }
 
-/** Race day. The Soldierathon's own date, because that is the event this was built for. */
-const RACE_DAY = new Date("2026-09-27T00:00:00.000Z");
+/**
+ * Race day as a calendar date in the event's own zone — the Soldierathon's own, because that is
+ * the event this was built for and the one that exposed the bug below.
+ */
+const RACE_DAY = "2026-09-27";
 
 function submit(
   birthdays: string[],
@@ -64,7 +68,7 @@ function submit(
     { tickets: birthdays.map((b) => ({ ticketTypeId: "tier-21k", answers: { [DOB]: b } })) },
     {
       eligibility: {
-        asOf: RACE_DAY,
+        asOfDate: RACE_DAY,
         dateOfBirthFieldId:
           opts.dobFieldId === undefined ? DOB : opts.dobFieldId,
         minAgeByTicketType:
@@ -102,8 +106,8 @@ describe("ageInYearsAt — calendar arithmetic, not duration", () => {
    */
   it("handles a leap-day birthday", () => {
     expect(ageInYearsAt("2008-02-29", RACE_DAY)).toBe(18);
-    expect(ageInYearsAt("2008-02-29", new Date("2026-02-28T12:00:00.000Z"))).toBe(17);
-    expect(ageInYearsAt("2008-02-29", new Date("2026-03-01T12:00:00.000Z"))).toBe(18);
+    expect(ageInYearsAt("2008-02-29", "2026-02-28")).toBe(17);
+    expect(ageInYearsAt("2008-02-29", "2026-03-01")).toBe(18);
   });
 
   /** Returns null rather than treating an unreadable birthday as age zero. */
@@ -140,7 +144,7 @@ describe("age floors", () => {
    */
   it("measures at the event, not at checkout", () => {
     const turnsEighteenBeforeRaceDay = "2008-09-01";
-    expect(ageInYearsAt(turnsEighteenBeforeRaceDay, new Date("2026-08-28T00:00:00.000Z"))).toBe(17);
+    expect(ageInYearsAt(turnsEighteenBeforeRaceDay, "2026-08-28")).toBe(17);
     expect(submit([turnsEighteenBeforeRaceDay], { minAge: 18 }).ok).toBe(true);
   });
 
@@ -167,7 +171,7 @@ describe("age floors", () => {
       { tickets: [{ ticketTypeId: "tier-21k", answers: {} }] },
       {
         eligibility: {
-          asOf: RACE_DAY,
+          asOfDate: RACE_DAY,
           dateOfBirthFieldId: null,
           minAgeByTicketType: { "tier-21k": 18 },
         },
@@ -187,7 +191,7 @@ describe("age floors", () => {
       { tickets: [{ ticketTypeId: "tier-21k", answers: {} }] },
       {
         eligibility: {
-          asOf: RACE_DAY,
+          asOfDate: RACE_DAY,
           dateOfBirthFieldId: DOB,
           minAgeByTicketType: { "tier-21k": 18 },
         },
@@ -267,5 +271,61 @@ describe("approximate option caps", () => {
       {}
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("race day is resolved in the event's own timezone", () => {
+  /*
+   * **This is a live bug, caught by probing the published Soldierathon and not by any test here.**
+   *
+   * `Event.startsAt` for a 05:00 IST flag-off is `2026-09-26T23:30:00Z` — the previous day in
+   * UTC. Reducing that instant to a calendar date in UTC gave 26 September, so every entrant came
+   * out a year young and anybody sitting exactly on the floor was refused: somebody turning 10 on
+   * race day was told they were 9 and could not enter the 5 km.
+   *
+   * The original tests missed it because their fixture was `2026-09-27T00:00:00.000Z` — midnight
+   * UTC, which happens to be the same calendar day in IST. A fixture that avoids the discrepancy
+   * cannot detect it, which is the same shape as the truncated-HMAC bug CLAUDE.md records: both
+   * sides of the comparison came from the same place.
+   */
+  const FLAG_OFF_0500_IST = new Date("2026-09-27T05:00:00+05:30");
+
+  it("reduces an early-morning start to the local date, not the UTC one", () => {
+    expect(FLAG_OFF_0500_IST.toISOString()).toBe("2026-09-26T23:30:00.000Z");
+    expect(calendarDateIn(FLAG_OFF_0500_IST, "Asia/Kolkata")).toBe("2026-09-27");
+    // What the broken version produced.
+    expect(FLAG_OFF_0500_IST.toISOString().slice(0, 10)).toBe("2026-09-26");
+  });
+
+  it("admits somebody who turns exactly the floor age on race day", () => {
+    const asOfDate = calendarDateIn(FLAG_OFF_0500_IST, "Asia/Kolkata");
+    // Born 27 Sep 2016 → exactly 10 on 27 Sep 2026. Refused before the fix.
+    expect(ageInYearsAt("2016-09-27", asOfDate)).toBe(10);
+
+    const result = validateSubmission(
+      [dobField()],
+      { tickets: [{ ticketTypeId: "tier-5k", answers: { [DOB]: "2016-09-27" } }] },
+      {
+        eligibility: {
+          asOfDate,
+          dateOfBirthFieldId: DOB,
+          minAgeByTicketType: { "tier-5k": 10 },
+          tierNames: { "tier-5k": "5 KM Run/Walk" },
+        },
+      }
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it("still refuses somebody a day short", () => {
+    const asOfDate = calendarDateIn(FLAG_OFF_0500_IST, "Asia/Kolkata");
+    expect(ageInYearsAt("2016-09-28", asOfDate)).toBe(9);
+  });
+
+  /** A late-evening start in a zone behind UTC — the same trap from the other side. */
+  it("handles a zone behind UTC too", () => {
+    const lateNightNewYork = new Date("2026-09-27T21:00:00-04:00"); // 01:00Z on the 28th
+    expect(lateNightNewYork.toISOString().slice(0, 10)).toBe("2026-09-28");
+    expect(calendarDateIn(lateNightNewYork, "America/New_York")).toBe("2026-09-27");
   });
 });
