@@ -1095,6 +1095,16 @@ error, not a silent bypass. The `Admin` row — not a Clerk session claim — is
 truth for role and org, because claims are cached in the token and go stale for up to a
 minute after a demotion.
 
+**One Clerk user belongs to exactly one organization.** `Admin.clerkUserId` is `@unique`
+*globally*, not scoped to `orgId`, so there is no multi-org membership and no way to add somebody
+to a second one. In practice that means one Google login per organization — ten orgs, ten logins.
+There is also no team-management screen: `POST /api/org/bootstrap` is the only thing that ever
+writes an `Admin` row, and its purpose is a Clerk user with *none*, so `MANAGER` and `SCANNER`
+exist in the enum and nobody can be given one.
+
+Both gaps, and why the obvious fix (moving an `Admin` row) is the one thing that must not be
+done, are costed in [PLAN-TEAMS-AND-ORGS.md](PLAN-TEAMS-AND-ORGS.md).
+
 `grep -rn "requireRole\|requireSession" src/app/api/` enumerates every guarded route; a
 handler without one is a visible omission. `POST /api/org/bootstrap` is the sole exception —
 its whole point is a Clerk user who has no `Admin` row yet — and it is rate-limited instead.
