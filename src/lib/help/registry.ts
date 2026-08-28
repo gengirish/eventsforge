@@ -183,13 +183,23 @@ export const HELP_ARTICLES = [
     updatedAt: "2026-08-19",
   },
   {
+    id: "organizers/when-you-get-paid",
+    section: "organizers",
+    slug: "when-you-get-paid",
+    title: "When you get paid",
+    description:
+      "How money reaches you on each rail: instantly on direct UPI, and as a recorded settlement on the Razorpay rail — plus what each figure on a settlement means.",
+    order: 9,
+    updatedAt: "2026-08-28",
+  },
+  {
     id: "organizers/reading-the-orders-list",
     section: "organizers",
     slug: "reading-the-orders-list",
     title: "Reading the orders list",
     description:
       "Leads versus paid orders, what conversion means here, the filters, paging and rows per page, and the two CSV exports.",
-    order: 9,
+    order: 10,
     updatedAt: "2026-08-20",
   },
   {
@@ -199,7 +209,7 @@ export const HELP_ARTICLES = [
     title: "Sending and resending tickets",
     description:
       "How a ticket reaches its buyer, what to do when it does not arrive, and who a resend actually reaches.",
-    order: 10,
+    order: 11,
     updatedAt: "2026-08-19",
   },
   {
@@ -209,7 +219,7 @@ export const HELP_ARTICLES = [
     title: "Transferring a ticket to someone else",
     description:
       "Hand a seat on without voiding it. The QR keeps working, nothing is minted, and a ticket can change hands once.",
-    order: 11,
+    order: 12,
     updatedAt: "2026-08-19",
   },
   {
@@ -219,7 +229,7 @@ export const HELP_ARTICLES = [
     title: "Refunds",
     description:
       "Refund everything, pick individual attendees, or return money without voiding a seat — and what happens to the fee.",
-    order: 12,
+    order: 13,
     updatedAt: "2026-08-19",
   },
   {
@@ -229,7 +239,7 @@ export const HELP_ARTICLES = [
     title: "Refunding a direct UPI payment",
     description:
       "Money we never held cannot be sent back automatically. Ask the buyer where it should go, pay it, then record the transfer.",
-    order: 13,
+    order: 14,
     updatedAt: "2026-08-19",
   },
   {
@@ -239,7 +249,7 @@ export const HELP_ARTICLES = [
     title: "Branding and organization settings",
     description:
       "Your logo, banner, brand colour and support contacts — plus what happens to an image after you upload it.",
-    order: 14,
+    order: 15,
     updatedAt: "2026-08-19",
   },
   {
@@ -249,7 +259,7 @@ export const HELP_ARTICLES = [
     title: "Asking attendees for a file",
     description:
       "Collect a PDF or photo — an ID, a medical form, a consent slip — as part of registration, and open it later from the order.",
-    order: 15,
+    order: 16,
     updatedAt: "2026-08-20",
   },
   {
@@ -259,7 +269,7 @@ export const HELP_ARTICLES = [
     title: "Registration questions",
     description:
       "Ask buyers for anything beyond a name and an email — a size, a date of birth, a waiver to tick — and control who is asked what.",
-    order: 16,
+    order: 17,
     updatedAt: "2026-08-27",
   },
   {
@@ -269,7 +279,7 @@ export const HELP_ARTICLES = [
     title: "Promo codes",
     description:
       "Create a discount buyers type at checkout, cap how many times it can be used, and switch it off without undoing orders already placed.",
-    order: 17,
+    order: 18,
     updatedAt: "2026-08-27",
   },
   {
@@ -279,7 +289,7 @@ export const HELP_ARTICLES = [
     title: "The attendee list",
     description:
       "Everyone coming to one event, one row per ticket, with every answer they gave — on screen and as a spreadsheet.",
-    order: 18,
+    order: 19,
     updatedAt: "2026-08-27",
   },
 

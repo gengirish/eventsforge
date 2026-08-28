@@ -586,8 +586,11 @@ gets events into Google's event rich results.
 | `/api/events/[id]/attendees` | GET | Clerk | Paginated + `?format=csv` |
 | `/api/refunds` | POST | Clerk `OWNER` | Full or partial |
 | `/api/promo` | POST PATCH | Clerk | Per-event codes |
-| `/api/admin/retry-delivery` | POST | `ADMIN_SECRET` | Re-sends failed ticket deliveries |
-| `/api/admin/mark-paid` | POST | `ADMIN_SECRET` | Offline/UPI settlement |
+| `/api/admin/retry-delivery` | POST | `ADMIN_SECRET` | Re-sends failed ticket deliveries — **not built** |
+| `/api/admin/mark-paid` | POST | `ADMIN_SECRET` | Offline/UPI settlement — **not built** |
+| `/api/admin/settlements` | POST | `ADMIN_SECRET` | Cuts a payout batch for one event (PLAN-SETTLEMENT.md) |
+| `/api/admin/settlements/settle` | POST | `ADMIN_SECRET` | Records one bank transfer across one or more batches |
+| `/api/org/settlements` | GET | Clerk `OWNER` | The organizer's own payout history, read-only |
 | `/api/cron/release-holds` | GET | `CRON_SECRET` | Every minute |
 | `/api/cron/reconcile-orders` | GET | `CRON_SECRET` | Every 15 min |
 | `/api/cron/event-reminder` | GET | `CRON_SECRET` | Daily 09:00 IST |

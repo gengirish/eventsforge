@@ -113,6 +113,36 @@ Fix: provision Upstash and set both variables. No code change — the guard is a
 Related, and more urgent once there is a second organizer: `OWNER` is the *organizer's* role,
 not a platform superadmin, so **any organizer can zero their own platform fee** through
 `PUT /api/org`. Move those two fields behind `ADMIN_SECRET` before onboarding anyone.
+`requireAdminSecret()` now exists (`src/lib/auth.ts`, built for settlement below), so this is a
+two-line change rather than new infrastructure — it is still not done.
+
+### 1.4a Settlement — BUILT 2026-08-28, not yet live
+
+`src/lib/settlements.ts` + `POST /api/admin/settlements[/settle]` + `/dashboard/billing`
+(PLAN-SETTLEMENT.md). Before this, a gateway organizer's payout was a bank transfer with **no
+record in the system**: the money landed in the IntelliForge Razorpay account, `Settlement` had
+never been written to, and reconciliation meant reading Razorpay's own report and subtracting
+refunds by hand.
+
+**Two things must happen before it works in production**, and neither is code:
+
+- **`npm run db:deploy`.** Migration `20260828120000_settlement_ledger` is written and verified
+  against a throwaway Postgres 17, but not applied. Do not use `npm run db:migrate` — it is
+  `prisma migrate dev` and `.env.local` points at production.
+- **Set `ADMIN_SECRET` in Vercel.** Declared in `.env.example`, unset everywhere. The routes
+  **fail closed** without it — every request answers 401 — which is the correct posture but means
+  the feature is inert until it is set.
+
+What it still does **not** do, deliberately: no automated payout (the transfer is a human at a
+bank app; `payoutVpa` / `payoutAccountLast4` / `payoutIfsc` remain display-only), no email to the
+organizer when a batch is settled, and no Razorpay Route. A batch records that a transfer
+happened; nothing here makes one happen.
+
+One consequence worth knowing before the first payout: **a settled batch is frozen**, so a refund
+on an already-paid-out order becomes a debit on that event's *next* batch, and a batch's
+`netPaise` can be negative — meaning the organizer owes money back. There is no mechanism to
+collect that; it is netted off their next payout, and if the event never sells again it stays
+outstanding with nothing chasing it.
 
 ### 1.5 Accepted money behaviours — do not "fix" without revisiting
 

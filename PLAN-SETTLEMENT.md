@@ -1,7 +1,23 @@
 # PLAN — Settlement ledger
 
-> **STATUS: READY TO BUILD.** Written 2026-08-28; all three §0 decisions resolved the same day.
-> `ef-schema` can start on T0.
+> **STATUS: BUILT 2026-08-28** — T0–T5 landed the same day the plan was written. Migration
+> `20260828120000_settlement_ledger`, `src/lib/settlements.ts`, three routes, the billing screen
+> and 19 tests. Verified against a throwaway Postgres 17: migration applies, `verify-constraints`
+> passes, **all 19 settlement tests and the full 1112-test suite green**, lint and production
+> build clean.
+>
+> **Not yet applied to production.** `npm run db:migrate` targets `.env.local`, which is
+> production — run `npm run db:deploy` deliberately, and set `ADMIN_SECRET` in Vercel (it is
+> declared in `.env.example` but unset, and the routes fail closed without it).
+>
+> Two things the build found that the plan did not anticipate, both now in the code and in
+> CLAUDE.md: `Settlement.eventId` had to be **`NO ACTION`, not `RESTRICT`** (RESTRICT aborts every
+> organization deletion, because the org cascade reaches the event while its settlement still
+> points at it), and the unreported-gateway-fee guard had to use **`IS NOT DISTINCT FROM`, not
+> `=`** (`left(NULL,4) = 'pay_'` is NULL, so `=` silently excluded every free order from
+> settlement for ever). The second was caught by a test, not by review.
+>
+> Still not built, and deliberately: no automated payout, no settlement email, no Razorpay Route.
 >
 > | | Decision | Resolved |
 > |---|---|---|

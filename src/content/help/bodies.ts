@@ -12,6 +12,7 @@ import ChoosingHowBuyersPay from "./organizers/choosing-how-buyers-pay.mdx";
 import GettingPaidThroughRazorpay from "./organizers/getting-paid-through-razorpay.mdx";
 import GettingPaidToYourUpiId from "./organizers/getting-paid-to-your-upi-id.mdx";
 import VerifyingAUpiPayment from "./organizers/verifying-a-upi-payment.mdx";
+import WhenYouGetPaid from "./organizers/when-you-get-paid.mdx";
 import ReadingTheOrdersList from "./organizers/reading-the-orders-list.mdx";
 import SendingAndResendingTickets from "./organizers/sending-and-resending-tickets.mdx";
 import TransferringATicket from "./organizers/transferring-a-ticket.mdx";
@@ -61,6 +62,7 @@ export const HELP_BODIES: Record<HelpArticleId, MdxBody> = {
   "organizers/getting-paid-through-razorpay": GettingPaidThroughRazorpay,
   "organizers/getting-paid-to-your-upi-id": GettingPaidToYourUpiId,
   "organizers/verifying-a-upi-payment": VerifyingAUpiPayment,
+  "organizers/when-you-get-paid": WhenYouGetPaid,
   "organizers/reading-the-orders-list": ReadingTheOrdersList,
   "organizers/sending-and-resending-tickets": SendingAndResendingTickets,
   "organizers/transferring-a-ticket": TransferringATicket,

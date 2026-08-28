@@ -695,8 +695,78 @@ and then subtracted for the net, which reads as double-counting in a single colu
 `ORGANIZER` it is absent from what the buyer paid entirely. A gateway order with
 `gatewayFeePaise = 0` reports "not reported yet" rather than ₹0.00 — the cut arrives on capture,
 and printing zero overstates the net by whatever Razorpay took. A `UPI_VPA` order gets no net at
-all, because none is owed: that money never passed through us. `/dashboard/billing` still shows
-only the *configuration* — settlement history does not exist.
+all, because none is owed: that money never passed through us. `/dashboard/billing` shows the
+*configuration* **and** the payout history — see "Settlement" below.
+
+### Settlement — paying the organizer, `src/lib/settlements.ts`
+
+PLAN-SETTLEMENT.md, built 2026-08-28. Until then `Settlement` and `Order.settlementId` had existed
+since the initial schema and **had never been written to by anything**; the gap that closes is
+that a gateway organizer's payout was a manual bank transfer with no record in the system.
+
+**Nothing here moves money.** The transfer is still a human at a bank app. These rows are the
+record that it happened — the same posture as `recordOfflinePayout()` on the refund side and
+`claimUpiPayment()` on the collection side: a typed-in reference is an assertion, never a
+settlement. Never add a route or cron that turns "a batch exists" into a transfer.
+
+**Only the gateway rail is settled.** A `UPI_VPA` order is settled the moment it is paid — the
+buyer pays the organizer's own `collectionVpa`, no platform fee was charged, and there is no net
+to pay out. The claim carries `paymentModeSnapshot = 'GATEWAY'` **in SQL**, not in a filter above
+it.
+
+**One batch settles one event**, and `Order.eventId` is `NOT NULL`, so batches partition an org's
+orders exactly. One real bank transfer may therefore cover several events, which is why
+`markSettlementsPaid()` is plural, `utrReference` is deliberately **not** unique, and
+`settlement-list.tsx` groups rows by UTR rather than by event.
+
+**A settled batch is frozen; refunds carry forward.** `Settlement.netPaise` is what was actually
+transferred and is never rewritten. A refund against an order an earlier batch already paid out
+becomes a debit claimed by the *next batch for that same event*, through `Refund.settlementId`.
+Recomputing instead would make a settled batch stop matching the bank statement, which is the one
+thing the ledger exists to match. `netPaise` may be negative and there is deliberately no CHECK
+forbidding it — a period whose carried-forward refunds exceed its new sales means the organizer
+owes money back, and clamping at zero reports a debt as settled.
+
+**The claim is one transaction and the statement ORDER is the whole design.** Every claim is a
+conditional UPDATE with `RETURNING`, so membership and arithmetic are the same statement:
+
+```
+1. INSERT "Settlement"          — the FK target must exist first
+2. claim ADJUSTMENTS            — refunds against orders settled by an EARLIER batch
+3. claim ORDERS                 — this event's unsettled paid gateway orders
+4. absorb THIS batch's refunds  — stamped, NOT debited
+5. UPDATE "Settlement" totals
+```
+
+**2 before 3.** Step 3's orders were `settlementId IS NULL`, so the sets are disjoint only while
+step 2 runs first against `IS NOT NULL`. Run 3 first and the orders it just claimed become
+eligible for 2, which debits their refunds a second time on top of the `refundedPaise` already
+inside their net. **4 after 3.** Step 3's `refundedPaise` already bakes those refunds in, so step
+4 stamps them *without* debiting — and that stamp is what stops a **later** batch's step 2
+claiming them again. That bug first appears on the *second* batch, so a single-batch test passes
+throughout; `tests/unit/settlements.test.ts` asserts a three-batch sequence.
+
+**One cross-module dependency, and it is load-bearing.** Between steps 3 and 4 a refund could
+otherwise commit against a just-claimed order: absent from the `refundedPaise` step 3 read, yet
+stamped by step 4 — swallowed, never debited. That window is closed by `voidAndQueueRefund()`
+taking `SELECT … FOR UPDATE` on the `Order` row, because step 3's UPDATE holds those row locks
+until commit. **Remove that `FOR UPDATE` and this race reopens silently.**
+
+**Two SQL details that were bugs, not style.** `Settlement.eventId` is `NO ACTION`, *not*
+`RESTRICT`: Postgres checks RESTRICT immediately, and `Organization` cascades to both `Event` and
+`Settlement`, so RESTRICT would abort every org deletion — breaking `purge-e2e-records.mjs` and
+every DB-gated test's `afterAll` — for any org that had ever been settled. And the
+unreported-gateway-fee guard uses `IS NOT DISTINCT FROM` rather than `=`, because `left(NULL,4) =
+'pay_'` is NULL, `NOT (NULL AND true)` is NULL, and a WHERE clause drops a NULL row: with `=`,
+every free order was silently excluded from settlement for ever. The test caught it; nothing else
+would have.
+
+**Cutting and settling are `ADMIN_SECRET`, not `OWNER`.** `OWNER` is the *organizer's* top role,
+so an OWNER-gated settle button lets an organizer write themselves a receipt for money they never
+received. `requireAdminSecret()` (`src/lib/auth.ts`) is the first real `/api/admin/*` guard —
+constant-time, and **fails closed when `ADMIN_SECRET` is unset**, deliberately inverting the
+`isXConfigured()` convention because a missing key must never widen access. It is also the helper
+GO-TO-MARKET.md:346 needs for moving the platform-fee fields off organizer self-service.
 
 ### Check-in
 
