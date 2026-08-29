@@ -43,6 +43,8 @@ under `src/`:
 | Registration deadline | `Event.registrationClosesAt`, guarded in `takeHold()` |
 | Age floors | `TicketType.minAgeYears`, checked in `validateSubmission()` |
 | Approximate option caps | `RegistrationField.optionLimits`, counted at validation |
+| Settlement ledger | `src/lib/settlements.ts`, `api/admin/settlements[/settle]`, `api/org/settlements`, `settlement-list.tsx`, `/dashboard/billing` |
+| Platform-operator guard | `requireAdminSecret()` in `src/lib/auth.ts` — the first `/api/admin/*` guard |
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
@@ -70,9 +72,13 @@ Both halves are proven in production, not merely built:
   passed throughout, because the fixture used the same string on both sides.
 
 **Not built at all — do not assume these exist when a doc comment names them:**
-every `/api/admin/*` route, including the `retry-delivery` and `mark-paid` endpoints
-`src/lib/checkout.ts` refers to by name; PDF rendering; `/[city]` and `/[city]/[category]`
-discovery pages.
+the `retry-delivery` and `mark-paid` endpoints `src/lib/checkout.ts` refers to by name; PDF
+rendering; `/[city]` and `/[city]/[category]` discovery pages.
+
+This used to read "every `/api/admin/*` route". That stopped being true on 2026-08-28, when the
+settlement ledger shipped `POST /api/admin/settlements` and `.../settle` — the first two admin
+routes in the product, and the first users of `requireAdminSecret()`. The two endpoints named
+above are still absent; `/api/admin/*` as a whole is not.
 
 `src/lib/whatsapp-hub.ts` was on that list until 2026-08-18 and is not any more — the client
 exists and `deliverWhatsApp()` sends through it. **Built is not the same as reaching anyone:**
@@ -1180,8 +1186,16 @@ handler without one is a visible omission. `POST /api/org/bootstrap` is the sole
 its whole point is a Clerk user who has no `Admin` row yet — and it is rate-limited instead.
 
 Webhook and cron routes are public in middleware and verify themselves: cron checks
-`Authorization: Bearer ${CRON_SECRET}`, Razorpay checks its HMAC, `/api/admin/*` will check
-`ADMIN_SECRET`.
+`Authorization: Bearer ${CRON_SECRET}`, Razorpay checks its HMAC, and `/api/admin/*` checks
+`ADMIN_SECRET` through `requireAdminSecret()` — since 2026-08-28, no longer a future tense.
+
+**`requireAdminSecret()` is a different axis of authority from `AdminRole`, and it fails closed.**
+`OWNER` is the *organizer's* top role — "runs this organization", not "runs the platform" — so an
+action where the organizer is the interested party cannot be OWNER-gated without becoming
+self-attested. It throws like `requireRole()`, so `withApiErrors()` is still the only thing
+turning a failure into a response, and an unset `ADMIN_SECRET` refuses **every** request rather
+than admitting them. That deliberately inverts the `isXConfigured()` convention: that convention
+exists so the app *boots* without an integration, and a missing key must never widen access.
 
 Attendees have **no accounts**. A ticket is a bearer token at `/t/[token]` — 32 random bytes,
 unguessable, revocable by regeneration. Do not add attendee auth without revisiting
@@ -1553,7 +1567,9 @@ Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were o
 | Promo code CRUD | `promo-code-schema.test.ts` (22), `promo.test.ts` | none |
 | Registration form builder | `registration-forms.test.ts` (the engine it drives) | **`field-builder.spec.ts` (12)** † |
 | Attendee list / export | none | **`attendees.spec.ts` (11)** † |
-| Tier groups, deadline, transfer switch | `event-deadline.test.ts` (14) | none |
+| Tier groups, deadline, transfer switch | `event-deadline.test.ts` (16) | none |
+| Age floors, approximate option caps | `eligibility.test.ts` (28) | none |
+| Settlement ledger | `settlements.test.ts` (19; 16 DB-gated) | none |
 
 **† These two specs have never been executed.** They were written on a machine with no local
 Postgres and no Docker daemon, and `playwright.config.ts` correctly refuses to run against the
@@ -1692,7 +1708,7 @@ diagnosis.
   but is a default.
 - Marketing copy, city list, category labels, and pricing text live as exported constants in
   `src/lib/constants.ts`, not inlined in components. **`/help` is the documented exception**
-  (BLUEPRINT §7): its 26 articles are MDX under `src/content/help/`, and they are the only prose
+  (BLUEPRINT §7): its 28 articles are MDX under `src/content/help/`, and they are the only prose
   *authored in the repo*. They share `prose prose-forge` with one other surface — an event's own
   description, rendered from organizer markdown (DESIGN.md §10 and §10.1).
 - **`src/lib/help/registry.ts` is the single source of truth for the help centre** — the sidebar,
@@ -1705,8 +1721,13 @@ diagnosis.
   changes it.** Each `.mdx` opens with a comment naming the files it documents, so
   `grep -rl "src/lib/upi.ts" src/content/help/` answers "what did I just invalidate". A unit test
   asserts every article declares its sources.
-- **Help content must not describe anything on the "Not built at all" list above** — no
-  `/api/admin/*`, no PDF tickets, no `/[city]` discovery. And **never a specific platform-fee
+- **Help content must not describe anything on the "Not built at all" list above** — no PDF
+  tickets, no `/[city]` discovery. **Nor `/api/admin/*`**, though for a different reason since
+  2026-08-28: those routes now exist, but they are a *platform operator's* surface and an
+  organizer cannot call them, so an article telling one to is telling them to do something they
+  cannot. An article may still name an admin route in its `Sources:` comment —
+  `when-you-get-paid` documents the settlement ledger and does exactly that. And **never a
+  specific platform-fee
   rate**: it is per-organization and OWNER-editable, so any number quoted in an article is wrong
   for somebody whatever the current default is. `/dashboard/billing` renders the org's real
   figures; that is where a rate belongs. WhatsApp articles describe

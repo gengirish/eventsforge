@@ -126,9 +126,11 @@ refunds by hand.
 
 **Two things must happen before it works in production**, and neither is code:
 
-- **`npm run db:deploy`.** Migration `20260828120000_settlement_ledger` is written and verified
-  against a throwaway Postgres 17, but not applied. Do not use `npm run db:migrate` — it is
-  `prisma migrate dev` and `.env.local` points at production.
+- ~~**`npm run db:deploy`.**~~ **Done 2026-08-28.** Migration
+  `20260828120000_settlement_ledger` is applied; `prisma migrate status` reports the schema up to
+  date and `Settlement` carries `reference` and a non-null `eventId` in production. Left here as
+  a record rather than deleted, because the next migration needs the same warning: do not use
+  `npm run db:migrate` — it is `prisma migrate dev` and `.env.local` points at production.
 - **Set `ADMIN_SECRET` in Vercel.** Declared in `.env.example`, unset everywhere. The routes
   **fail closed** without it — every request answers 401 — which is the correct posture but means
   the feature is inert until it is set.

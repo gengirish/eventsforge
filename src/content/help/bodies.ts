@@ -47,9 +47,9 @@ type MdxBody = ComponentType<{ components?: MDXComponents }>;
  * property one. `npm run typecheck` catches either before `next build` runs, so the two files
  * cannot drift apart.
  *
- * All 26 bodies land in one server module graph, which is fine at this size — MDX compiles at
+ * All 28 bodies land in one server module graph, which is fine at this size — MDX compiles at
  * build time, every help page is statically prerendered, and none of this reaches the client.
- * If it ever stops being fine, the escape hatch is 26 five-line `page.tsx` files under literal
+ * If it ever stops being fine, the escape hatch is 28 five-line `page.tsx` files under literal
  * route folders, trading the shared route implementation for per-route splitting. Written down
  * so nobody has to rediscover it.
  */

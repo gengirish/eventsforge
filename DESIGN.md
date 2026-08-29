@@ -260,7 +260,7 @@ motion: 180ms cubic-bezier(.2,0,0,1), transform + box-shadow only
 ## 10. Long-form prose
 
 Two surfaces in this product carry running prose, and they are the only two allowed to use
-`.prose`: `/help`, whose 26 articles are the repo's only authored prose, and the **About this
+`.prose`: `/help`, whose 28 articles are the repo's only authored prose, and the **About this
 event** block on `/e/[slug]`, which renders organizer-written markdown through
 `src/components/public/markdown.tsx`.
 
