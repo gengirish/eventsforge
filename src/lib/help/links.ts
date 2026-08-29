@@ -39,6 +39,7 @@ export const HELP_ARTICLE_TITLES: Record<HelpArticleId, string> = {
   "organizers/getting-paid-through-razorpay": "Getting paid through Razorpay",
   "organizers/getting-paid-to-your-upi-id": "Getting paid to your own UPI id",
   "organizers/verifying-a-upi-payment": "Verifying a UPI payment",
+  "organizers/when-you-get-paid": "When you get paid",
   "organizers/reading-the-orders-list": "Reading the orders list",
   "organizers/sending-and-resending-tickets": "Sending and resending tickets",
   "organizers/transferring-a-ticket": "Transferring a ticket to someone else",

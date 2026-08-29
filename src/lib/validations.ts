@@ -1284,3 +1284,44 @@ export const refundPayoutSchema = z.object({
     .max(128, "That reference is too long"),
 });
 export type RefundPayoutInput = z.infer<typeof refundPayoutSchema>;
+
+/**
+ * `POST /api/admin/settlements` — cut a batch for one event.
+ *
+ * Takes an event id and **not** an org id. `cutSettlement()` derives the organization from the
+ * event; accepting both would let a mismatched pair file a batch under the wrong organization,
+ * and there is no reason to accept an argument whose only possible effect is to be wrong.
+ *
+ * `cutoff` is an operator override for the `SETTLEMENT_HOLD_HOURS` default — useful for settling
+ * an event that finished long ago, and the thing a test drives to avoid waiting 48 hours.
+ */
+export const settlementCutSchema = z.object({
+  eventId: z.string().trim().min(1, "Choose an event to settle"),
+  cutoff: z.iso.datetime({ offset: true }).optional(),
+});
+export type SettlementCutInput = z.infer<typeof settlementCutSchema>;
+
+/**
+ * `POST /api/admin/settlements/settle` — record one bank transfer against one or more batches.
+ *
+ * **`ids` is a list because one transfer may cover several events** (PLAN-SETTLEMENT.md D2): a
+ * per-id endpoint would let a three-event transfer half-succeed and leave two batches claiming a
+ * UTR the third does not.
+ *
+ * `utrReference` is deliberately NOT validated as a 12-digit UTR, exactly as
+ * `refundPayoutSchema.payoutReference` is not — a payout is usually NEFT/IMPS/RTGS, whose
+ * references are neither, and a stricter rule pushes organizers into inventing a number.
+ */
+export const settlementSettleSchema = z.object({
+  ids: z
+    .array(z.string().trim().min(1))
+    .min(1, "Choose at least one settlement to mark paid")
+    .max(100, "Too many settlements in one transfer"),
+  utrReference: z
+    .string()
+    .trim()
+    .min(1, "Enter the reference your bank gave you")
+    .max(128, "That reference is too long"),
+  notes: z.string().trim().max(2000, "That note is too long").optional(),
+});
+export type SettlementSettleInput = z.infer<typeof settlementSettleSchema>;

@@ -256,7 +256,18 @@ describe("claims we must not make", () => {
   // Each pattern is one entry on CLAUDE.md's "Not built at all" list. A regex is crude, and
   // cheaper than a reviewer remembering all five every time an article is edited.
   const FORBIDDEN: readonly (readonly [RegExp, string])[] = [
-    [/\/api\/admin/, "no /api/admin/* route exists"],
+    /**
+     * **Reason updated 2026-08-28.** This used to read "no `/api/admin/*` route exists", which
+     * was true until the settlement ledger shipped `POST /api/admin/settlements` and
+     * `.../settle`. The guard stays, because the claim it actually protects against was never
+     * "these routes do not exist" — it is that an admin route is a **platform operator's**
+     * surface, gated on `ADMIN_SECRET`, which no organizer holds. Naming one in a help article
+     * tells a reader to go somewhere they cannot go.
+     *
+     * The `Sources:` comment is excluded from this scan (see `proseOf` below), so an article may
+     * still declare an admin route as a source it documents.
+     */
+    [/\/api\/admin/, "/api/admin/* is operator-only; organizers cannot call it"],
     /**
      * **Narrowed 2026-08-20, and the narrowing is the point.** This used to ban the word
      * "PDF" anywhere in any article. That was right while the only reason to write it was a
@@ -293,13 +304,38 @@ describe("claims we must not make", () => {
     ],
   ];
 
+  /**
+   * The `{/* Sources: ... *␘/}` header names the files an article documents, so
+   * `grep -rl "src/lib/upi.ts" src/content/help/` answers "what did I just invalidate". It is a
+   * comment: MDX never renders it, and no organizer ever sees it.
+   *
+   * It is stripped before the FORBIDDEN scan because these patterns are about **claims made to a
+   * reader**, and a file path in a comment is not a claim. Without this, an article whose sources
+   * legitimately include an admin route — `when-you-get-paid` documents the settlement ledger —
+   * fails on its own provenance, and the only ways to "fix" it are to lie about the sources or to
+   * weaken the guard for real prose. Both are worse than one narrow, stated exclusion.
+   */
+  function proseOf(article: { section: string; slug: string }): string {
+    return readBody(article).replace(/^\s*\{\/\*[\s\S]*?\*\/\}/, "");
+  }
+
   it("never describes something that is not built", () => {
     for (const a of HELP_ARTICLES) {
-      const body = readBody(a);
+      const body = proseOf(a);
       for (const [pattern, why] of FORBIDDEN) {
         expect(pattern.test(body), `${a.id}: ${why}`).toBe(false);
       }
     }
+  });
+
+  it("strips only the sources comment, not the prose after it", () => {
+    // A guard on the guard: if the strip regex ever became greedy it would silently disable
+    // every check above, and all of them would still report green.
+    const sample = HELP_ARTICLES.find((a) => a.slug === "when-you-get-paid");
+    expect(sample).toBeDefined();
+    const prose = proseOf(sample!);
+    expect(prose).not.toMatch(/Sources:/);
+    expect(prose).toMatch(/settlement/i);
   });
 });
 
