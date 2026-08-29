@@ -6,9 +6,17 @@
 > passes, **all 19 settlement tests and the full 1112-test suite green**, lint and production
 > build clean.
 >
-> **Not yet applied to production.** `npm run db:migrate` targets `.env.local`, which is
-> production — run `npm run db:deploy` deliberately, and set `ADMIN_SECRET` in Vercel (it is
-> declared in `.env.example` but unset, and the routes fail closed without it).
+> **LIVE IN PRODUCTION, and exercised on a real order 2026-08-29** — see
+> [Production verification](#production-verification) below. The migration is applied, both admin
+> routes answer, and `ADMIN_SECRET` was already set in Vercel Production (27 days before the
+> ledger shipped). This paragraph used to say "not yet applied to production" and to ask for the
+> secret to be set; both were true when written and neither is now.
+>
+> **What that run did *not* prove is the half this plan was designed around.** One batch, one
+> order, zero refunds exercises the easy path. D3's carry-forward — a refund against an
+> already-settled order becoming a debit on the *next* batch — first misbehaves on the **second**
+> batch, which is why `settlements.test.ts` asserts a three-batch sequence. Track V below is that
+> test, against real money.
 >
 > Two things the build found that the plan did not anticipate, both now in the code and in
 > CLAUDE.md: `Settlement.eventId` had to be **`NO ACTION`, not `RESTRICT`** (RESTRICT aborts every
@@ -479,3 +487,147 @@ T3 ef-ui   ∥  T5 docs
 
 Rough code size: migration ~20 lines, `settlements.ts` ~250, routes ~120, billing screen ~150,
 tests ~400.
+
+---
+
+## Production verification
+
+**2026-08-29, event `cmtefrrxu0001k304eyefs5nk` ("Settlement-Test", org *Intelliforge
+Hyderabad*).** The first settlement batch ever cut in production, against one real Razorpay
+capture — `pay_TVcCHAc7BCUC7J`, ₹40.50, paid 14:16 UTC.
+
+Four calls against `https://eventsforge.intelliforge.tech`:
+
+| Call | Expected | Got |
+|---|---|---|
+| `POST /api/admin/settlements` | 201, one batch | `201` — `ST-4C2UH8`, net **₹24.05** |
+| same again | claim guard refuses | `409 NOTHING_TO_SETTLE` |
+| `POST .../settle` | records the transfer | `200` — `settled: [ST-4C2UH8]` |
+| same again | replay is not an error | `200` — `alreadySettled: [ST-4C2UH8]` |
+
+The batch matched the arithmetic predicted from the order row to the paise:
+
+```
+gross 4050 − platformFee 1550 − gatewayFee 95 − refunded 0 = netPaise 2405
+orderCount 1 · adjustmentCount 0 · absorbedRefundCount 0
+```
+
+Read back from Postgres afterwards: `Settlement ST-4C2UH8` is `SETTLED` with
+`utrReference: TEST-SETTLE-20260829` and `settledAt` set; `Order EF-2DNQ9S` carries the
+`settlementId`; and the net recomputed from the four stored components equals the recorded
+`netPaise`.
+
+Three guards fired for real rather than in a fixture:
+
+- **The step-3 claim guard.** The replayed cut found nothing, which is `settlementId IS NULL`
+  refusing to pay one order out twice.
+- **Settle is idempotent by *reporting*, not by erroring** — the replay answered
+  `alreadySettled` and overwrote nothing, which is the posture the route documents: a second
+  assertion is not more true than the first.
+- **The `pay_` fee guard admitted the order** rather than excluding it, because
+  `gatewayFeePaise` was 95. Had Razorpay not yet reported its fee, the batch would have come
+  back empty — correctly, and with no visible signal. That branch is still unobserved in
+  production.
+
+**Two operational notes, both of which look like bugs and are not.**
+
+- **`SETTLEMENT_HOLD_HOURS = 48` bites every manual test.** The claim needs `paidAt < cutoff`
+  and cutoff defaults to `now − 48h`, so a freshly-paid order yields `409 NOTHING_TO_SETTLE`.
+  Pass `cutoff` explicitly — the run above used `now + 1h`.
+- **There is no UI for cutting.** `GET /api/org/settlements` is read-only by design (D1), so
+  both writes are `curl` with `ADMIN_SECRET`. Pull it with
+  `vercel env pull <file> --environment=production` rather than pasting it anywhere.
+
+---
+
+## Track V — carry-forward verification · **NEXT**
+
+The production run above exercised the easy path. **D3 is untested anywhere**: the 16 DB-gated
+tests in `settlements.test.ts` — including the three-batch sequence that pins the step 2/3/4
+ordering — have never executed, because GitHub Actions has been billing-blocked since
+2026-08-06 and there is no local Postgres or Docker on the build machine. So the carry-forward
+has no evidence behind it at all, in CI or in production.
+
+This track is the smallest sequence that produces the bug class D3 exists to prevent. It moves
+**real money** — a genuine Razorpay refund to the buyer — which is acceptable here only because
+the event is a test event and both ends are the operator's own accounts.
+
+### V1 — refund the settled order · **manual, dashboard**
+
+Refund `EF-2DNQ9S` in full from `/dashboard/orders/<id>`.
+
+**This step cannot be curled and must not be scripted around.** `POST /api/refunds` is
+`requireRole("OWNER")` — a Clerk session, not `ADMIN_SECRET` — and driving
+`voidAndQueueRefund()` directly from a script would skip the route layer that the
+`GATEWAY_UNREFUNDABLE` acknowledgement and the derived idempotency key live in.
+
+Expected: a `PENDING` `Refund` of **4050 paise** with `feePortionPaise: 1550`
+(`gross = ticketPortion 2500 + feeReturnable 1550`, clamped to `remainingPaise`), tickets
+voided, `Order.refundedPaise` bumped to 4050 in the same transaction. The order's
+`settlementId` is **unchanged** — `ST-4C2UH8` is frozen and must stay so.
+
+### V2 — drain it · `POST /api/cron/drain-refunds`
+
+Step 2 of the cut claims **`status = 'PROCESSED'` only**, so a `PENDING` refund is invisible to
+it. Drive the sweep by hand rather than waiting for the hourly tick:
+
+```bash
+curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
+  https://eventsforge.intelliforge.tech/api/cron/drain-refunds
+```
+
+This is the call that actually returns the money. Verify `Refund.status = 'PROCESSED'` and a
+`razorpayRefundId` before going on; if it comes back `FAILED`, stop — V3 would then cut a batch
+that debits a refund which never left, which is a different (and worse) test.
+
+### V3 — cut the second batch
+
+Same event, explicit cutoff again. **No new orders exist**, so every figure comes from the
+carry-forward:
+
+```
+orders []          adjustments [4050]
+gross 0 − platformFee 0 − gatewayFee 0 − refunded 4050 = netPaise −4050
+orderCount 0 · adjustmentCount 1 · absorbedRefundCount 0
+```
+
+**A negative `netPaise` is the pass condition, not a failure.** The migration deliberately
+carries no CHECK forbidding it: a period whose carried-forward refunds exceed its new sales
+means the organizer owes money back, and clamping at zero would report a debt as settled.
+
+The cross-batch invariant worth asserting, because it is the whole point of freezing a batch:
+
+```
+ST-4C2UH8 net 2405  +  batch 2 net −4050  =  −1645  =  −(platformFee 1550 + gatewayFee 95)
+```
+
+The organizer ends up down by exactly the fees they never kept — the buyer's ₹40.50 came back
+in full including the ₹15.50 platform fee they paid under `BUYER` bearing, while Razorpay's
+₹0.95 is not returned. If instead batch 1's stored `netPaise` has *moved*, D3 has been violated
+and a settled batch no longer matches the bank statement it was cut against.
+
+### V4 — prove the stamp prevents a double debit
+
+Cut a third time. Expect **`409 NOTHING_TO_SETTLE`**: the refund now carries batch 2's
+`settlementId`, so step 2's `settlementId IS NULL` excludes it. A third batch with
+`netPaise −4050` means the same refund is being debited on every subsequent cut — the exact
+failure the step-4 stamp exists to prevent, and the one a single-batch test cannot see.
+
+### V5 — what would falsify the design
+
+Each of these is a real outcome, not a formality; record whichever occurs:
+
+| Symptom | What it means |
+|---|---|
+| Batch 2 claims the refund **and** re-claims the order | step 2/3 ordering is inverted |
+| Batch 1's `netPaise` changed | the freeze is not a freeze; D3 is broken |
+| Batch 3 debits again | step 4's stamp is not landing |
+| `NOTHING_TO_SETTLE` at V3 | the refund never reached `PROCESSED` — go back to V2 |
+
+### V6 — then close the coverage hole properly
+
+The above verifies one path by hand on one event. It is not a substitute for
+`settlements.test.ts` actually running. Unblock GitHub Actions billing, or point
+`DATABASE_URL` at a throwaway Neon branch and run
+`DATABASE_URL=… npx vitest run tests/unit/settlements.test.ts` — the gate is a plain
+`describe.skipIf(!process.env.DATABASE_URL)`, so nothing else is required.

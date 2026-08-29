@@ -58,6 +58,12 @@ Both halves are proven in production, not merely built:
 
 - A real payment has been through the whole chain: hold → Razorpay → HMAC webhook → mint →
   signed QR → emailed ticket link.
+- **A real gateway order has been settled to an organizer** (2026-08-29): batch `ST-4C2UH8` cut
+  against `pay_TVcCHAc7BCUC7J` for a net of ₹24.05, then marked paid against a UTR. A replayed
+  cut answered `NOTHING_TO_SETTLE` and a replayed settle answered `alreadySettled`, so the
+  step-3 claim guard and the settle replay path are both observed, not merely tested. **The
+  carry-forward is not** — one batch with no refunds cannot exercise D3, which first misbehaves
+  on the second batch. PLAN-SETTLEMENT.md "Track V" is that test.
 - **A real ₹3 has gone to an organizer's own VPA and come back as a ticket** (2026-08-18):
   QR scanned in a real UPI app → UTR typed in → organizer verified from the dashboard → ticket
   minted and the email delivered nine seconds later. IntelliForge's merchant account was never
