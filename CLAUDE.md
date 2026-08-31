@@ -342,6 +342,47 @@ CI (`.github/workflows/ci.yml`) runs **two** jobs, and green on one is not green
   `migrate deploy → verify-constraints → unit → e2e`. Without it the DB-gated tests skip
   themselves and CI reports green over the entire inventory concurrency suite.
 
+> **CI has not run since 2026-08-06.** Every push since fails in 3–5 seconds with *"The job was
+> not started because recent account payments have failed or your spending limit needs to be
+> increased"* — both jobs, before checkout. That is a GitHub billing state, not a test failure,
+> and it means **a red check on this repo currently carries no information**. 83 commits and 12
+> migrations have landed behind it.
+>
+> Until it is cleared, run the database-backed half locally — see "Running the DB-backed suites
+> locally" below. That was done on 2026-08-31 and everything passed, so the window is verified
+> rather than merely unverified; it is not a substitute for CI running on every commit.
+
+### Running the DB-backed suites locally
+
+The unit gate is a plain `describe.skipIf(!process.env.DATABASE_URL)`, so a throwaway Postgres is
+the whole requirement. `playwright.config.ts` additionally refuses a **non-loopback**
+`DATABASE_URL`, so e2e needs a local container specifically, not a remote branch.
+
+```bash
+docker run -d --name ef-e2e -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=eventsforge \
+  -p 55987:5432 postgres:17 -c max_connections=300
+export DATABASE_URL='postgresql://postgres:postgres@localhost:55987/eventsforge'
+export DIRECT_URL="$DATABASE_URL"
+npx prisma migrate deploy && node scripts/verify-constraints.mjs
+npx vitest run --hookTimeout=120000 --testTimeout=30000
+npx playwright test --workers=1
+```
+
+Three details, each of which costs a confusing failure if skipped:
+
+- **`-c max_connections=300`.** The DB-gated files each hold their own pool and burst to ~135
+  connections on purpose, to prove Postgres rather than application code serializes concurrent
+  buyers. Stock `postgres:17` allows 100, and the surplus arrives as `FATAL: sorry, too many
+  clients already` **in whichever file asked last** — a connection-exhaustion bug wearing another
+  test's name. CI raises it as a step because a GitHub Actions service container takes no command
+  override; `docker run` can pass it directly.
+- **Port 55987, not 55432.** 55432 is another project's Postgres on this machine. A port collision
+  sends the run at an unrelated database, which fails only if the credentials happen not to match.
+- **The raised vitest timeouts are not cosmetic.** At the default 5s/10s, `orders-pagination`'s
+  `beforeAll` and the `upi` VPA-parity pin both time out under full-suite parallelism and pass in
+  isolation. The pagination one is the dangerous shape: a failed `beforeAll` reports its 12 tests
+  as **skipped**, so the run that hides the whole-walk ordering test still looks green-ish.
+
 Env vars live in `.env.local` (not `.env`) — every `db:*` script and `playwright.config.ts`
 read that file explicitly. See BLUEPRINT.md §7 for the full list.
 
@@ -1577,11 +1618,32 @@ Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were o
 | Age floors, approximate option caps | `eligibility.test.ts` (28) | none |
 | Settlement ledger | `settlements.test.ts` (19; 16 DB-gated) | none |
 
-**† These two specs have never been executed.** They were written on a machine with no local
-Postgres and no Docker daemon, and `playwright.config.ts` correctly refuses to run against the
-remote `DATABASE_URL` in `.env.local`. They typecheck, lint, and collect all 23 tests under
-`--list`; nothing beyond that is verified. **Run them before trusting either row** — CI's
-integration job does, or point `DATABASE_URL` at a throwaway locally.
+**† These two specs were finally executed on 2026-08-31, and both failed.** They had been written
+on a machine with no local Postgres and no Docker daemon; they typechecked, linted and collected
+all 23 tests under `--list`, and that was the whole of what was known about them. Running them
+cost one `docker run` and found what static checks structurally cannot:
+
+- **`field-builder.spec.ts:364`** — `getByRole('form', { name: 'New question' })
+  .getByLabel('Question', { exact: true })` never resolves. The spec was written against an
+  assumed DOM that does not exist. Nothing short of execution finds this.
+- **`attendees.spec.ts:432`** — `page.goto` on the attendees page of the 620-ticket fixture
+  exceeds 30s. Most likely cold-route compile under `next dev` rather than a product defect, but
+  unconfirmed.
+
+Both files are `test.describe.configure({ mode: "serial" })`, so the failures took the **5**
+tests behind them with them ("did not run"). **These two rows are still not trustworthy** — the
+specs are now known-broken rather than merely unknown, which is progress in the direction of
+honesty and not yet coverage.
+
+The wider run: **189 passed, 3 failed, 3 skipped, 5 did not run**, in 16.6 minutes at
+`--workers=1`.
+
+**The third failure is the one that justifies the whole exercise.** `smoke.spec.ts:14` asserts a
+`/publish your event/i` link on the landing page. Commit `91f30d2` ("sign in and get started,
+instead of one opaque door") replaced it with **Sign in** / **Get started** and did not update the
+spec. That is an ordinary stale-test regression, it has been in `master` since 2026-08-28, and CI
+would have caught it the same day had CI been running. It is exactly the class of thing the
+billing outage above is costing.
 
 What each is for, since neither is reachable from a unit test:
 

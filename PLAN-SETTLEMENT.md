@@ -624,10 +624,19 @@ Each of these is a real outcome, not a formality; record whichever occurs:
 | Batch 3 debits again | step 4's stamp is not landing |
 | `NOTHING_TO_SETTLE` at V3 | the refund never reached `PROCESSED` — go back to V2 |
 
-### V6 — then close the coverage hole properly
+### V6 — close the coverage hole properly · **DONE 2026-08-31**
 
-The above verifies one path by hand on one event. It is not a substitute for
-`settlements.test.ts` actually running. Unblock GitHub Actions billing, or point
-`DATABASE_URL` at a throwaway Neon branch and run
-`DATABASE_URL=… npx vitest run tests/unit/settlements.test.ts` — the gate is a plain
-`describe.skipIf(!process.env.DATABASE_URL)`, so nothing else is required.
+The manual walk above verifies one path, once, on one event. It was never a substitute for
+`settlements.test.ts` actually running, and on 2026-08-31 that suite ran for the first time
+against a real Postgres — a local `postgres:17` container, since Actions is still billing-blocked.
+
+**All 19 settlement tests pass, including the 16 DB-gated ones** — the three-batch sequence that
+pins the step 2/3/4 ordering, the `IS NOT DISTINCT FROM` guard, and the negative-`netPaise`
+carry-forward. The whole unit suite went **1113/1113 with zero skipped** (it had been 806 passing
+and 306 skipping), `prisma migrate deploy` applied all 12 migrations cleanly to an empty database,
+and `verify-constraints.mjs` passed all 28 assertions.
+
+So D3 now has automated evidence behind it, and Track V's V1–V4 remain worth doing only as a
+production smoke test of the *deployed* path — no longer as the sole evidence the carry-forward
+works. See CLAUDE.md "Running the DB-backed suites locally" for the exact commands, including the
+`max_connections=300` the suite needs.
