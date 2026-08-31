@@ -429,6 +429,19 @@ test.describe("the attendee export", () => {
 });
 
 test.describe("the attendee screen", () => {
+  /*
+   * Every test above this point drives the API through `request`, so this block holds the first
+   * *navigation* to `/dashboard/events/[id]/attendees` — and under `next dev` that route compiles
+   * on first hit. At the config's 30s default the first `page.goto` here times out; at 120s the
+   * whole block passes. Same allowance, and the same reason, as `smoke.spec.ts`'s cold-start
+   * override.
+   *
+   * Set on the describe rather than on one test so it does not depend on which test happens to run
+   * first — a `-g` filter or a reorder would otherwise move the compile cost onto a test with no
+   * allowance for it.
+   */
+  test.describe.configure({ timeout: 120_000 });
+
   test("pages in the database, and the second page holds different people", async ({ page }) => {
     await page.goto(`/dashboard/events/${eventId}/attendees`);
 

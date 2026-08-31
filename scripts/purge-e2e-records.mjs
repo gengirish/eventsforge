@@ -145,24 +145,47 @@ try {
 
   let drift = 0;
   for (const tier of tiers) {
-    const [held, sold] = await Promise.all([
+    /*
+     * `quantityHeld` is checked against ACTIVE hold items, which is a true mirror: a hold either
+     * owns its seats or it does not.
+     *
+     * **`quantitySold` is NOT the sum of CONSUMED hold items, and comparing it to that was a bug
+     * this script shipped with.** A refund decrements `quantitySold` (gated on the ticket's own
+     * status transition, so exactly once — see src/lib/inventory.ts), while the CONSUMED hold is
+     * deliberately never released, because it is the historical record of a conversion. So every
+     * legitimately refunded seat made the two figures differ by one, and the script reported
+     * `DRIFT … investigate before selling` on healthy tiers — for ever, since a CONSUMED hold
+     * never goes away.
+     *
+     * That is the dangerous direction for a false positive. The obvious "correction" it invites
+     * is raising `quantitySold` to match the hold ledger, which would manufacture a real oversell
+     * on a tier that was correct. It fired on all three tiers carrying a refund in production on
+     * 2026-08-31, including the two live-test refunds from 2026-08-18.
+     *
+     * `quantitySold` means "seats sold and not returned", so the mirror is the count of tickets
+     * still ISSUED. REFUNDED and VOIDED tickets have had their seats given back.
+     */
+    const [held, issued, consumedItems] = await Promise.all([
       prisma.holdItem.aggregate({
         _sum: { quantity: true },
         where: { ticketTypeId: tier.id, hold: { status: "ACTIVE" } },
       }),
+      prisma.ticket.count({ where: { ticketTypeId: tier.id, status: "ISSUED" } }),
       prisma.holdItem.aggregate({
         _sum: { quantity: true },
         where: { ticketTypeId: tier.id, hold: { status: "CONSUMED" } },
       }),
     ]);
     const ledgerHeld = held._sum.quantity ?? 0;
-    const ledgerSold = sold._sum.quantity ?? 0;
+    const ledgerSold = issued;
 
     if (ledgerHeld !== tier.quantityHeld || ledgerSold !== tier.quantitySold) {
       drift++;
+      const returned = (consumedItems._sum.quantity ?? 0) - issued;
       console.log(
         `  DRIFT ${tier.event.slug}/${tier.name}: counters held=${tier.quantityHeld} sold=${tier.quantitySold}` +
-          ` vs ledger held=${ledgerHeld} sold=${ledgerSold}`
+          ` vs ledger held=${ledgerHeld} sold=${ledgerSold}` +
+          (returned > 0 ? `  (${returned} seat(s) returned by refund — already excluded)` : "")
       );
     }
   }

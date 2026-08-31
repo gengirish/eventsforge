@@ -367,7 +367,15 @@ test.describe("the builder screen", () => {
     await page.getByRole("button", { name: /Add question/i }).first().click();
 
     const form = page.getByRole("form", { name: "New question" });
-    await form.getByLabel("Question", { exact: true }).fill("Emergency contact");
+    /*
+     * "Question (required)", not "Question". `Field` renders the asterisk `aria-hidden` and
+     * appends an `sr-only` " (required)", so that suffix *is* the accessible name — which is the
+     * point of the pattern (form-parts.tsx). This asked for `"Question"` with `exact: true` and
+     * therefore could never match; the spec had never been executed, so nothing said so until
+     * 2026-08-31. The exactness is kept rather than dropped, because a loose match here would
+     * pass against a form that had lost its required marking entirely.
+     */
+    await form.getByLabel("Question (required)", { exact: true }).fill("Emergency contact");
     await form.getByLabel("Answer type").selectOption("PHONE");
     await form.getByLabel("Ask this").selectOption("PER_TICKET");
     await form.getByRole("button", { name: "Add question" }).click();

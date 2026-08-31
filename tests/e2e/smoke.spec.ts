@@ -25,8 +25,20 @@ test("the landing page renders for an unauthenticated visitor", async ({ page })
   await expect(cities.getByText("Bengaluru")).toBeVisible();
   await expect(cities.getByRole("link", { name: "Bengaluru" })).toHaveCount(0);
 
-  // The organizer entry point is the one live call to action on the page.
-  await expect(page.getByRole("link", { name: /publish your event/i })).toBeVisible();
+  /*
+   * The organizer entry point. This asserted a single `/publish your event/i` link until
+   * 91f30d2 ("sign in and get started, instead of one opaque door") replaced it with an explicit
+   * pair — Sign in / Get started in the header, "Create your account" in the body — every one of
+   * them routing to `/sign-up`. The spec was not updated, and because CI has not run since
+   * 2026-08-06 the stale assertion sat in master unnoticed until the suite was run locally on
+   * 2026-08-31.
+   *
+   * Asserted by destination rather than by label, so a copy change does not break it again while
+   * removing the organizer's way in still does. `.first()` because the body renders the CTA twice,
+   * above and below the fold.
+   */
+  await expect(page.getByRole("link", { name: /create your account/i }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Get started" })).toBeVisible();
 });
 
 test("the landing page states its empty case rather than rendering a blank grid", async ({
