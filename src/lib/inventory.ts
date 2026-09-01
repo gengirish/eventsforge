@@ -102,6 +102,43 @@ export type TakeHoldInput = {
   ttlMinutes?: number;
   /** Usually attached later, when the order row exists. `Hold.orderId` is unique. */
   orderId?: string | null;
+  /**
+   * Opt-in relaxation of gates that exist to stop *the public* buying a seat. Never set by a
+   * public route: `inviteAttendee()` is the only caller, behind `requireRole("MANAGER")`.
+   *
+   * The three flags are separate rather than one boolean because they are three different
+   * decisions, and a caller should have to name the one it means. Crew are invited before an
+   * event is published and after its sales deadline has passed — both are properties of when
+   * the *public* may buy, and neither says anything about whether a seat exists.
+   *
+   * **What it deliberately cannot relax**, and why each stays:
+   *
+   *   - The counter predicate. It is the whole concurrency guard; an invite that oversells is
+   *     an attendee turned away at a door, which is exactly what a comp is meant to avoid.
+   *   - `Event.endsAt`. Issuing admission to an event that has finished is not a thing an
+   *     organizer is trying to do, and honouring it would mint against a tier the reaper and
+   *     every dashboard number have already written off.
+   *   - `TicketType.archivedAt`, `salesStartAt`, `salesEndAt`, `minPerOrder`, `maxPerOrder`.
+   *     An invite tier is created for this purpose and carries none of them. Relaxing a
+   *     per-tier window here would widen the override from "the public may not buy yet" to
+   *     "this tier's own rules do not apply", which is a different and much larger claim.
+   */
+  salesGateOverride?: {
+    /**
+     * Hold on an event still in `DRAFT` — and **only** `DRAFT`.
+     *
+     * `EventStatus` has four members, so "not PUBLISHED" is not a synonym for "not yet
+     * published": it also covers `CANCELLED` and `COMPLETED`. Issuing admission to an event
+     * that was called off is the opposite of what a comp is for, and the organizer who
+     * cancelled it is the very person this flag is handed to. So the relaxation names the one
+     * status it means, in the pre-check and in the statement both.
+     */
+    allowUnpublished?: boolean;
+    /** Hold past `Event.registrationClosesAt`. */
+    allowClosedRegistration?: boolean;
+    /** Hold on a tier flagged `inviteOnly`. */
+    allowInviteOnly?: boolean;
+  };
 };
 
 export type HoldFailureReason =
@@ -120,6 +157,15 @@ export type HoldFailureReason =
   | "REGISTRATION_CLOSED"
   | "TIER_NOT_FOUND"
   | "TIER_ARCHIVED"
+  /**
+   * `TicketType.inviteOnly` — a comp tier, and this caller did not pass the override.
+   *
+   * Distinct from `TIER_NOT_FOUND` on purpose even though both mean "you cannot have this".
+   * A public buyer never sees either (an invite tier is not listed), so the audience for this
+   * reason is an organizer who pointed a normal checkout at their crew tier, and "not found"
+   * would send them looking for a deleted row.
+   */
+  | "TIER_INVITE_ONLY"
   | "SALES_NOT_STARTED"
   | "SALES_ENDED"
   | "BELOW_MIN_PER_ORDER"
@@ -721,6 +767,7 @@ function toTierAvailability(
     salesStartAt: Date | null;
     salesEndAt: Date | null;
     archivedAt: Date | null;
+    inviteOnly: boolean;
   },
   now: Date,
   eventOpen: boolean
@@ -745,6 +792,10 @@ function toTierAvailability(
     archivedAt: tier.archivedAt,
     onSale:
       eventOpen &&
+      // `onSale` answers "may somebody buy this", and nobody may buy an invite tier — the
+      // organizer issuing a comp is not buying, they are bypassing this flag by name. Reporting
+      // true would put a live buy button on any surface that renders availability.
+      tier.inviteOnly === false &&
       tier.archivedAt === null &&
       (tier.salesStartAt === null || tier.salesStartAt <= now) &&
       (tier.salesEndAt === null || tier.salesEndAt > now) &&
@@ -765,6 +816,7 @@ const TIER_FIELDS = {
   salesStartAt: true,
   salesEndAt: true,
   archivedAt: true,
+  inviteOnly: true,
 } satisfies Prisma.TicketTypeSelect;
 
 /**
@@ -865,6 +917,7 @@ const FAILURE_MESSAGES: Record<HoldFailureReason, string> = {
   TIER_ARCHIVED: "That ticket type is no longer available",
   SALES_NOT_STARTED: "Sales for that ticket type have not opened yet",
   SALES_ENDED: "Sales for that ticket type have closed",
+  TIER_INVITE_ONLY: "That ticket type is issued by invitation only",
   BELOW_MIN_PER_ORDER: "Fewer tickets than this ticket type allows per order",
   ABOVE_MAX_PER_ORDER: "More tickets than this ticket type allows per order",
   SOLD_OUT: "Not enough tickets left",
@@ -945,11 +998,24 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
   if (!event) return holdFailure("EVENT_NOT_FOUND", []);
 
   const now = new Date();
+
+  // The override, read once. Absent for every public caller, which is all of them but
+  // `inviteAttendee()`. Nothing below branches on *who* asked — only on these three flags.
+  const override = input.salesGateOverride ?? {};
+  const allowUnpublished = override.allowUnpublished === true;
+  const allowClosedRegistration = override.allowClosedRegistration === true;
+  const allowInviteOnly = override.allowInviteOnly === true;
+
   /*
    * `registrationClosesAt` joins `status` and `endsAt` as a precondition for the *whole* event,
    * so it belongs in `eventOpen` — that flag is what `toTierAvailability()` uses to decide
    * whether a tier reports as on sale, and a tier showing "12 left" under a closed registration
    * is a buy button that cannot work.
+   *
+   * **The override does not move `eventOpen`.** It describes whether the public may buy, and it
+   * is reported back on every refusal for a dashboard to render. An invite that succeeds
+   * against a DRAFT event must not make that event's availability payload claim it is on sale.
+   * The overridden gates are applied to *this attempt*, immediately below, and nowhere else.
    */
   const eventOpen =
     event.status === "PUBLISHED" &&
@@ -959,18 +1025,28 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
     toTierAvailability(t, now, eventOpen)
   );
   const byId = new Map(availability.map((t) => [t.ticketTypeId, t]));
+  const inviteOnlyById = new Map(event.ticketTypes.map((t) => [t.id, t.inviteOnly]));
 
-  if (event.status !== "PUBLISHED") {
+  // `allowUnpublished` admits DRAFT and nothing else — never CANCELLED, never COMPLETED.
+  if (event.status !== "PUBLISHED" && !(allowUnpublished && event.status === "DRAFT")) {
     return holdFailure("EVENT_NOT_PUBLISHED", availability);
   }
+  // `endsAt` is never overridable — see `TakeHoldInput.salesGateOverride`.
   if (event.endsAt <= now) return holdFailure("EVENT_ENDED", availability);
-  if (event.registrationClosesAt !== null && event.registrationClosesAt <= now) {
+  if (
+    event.registrationClosesAt !== null &&
+    event.registrationClosesAt <= now &&
+    !allowClosedRegistration
+  ) {
     return holdFailure("REGISTRATION_CLOSED", availability);
   }
 
   for (const item of items) {
     const tier = byId.get(item.ticketTypeId);
     if (!tier) return holdFailure("TIER_NOT_FOUND", availability, item.ticketTypeId);
+    if (inviteOnlyById.get(item.ticketTypeId) === true && !allowInviteOnly) {
+      return holdFailure("TIER_INVITE_ONLY", availability, item.ticketTypeId);
+    }
     const fail = validateTier(tier, item.quantity, now);
     if (fail) return holdFailure(fail, availability, item.ticketTypeId);
   }
@@ -978,6 +1054,28 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
   // 3 + 4. The authoritative writes.
   const ttlMinutes = input.ttlMinutes ?? HOLD_TTL_MINUTES;
   const expiresAt = new Date(Date.now() + ttlMinutes * 60_000);
+
+  /*
+   * The three overridable conjuncts, composed here rather than inside the transaction, for the
+   * same reason `markOrderPaid()`'s claim guard is: the body below holds a `TicketType` row lock
+   * on every tier in the cart, and every concurrent buyer on those tiers is blocked for its
+   * duration. Building a template string is not I/O, but it belongs outside on principle — the
+   * rule that keeps that window four statements long is what stops it drifting to five.
+   *
+   * Each collapses to `Prisma.empty` only when a caller explicitly asked. With no override the
+   * statement is what it has always been, plus the invite-only conjunct — which is new for
+   * everybody, and is the point: an `inviteOnly` tier is unreachable from public checkout in
+   * the write itself, not merely absent from the list it was never rendered on.
+   */
+  const publishedGate = allowUnpublished
+    ? // Widened by exactly one status, not dropped. An empty fragment here would let a
+      // CANCELLED event mint a ticket in the window between the pre-check above and this write.
+      Prisma.sql`AND e."status" IN ('PUBLISHED'::"EventStatus", 'DRAFT'::"EventStatus")`
+    : Prisma.sql`AND e."status" = 'PUBLISHED'::"EventStatus"`;
+  const registrationGate = allowClosedRegistration
+    ? Prisma.empty
+    : Prisma.sql`AND (e."registrationClosesAt" IS NULL OR e."registrationClosesAt" > now())`;
+  const inviteGate = allowInviteOnly ? Prisma.empty : Prisma.sql`AND t."inviteOnly" = false`;
 
   const runHoldTransaction = () =>
     prisma.$transaction(async (tx) => {
@@ -1004,24 +1102,25 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
         // The counter predicate is the concurrency guard; the rest are the same policy rules
         // validated above, restated so no edit can slip between the read and this write. All
         // of them are evaluated by Postgres against the row version it just locked.
-        const affected = await tx.$executeRaw`
+        const affected = await tx.$executeRaw(Prisma.sql`
           UPDATE "TicketType" t
           SET "quantityHeld" = t."quantityHeld" + ${item.quantity},
               "updatedAt" = now()
           WHERE t."id" = ${item.ticketTypeId}
             AND t."quantityTotal" - t."quantitySold" - t."quantityHeld" >= ${item.quantity}
             AND t."archivedAt" IS NULL
+            ${inviteGate}
             AND (t."salesStartAt" IS NULL OR t."salesStartAt" <= now())
             AND (t."salesEndAt" IS NULL OR t."salesEndAt" > now())
             AND EXISTS (
               SELECT 1 FROM "Event" e
               WHERE e."id" = t."eventId"
                 AND e."id" = ${event.id}
-                AND e."status" = 'PUBLISHED'::"EventStatus"
+                ${publishedGate}
                 AND e."endsAt" > now()
-                AND (e."registrationClosesAt" IS NULL OR e."registrationClosesAt" > now())
+                ${registrationGate}
             )
-        `;
+        `);
 
         // Zero rows affected means sold out — or a window that closed, or an event that was
         // unpublished, in the last few milliseconds. Throwing rolls the transaction back, which

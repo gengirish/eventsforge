@@ -58,6 +58,7 @@ type TierDraft = {
   salesStartAt: string;
   salesEndAt: string;
   includesMeal: boolean;
+  inviteOnly: boolean;
 };
 
 type TierFieldErrors = Partial<Record<keyof TierDraft, string>>;
@@ -79,6 +80,7 @@ function draftFrom(tier: TierDto | undefined, timezone: string): TierDraft {
     salesStartAt: tier?.salesStartAt ? isoToZonedInput(tier.salesStartAt, timezone) : "",
     salesEndAt: tier?.salesEndAt ? isoToZonedInput(tier.salesEndAt, timezone) : "",
     includesMeal: tier?.includesMeal ?? false,
+    inviteOnly: tier?.inviteOnly ?? false,
   };
 }
 
@@ -178,6 +180,7 @@ function TierForm({
       salesStartAt,
       salesEndAt,
       includesMeal: draft.includesMeal,
+      inviteOnly: draft.inviteOnly,
     };
 
     const parsed = (isEdit ? tierUpdateSchema : tierCreateSchema).safeParse(payload);
@@ -442,6 +445,36 @@ function TierForm({
         </span>
       </label>
 
+      {/*
+        The comp-invite rail. Ticking this takes the tier off sale entirely — not "unlisted",
+        which is what `hidden` means and which `takeHold()` has never refused. An `inviteOnly`
+        tier is refused by the hold statement itself, so the only way onto it is the Invite
+        someone card below, and a ₹0 crew tier stops being a giveaway anyone holding its id can
+        claim.
+
+        Price is not forced to ₹0 here, because this flag and the price are separate facts and
+        an organizer may be part-way through either. `inviteAttendee()` refuses a paid tier at
+        the point it matters, with a message that says why.
+      */}
+      <label className="flex items-start gap-3 rounded-[var(--radius-base)] border border-[var(--line)] p-3">
+        <input
+          type="checkbox"
+          className="mt-1 size-4 accent-[var(--violet-glow)]"
+          checked={draft.inviteOnly}
+          onChange={(e) => set("inviteOnly", e.target.checked)}
+          disabled={pending}
+        />
+        <span className="text-sm">
+          <span className="font-medium">Invitation only</span>
+          <span className="block text-[var(--ink-muted)]">
+            Nobody can buy this tier, even with a direct link. Use it for hosts, volunteers and
+            guests, and issue seats from &ldquo;Invite someone&rdquo; below. Set the price to ₹0 —
+            an invite is refused on a paid tier, because comping one would record a sale that
+            never happened.
+          </span>
+        </span>
+      </label>
+
       <div className="flex flex-wrap gap-2">
         <SubmitButton pending={pending}>
           {isEdit ? "Save ticket type" : "Add ticket type"}
@@ -477,6 +510,7 @@ function TierRow({
           <p className="font-medium">{tier.name}</p>
           {archived ? <Badge variant="outline">Archived</Badge> : null}
           {tier.hidden ? <Badge variant="outline">Hidden</Badge> : null}
+          {tier.inviteOnly ? <Badge variant="outline">Invite only</Badge> : null}
           {tier.groupName ? <Badge variant="outline">{tier.groupName}</Badge> : null}
           {tier.minAgeYears != null ? (
             <Badge variant="outline">{tier.minAgeYears}+</Badge>

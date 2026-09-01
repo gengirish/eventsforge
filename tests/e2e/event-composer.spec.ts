@@ -303,7 +303,12 @@ test("the defaults — Free and Unlimited — create a sellable event in one sub
   // The dead end this whole screen exists to remove: a freshly created event used to land here
   // with no tier and a red panel. It must not any more.
   await expect(page.getByText("This event cannot be published yet")).toHaveCount(0);
-  await expect(page.getByText("General admission")).toBeVisible();
+  // Scoped to the tier list rather than the page. The Invite someone card offers every ₹0 tier
+  // in a `<select>`, so a bare text match resolves to the row *and* an `<option>` and fails
+  // strict mode — while what this line is actually asserting is that the tier row is there.
+  await expect(
+    page.getByRole("paragraph").filter({ hasText: "General admission" })
+  ).toBeVisible();
   await expect(page.getByText("Draft", { exact: true })).toBeVisible();
 
   // Free, and unlimited — as a word on screen, never as 1,000,000.

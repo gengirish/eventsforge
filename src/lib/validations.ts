@@ -499,6 +499,15 @@ const tierBase = {
   salesEndAt: isoDateTimeSchema.optional().nullable(),
   hidden: z.boolean().optional(),
   /**
+   * Only an organizer issuing a comp invite may hold a seat on this tier — see
+   * `src/lib/invites.ts` and the `inviteOnly` conjunct in `takeHold()`.
+   *
+   * Stronger than `hidden`, which only unlists. Editable through this route like any other tier
+   * property: turning it *on* takes a tier off sale for the public, turning it *off* puts it
+   * back, and neither touches a ticket already issued on it.
+   */
+  inviteOnly: z.boolean().optional(),
+  /**
    * Whether a ticket on this tier comes with a meal, which mints one `MealCoupon` per ticket at
    * payment time (`markOrderPaid()` step 2b).
    *
@@ -1325,3 +1334,40 @@ export const settlementSettleSchema = z.object({
   notes: z.string().trim().max(2000, "That note is too long").optional(),
 });
 export type SettlementSettleInput = z.infer<typeof settlementSettleSchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Comp invites
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `POST /api/events/[id]/invites` — issue one comp ticket to one person.
+ *
+ * `answers` is deliberately `unknown`. The registration form's shape is not knowable here: it is
+ * generated per event from that event's live `RegistrationField` rows, and
+ * `src/lib/registration-forms.ts` is the one place allowed to build the schema that judges it.
+ * A second, weaker guess at the shape in this file would be a validator that disagrees with the
+ * real one — so this schema checks the envelope and `validateSubmission()`, called inside
+ * `createPendingOrder()`, checks the contents. That is the same division checkout already uses.
+ */
+export const inviteCreateSchema = z.object({
+  ticketTypeId: z.string().trim().min(1, "Choose which ticket type to issue"),
+  name: z.string().trim().min(1, "Enter a name").max(120, "That name is too long"),
+  email: z.email("Enter a valid email address"),
+  phone: optionalPhoneSchema,
+  /**
+   * Whatever the organizer calls this person — "Co-host", "Volunteer, gate 2", "Sponsor guest".
+   *
+   * Lands on `Order.verificationNote` through `markOrderPaid()`'s `manual` envelope, which is
+   * the only audit trail a comp has. Optional, because "here is a free ticket" is a complete
+   * thought on its own.
+   */
+  note: z.string().trim().max(500, "That note is too long").optional().nullable(),
+  /**
+   * Split by `FieldScope`, the same split checkout posts. `unknown` on both halves: the shape is
+   * per-event and only `buildFieldSchema()` may judge it (see above).
+   */
+  answers: z
+    .object({ order: z.unknown().optional(), ticket: z.unknown().optional() })
+    .optional(),
+});
+export type InviteCreateInput = z.infer<typeof inviteCreateSchema>;

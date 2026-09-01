@@ -502,6 +502,25 @@ model TicketType {
   salesEndAt   DateTime? @db.Timestamptz(3)
   hidden       Boolean   @default(false) // reachable by direct link only
 
+  /// Only an organizer issuing a comp invite may hold a seat on this tier. Public checkout
+  /// cannot, at all.
+  ///
+  /// **This is a stronger statement than `hidden`, and the difference is the whole point.**
+  /// `hidden` means "not listed" — BLUEPRINT §4 calls it "reachable by direct link only", and
+  /// `takeHold()` has never refused one, so a hidden tier is still buyable by anybody holding
+  /// its id. That is the right semantic for an unlisted early-bird price. It is the wrong one
+  /// for a free crew tier: a ₹0 tier that anybody with a cuid can claim is a giveaway with
+  /// an obscurity control in front of it.
+  ///
+  /// So the refusal is a conjunct inside `takeHold()`'s conditional UPDATE, beside the counter
+  /// predicate and the event-wide gates, rather than a filter in a read above it — for exactly
+  /// the reason everything else there is: the flag can be flipped between a pre-check and the
+  /// write. `inviteAttendee()` is the only caller that passes the override which relaxes it.
+  ///
+  /// Orthogonal to `hidden`. An invite tier normally sets both: `inviteOnly` stops it being
+  /// bought, `hidden` stops it being listed. Neither implies the other.
+  inviteOnly Boolean @default(false)
+
   archivedAt DateTime? @db.Timestamptz(3)
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt  DateTime  @updatedAt @db.Timestamptz(3)

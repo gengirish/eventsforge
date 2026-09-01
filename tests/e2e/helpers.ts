@@ -105,6 +105,16 @@ export type SeedTier = {
   quantityHeld?: number;
   maxPerOrder?: number;
   sortOrder?: number;
+  /**
+   * A comp-invite tier — public checkout cannot hold a seat on it at all, because `takeHold()`
+   * carries the refusal as a conjunct in its conditional UPDATE.
+   *
+   * Stated here rather than left to the column default for the reason `SeedEvent.paymentMode`
+   * gives at length: a schema default that later moves would silently reroute every seeded tier
+   * into a neighbouring branch, and a green run would say nothing about it. It defaults to
+   * `false`, which is what every tier written before invites existed is.
+   */
+  inviteOnly?: boolean;
 };
 
 export type SeedEvent = {
@@ -238,6 +248,7 @@ export async function seedOrg(options: {
             quantityHeld: tier.quantityHeld ?? 0,
             maxPerOrder: tier.maxPerOrder ?? 10,
             sortOrder: tier.sortOrder ?? i,
+            inviteOnly: tier.inviteOnly ?? false,
           })),
         },
       },

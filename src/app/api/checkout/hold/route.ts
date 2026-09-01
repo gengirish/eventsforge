@@ -96,6 +96,11 @@ const STATUS_BY_REASON: Record<CreateOrderFailureReason, number> = {
   // that an unpublished event exists is an enumeration oracle.
   EVENT_NOT_PUBLISHED: 404,
   TIER_ARCHIVED: 404,
+  // An invite-only tier is never rendered on a public surface, so a caller naming one got the
+  // id out of band. 404 for the same reason `EVENT_NOT_PUBLISHED` is: "that ticket type is
+  // issued by invitation only" confirms which cuids are live crew tiers, and there is nothing a
+  // buyer can do with the answer anyway.
+  TIER_INVITE_ONLY: 404,
   EVENT_ENDED: 409,
   // A published, future event whose registration deadline has passed. 409, not 404: the event
   // page is live and the visitor is looking at it, so pretending the event does not exist would

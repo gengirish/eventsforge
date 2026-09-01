@@ -10,6 +10,7 @@ import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/
 import { EventDangerZone } from "@/components/dashboard/event-danger-zone";
 import { EventForm } from "@/components/dashboard/event-form";
 import { FieldEditor } from "@/components/dashboard/field-editor";
+import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
@@ -148,6 +149,16 @@ export default async function EventPage({ params }: Props) {
         answerCounts={form.answerCounts}
         semantics={form.semantics}
         optionLimits={form.optionLimits}
+      />
+
+      {/* Under the questions, because an invite has to answer them, and above promos because a
+          comp is not a discount — it is a seat given away, and the two get confused often enough
+          that their controls should not sit next to each other. */}
+      <InvitePanel
+        eventId={event.id}
+        eventStatus={event.status}
+        tiers={event.tiers}
+        fields={form.fields}
       />
 
       {/* Below the tiers on purpose: a discount is a modifier on something that must already

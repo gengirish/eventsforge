@@ -170,6 +170,8 @@ export type TierDto = {
   salesStartAt: string | null;
   salesEndAt: string | null;
   hidden: boolean;
+  /** Comp-invite tier: public checkout cannot hold a seat on it at all. */
+  inviteOnly: boolean;
   archivedAt: string | null;
 };
 
@@ -197,6 +199,7 @@ export function toTierDto(tier: TicketType): TierDto {
     salesStartAt: isoOrNull(tier.salesStartAt),
     salesEndAt: isoOrNull(tier.salesEndAt),
     hidden: tier.hidden,
+    inviteOnly: tier.inviteOnly,
     archivedAt: isoOrNull(tier.archivedAt),
   };
 }
@@ -862,3 +865,33 @@ export function toPromoDto(promo: PromoCode): PromoDto {
     createdAt: iso(promo.createdAt),
   };
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Comp invites
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * One issued comp ticket, as `POST /api/events/[id]/invites` reports it.
+ *
+ * **`delivered` and `deliveryError` are first-class fields, not an afterthought.** A minted
+ * ticket and a sent email are two outcomes, and this route can succeed at the first while
+ * failing the second — that is `fulfillOrder()`'s standing posture, and it is the everyday case
+ * in local development, where `unusableBaseUrl()` refuses to mail a `localhost` link. A DTO that
+ * reported only success would let the dashboard say "invite sent" over a mail that never left,
+ * which is how somebody arrives at a door expecting to be on a list nobody told them about.
+ *
+ * `recipients` comes from the sender (`FulfillResult.recipients`) rather than being re-derived
+ * from the request, for the reason `OrderResendDto.toEmails` gives: deriving "who did this go
+ * to" a second time is how a toast ends up naming an address the mail never reached.
+ *
+ * No ticket token, deliberately. `OrderTicketRow` carries none either — a bearer credential in a
+ * dashboard response is exposed on every render, not only when somebody means to share it.
+ */
+export type InviteDto = {
+  orderId: string;
+  reference: string;
+  ticketCount: number;
+  delivered: boolean;
+  deliveryError: string | null;
+  recipients: string[];
+};

@@ -47,6 +47,7 @@ under `src/`:
 | Platform-operator guard | `requireAdminSecret()` in `src/lib/auth.ts` — the first `/api/admin/*` guard |
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
+| Comp invites | `src/lib/invites.ts`, `api/events/[id]/invites`, `invite-panel.tsx`, `TicketType.inviteOnly` |
 | Branding image upload | `src/lib/blob.ts`, `api/org/{logo,event-banner}`, `image-upload-field.tsx` |
 | Registration file answers | `src/lib/{blob,registration-uploads,upload-origin}.ts`, `api/checkout/upload`, `api/orders/[id]/files/[fieldId]` |
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
@@ -695,6 +696,77 @@ who navigates away before copying it recovers only via `requestBuyerVpa({ replac
 which mints a fresh token and **clears a destination the buyer may already have given**. Sending
 the link from `src/lib/` through `notify()` is what closes this; until then, treat the copy step
 as load-bearing.
+
+### Comp invites — a ticket nobody bought
+
+`src/lib/invites.ts`, built 2026-09-01. Hosts, co-hosts, volunteers, speakers, guests. Until
+then the only way to produce one was `scripts/import-registrations.ts` run from a developer's
+laptop, which is not a thing an organizer can do — so the dashboard grew
+`POST /api/events/[id]/invites` (MANAGER+, org-scoped, 30 per event per five minutes) and an
+**Invite someone** card on `/dashboard/events/[id]`.
+
+**It mints nothing of its own.** The whole function is `createPendingOrder()` →
+`markOrderPaid({ reason: 'FREE' })` — the same spine a Razorpay purchase runs, for the reason
+`import-registrations.ts` opens with: a direct `Ticket` insert produces admissions the inventory
+ledger has never heard of, and `TicketType_quantity_check` eventually aborts an unrelated write on
+behalf of it. So a comp is indistinguishable from a bought ticket everywhere it matters, which is
+`MarkPaidReason`'s standing rule doing exactly what it was written for.
+
+**`reason: 'FREE'`, never `'MANUAL'`.** `markOrderPaidManually()` synthesizes a `manual_…`
+reference, which would claim money was collected somewhere and route a later refund down the
+offline-liability path for a payment that never existed. `markOrderPaid()` refuses `FREE` on
+anything but a ₹0 cart, so the reason and the tier guard check each other. The `manual` envelope
+still rides along — `adminId` and `note` land on `verifiedByAdminId` / `verifiedAt` /
+`verificationNote`, which is the only audit trail a comp has.
+
+**`TicketType.inviteOnly` is a new column, and it is not `hidden`.** `hidden` means "not listed"
+— BLUEPRINT §4 calls it "reachable by direct link only", and `takeHold()` has never refused one,
+so a hidden tier is still buyable by anybody holding its cuid. Correct for an unlisted early-bird
+price; wrong for a ₹0 crew tier, where it is a giveaway with an obscurity control in front of it.
+The refusal is therefore **a conjunct inside `takeHold()`'s conditional UPDATE**, beside the
+counter predicate, not a filter in a read above it — the flag can be flipped between a pre-check
+and the write. `TIER_INVITE_ONLY` is 404 from public checkout (an enumeration oracle otherwise)
+and 409 from the invite route, whose caller can already read the event.
+
+**`TakeHoldInput.salesGateOverride` is the opt-in, and its three flags are separate on purpose.**
+`inviteAttendee()` is the only caller. It relaxes `EVENT_NOT_PUBLISHED` (crew are invited before
+a page goes live), `REGISTRATION_CLOSED` (a volunteer added the night before) and `inviteOnly`.
+**What it cannot relax** is the whole point: the counter predicate (an oversold comp is an
+attendee turned away at a door), `Event.endsAt`, and every per-tier rule. `createPendingOrder()`
+forwards it and `/api/checkout/hold` must never let a body key reach it — the override is a
+decision made by an authenticated organizer, not something a buyer may ask for.
+
+`allowUnpublished` admits **`DRAFT` and nothing else.** `EventStatus` has four members, so "not
+PUBLISHED" is not a synonym for "not yet published" — relaxing it wholesale would issue admission
+to an event the organizer had themselves cancelled. The statement widens by one status rather
+than dropping the conjunct, and `invite-panel.tsx` does not render at all for a CANCELLED or
+COMPLETED event.
+
+Four more properties, each with a test in `tests/unit/invites.test.ts` (20, DB-gated) and
+`tests/e2e/invites.spec.ts` (11):
+
+- **The tier must be ₹0.** Comping a ₹699 seat books ₹0 against that tier and understates its
+  takings for ever — the same mistake the import script refuses with "never import a paid cohort
+  as free". Refused before any seat is reserved.
+- **One live ticket per person per event.** The test is an `ISSUED` ticket on `attendeeEmail`,
+  case-insensitive, matching the import script's rule: identity is the *person*, not the request.
+  A refunded or voided ticket deliberately does **not** block a re-invite. It is a read-then-write
+  and it races; the loss is a duplicate ticket, not an oversell, and the counter predicate is
+  still the only thing between any of this and the inventory.
+- **The sales gates are relaxed; the form never is.** A required question with no answer is
+  `FORM_INVALID`, refused before `takeHold()`. Hence the panel renders the event's own questions
+  rather than hoping there are none. A required `FILE` question blocks the rail outright and the
+  panel says so — `POST /api/checkout/upload` is anonymous and refuses an unpublished event,
+  which is the event an invite most often targets.
+- **The ticket and the email are two outcomes.** `InviteDto` carries `delivered` and
+  `deliveryError` beside the reference, because `unusableBaseUrl()` makes a failed send the
+  everyday local case. Saying "invited" over a mail that never left is how somebody arrives at a
+  door expecting a list nobody told them about.
+
+Invites are singular by design. A batch that takes eight seats in one hold and refuses on the
+fifth name has to unwind four people's tickets and cannot say which one was the problem;
+`import-registrations.ts` defaults to `--limit 1` from the other direction. Bulk import is still
+that script.
 
 ### Fees and promos
 
@@ -1617,6 +1689,7 @@ Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were o
 | Tier groups, deadline, transfer switch | `event-deadline.test.ts` (16) | none |
 | Age floors, approximate option caps | `eligibility.test.ts` (28) | none |
 | Settlement ledger | `settlements.test.ts` (19; 16 DB-gated) | none |
+| Comp invites | `invites.test.ts` (20, DB-gated) | **`invites.spec.ts` (11)** |
 
 **† These two specs were finally executed on 2026-08-31, and both failed.** They had been written
 on a machine with no local Postgres and no Docker daemon; they typechecked, linted and collected

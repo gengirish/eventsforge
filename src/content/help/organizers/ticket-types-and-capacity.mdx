@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx */}
+{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx */}
 
 A ticket type is a thing someone can buy: a price, a capacity, and the rules around both.
 
@@ -25,6 +25,8 @@ A ticket type is a thing someone can buy: a price, a capacity, and the rules aro
 - **Minimum age** — optional, in whole years. See below.
 - **Includes a meal** — mints a separate meal coupon alongside each ticket, collected at a food
   counter in the scanner's FOOD mode.
+- **Invitation only** — nobody can buy this type, even with a direct link. You issue seats on it
+  yourself, from **Invite someone**. See below.
 
 </CardContent>
 </Card>
@@ -45,6 +47,45 @@ on this event — pick from the list rather than retyping, and they will always 
 </Callout>
 
 Types with no group are listed last, under no heading. You do not have to group everything.
+
+## Tickets for hosts, volunteers and guests
+
+Your co-host, the photographer, the two people a sponsor sends, the volunteer working the gate —
+none of them are buying a ticket, and all of them need one. **Invite someone**, on the event page,
+issues a real ticket to a name and an email: signed QR, wallet link, and the same scan at the door
+as everybody else. Nothing marks them out as a guest afterwards.
+
+Set it up as its own ticket type:
+
+- **Price ₹0.** An invite is refused on a paid type on purpose. Comping a ₹699 seat would record
+  a ₹699 sale that never happened, and that type's takings would be wrong for good.
+- **Its own capacity.** Twenty crew on their own type means your sale still has the numbers you
+  put on it. Crew coming out of the same pool as buyers is how an event sells out twenty seats
+  short.
+- **Tick Invitation only.** Then nobody can buy it, and you do not have to rely on the type
+  simply not being listed.
+
+<Callout tone="note" title="You can invite before you publish">
+Invites work on a draft event, and after **Registration closes** has passed. Both of those are
+rules about buyers — they have never been rules about who you can put on the door list. What an
+invite still cannot do is issue a seat that does not exist, or a seat for an event that has
+already finished.
+</Callout>
+
+The invite asks the same registration questions a buyer answers, because they are your questions
+and a volunteer with no emergency contact is the same gap as an attendee with none. If a question
+is required, fill it in — the invite is refused without it.
+
+<Callout tone="warning" title="Check whether the email actually sent">
+Issuing the ticket and sending the email are two things, and the card tells you about both. If
+the email did not go, the ticket is still real and still valid — open the order and re-send it,
+or forward the link yourself. What you should not do is tick somebody off your list on the
+strength of "invited" alone.
+</Callout>
+
+Invite one person at a time. Every refusal — a duplicate, a missing answer, a full type — is
+about that one person, and a batch that stops halfway leaves you guessing which name it stopped
+on.
 
 ## Closing registration for the whole event
 

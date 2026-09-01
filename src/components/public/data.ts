@@ -44,9 +44,15 @@ async function db() {
  * direct link only", and the direct-link mechanism does not exist yet, so listing them here
  * would make them public. Archived tiers are gone for the same reason they are gone from the
  * editor's active list.
+ *
+ * `inviteOnly` is filtered too, and the redundancy is deliberate. `takeHold()` already refuses
+ * one outright, so an invite tier listed here would render a buy button that cannot work — but
+ * the reason to exclude it is not defence, it is that the two flags are independent and an
+ * organizer who sets `inviteOnly` without also setting `hidden` has still plainly said "the
+ * public does not get this one".
  */
 const TIER_SELECT = {
-  where: { archivedAt: null, hidden: false },
+  where: { archivedAt: null, hidden: false, inviteOnly: false },
   /*
    * `TIER_ORDER_BY` — group first, then position within the group. Ordering here rather than in
    * the component is what lets `groupTiers()` be a single pass that never has to sort: the rows

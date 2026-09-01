@@ -1,0 +1,13 @@
+-- Comp invites: a tier only an organizer may issue a seat on.
+--
+-- `hidden` was already available and is not enough. It means "not listed" — the public tier
+-- list filters on it (`src/components/public/data.ts`), but `takeHold()` has never refused a
+-- hidden tier, so one is still buyable by anybody holding its id. Correct for an unlisted
+-- early-bird price; wrong for a free crew tier, where it would be a giveaway behind an
+-- obscurity control.
+--
+-- Enforced as a conjunct inside `takeHold()`'s conditional UPDATE, not as a filter in a read
+-- above it, so a flag flipped between the pre-check and the write still refuses.
+--
+-- Defaults false: every existing tier keeps behaving exactly as it does today.
+ALTER TABLE "TicketType" ADD COLUMN "inviteOnly" BOOLEAN NOT NULL DEFAULT false;

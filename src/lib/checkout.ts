@@ -10,6 +10,7 @@ import {
   releaseHoldForOrder,
   takeHold,
   type HoldFailureReason,
+  type TakeHoldInput,
   type TierAvailability,
 } from "@/lib/inventory";
 import {
@@ -508,6 +509,17 @@ export type CreatePendingOrderInput = {
   ipAddress?: string | null;
   userAgent?: string | null;
   now?: Date;
+  /**
+   * Passed straight through to `takeHold()`, plus the one gate this function checks itself
+   * (`EVENT_NOT_PUBLISHED`, read before any seat is reserved). See
+   * `TakeHoldInput.salesGateOverride` for what it can and cannot relax.
+   *
+   * `src/lib/invites.ts` is the only caller that sets it. `/api/checkout/hold` must never
+   * forward a client-supplied value into this field — the override is a *decision made by an
+   * authenticated organizer*, and a body key that reached it would make every gate below
+   * optional at a buyer's request.
+   */
+  salesGateOverride?: TakeHoldInput["salesGateOverride"];
 };
 
 export type CreateOrderFailureReason =
@@ -715,7 +727,7 @@ export async function createPendingOrder(
   if (!event) {
     return { ok: false, reason: "EVENT_NOT_FOUND", message: "Event not found" };
   }
-  if (event.status !== "PUBLISHED") {
+  if (event.status !== "PUBLISHED" && input.salesGateOverride?.allowUnpublished !== true) {
     return {
       ok: false,
       reason: "EVENT_NOT_PUBLISHED",
@@ -915,6 +927,7 @@ export async function createPendingOrder(
     ttlMinutes:
       input.ttlMinutes ??
       (paymentMode === "UPI_VPA" ? upiHoldTtlMinutes(now, event.endsAt) : HOLD_TTL_MINUTES),
+    ...(input.salesGateOverride ? { salesGateOverride: input.salesGateOverride } : {}),
   });
   if (!held.ok) {
     return {
