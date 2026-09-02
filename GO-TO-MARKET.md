@@ -305,6 +305,13 @@ after that date*, and grandfather the design partners at 0% for twelve months, c
 Marginal cost per order is near zero, and ten referenceable organizers are worth far more
 than the fee income from ten organizers.
 
+**"Near zero" is true against the ticket price and not against the take rate**, which is the
+number that funds the company. INFRA-COST.md §4 does the arithmetic: at 3,000 orders a month
+infrastructure is ₹2.08 an order against a ₹24 fee — **8.7%**, before Razorpay's cut, GST or
+support. That does not change the recommendation above; grandfathering ten organizers still
+costs almost nothing. It matters for recommendation 2 below, because a capped high-value ticket
+costs exactly the same to serve as an uncapped one.
+
 Three recommendations beyond that:
 
 1. **Free events stay free forever.** Townscript and KonfHub both do this. It is table stakes

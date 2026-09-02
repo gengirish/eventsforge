@@ -114,7 +114,9 @@ is the one that stays off.
 
 **The same tick is not a coincidence — it is the rule.** Aligned wake windows leave a genuine
 idle gap for the Neon compute to suspend in; staggered ones interleave into continuous uptime
-and reproduce the outage below at a slower burn. Any cron added later goes on `0 * * * *` too,
+and reproduce the outage below at a slower burn. INFRA-COST.md §2 puts numbers on it: ~67
+compute-hours a month as scheduled, ~150 staggered across three periods, ~730 under the
+per-minute cron that caused the outage. Any cron added later goes on `0 * * * *` too,
 or the reasoning here stops holding.
 
 **Hourly is a deliberate trade against recovery latency.** `recoverPayments()` has a 10-minute
@@ -312,6 +314,11 @@ buyer saw to a line in the runtime logs.
 
 Before shipping to a paying audience, read **[PRODUCTION-HARDENING.md](PRODUCTION-HARDENING.md)**
 — it is the standing list of what is configured, what is not, and which gaps cost money.
+
+What the running of it costs, per day, month and year, is
+**[INFRA-COST.md](INFRA-COST.md)**. Its §2 is the one worth reading before touching
+`vercel.json`: the compute budget this section keeps referring to has an arithmetic, and every
+cron added on a different period roughly doubles the floor.
 
 ## Commands
 
