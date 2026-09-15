@@ -74,6 +74,13 @@ export function PublicHeader() {
  * public page without turning into the link farm DESIGN.md §7 rules out; the three section
  * entries are there because an attendee and a door operator arrive with completely different
  * questions and neither should have to read past the other's track to find theirs.
+ *
+ * `/scan` is the one non-help entry, placed straight after "At the door". Until it was here the
+ * public site never linked to the scanner at all: a volunteer told "go to EventsForge" landed on
+ * `/` with no way to the door tool, which was reachable only by typing the path or from inside
+ * the dashboard. It is a footer link rather than a header action because the header is two
+ * elements on purpose (above), and attendees — most of this surface's visitors — never need it.
+ * `robots.ts` still disallows `/scan`, so linking it here does not put it in a search index.
  */
 const FOOTER_LINKS = [
   { href: HELP_ROOT, label: "Help centre" },
@@ -81,6 +88,7 @@ const FOOTER_LINKS = [
     href: helpSectionHref(s.id),
     label: s.label,
   })),
+  { href: "/scan", label: "Door scanner" },
 ] as const;
 
 export function PublicFooter() {
@@ -96,7 +104,7 @@ export function PublicFooter() {
           </p>
         </div>
 
-        <nav aria-label="Help" className="flex flex-wrap gap-x-6 gap-y-2">
+        <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
           {FOOTER_LINKS.map((link) => (
             <Link
               key={link.href}

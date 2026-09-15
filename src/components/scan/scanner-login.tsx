@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, ScanLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -196,6 +197,18 @@ export function ScannerLogin() {
           Sign in once with signal. After the attendee list downloads, scanning keeps working
           with no connection.{" "}
           <HelpLink to="door/install-the-scanner-and-sign-in" label="Scanner guide" />
+        </p>
+
+        {/* The way back. `/scan` is the installed app's start_url, so for someone who opened
+            the app, not the site, this is the only link to the rest of EventsForge. It is set
+            last and small so it never competes with the form. */}
+        <p className="text-center text-xs">
+          <Link
+            href="/"
+            className="rounded-[var(--radius-tight)] text-[var(--ink-muted)] underline-offset-4 hover:text-[var(--ink)] hover:underline focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+          >
+            Events<span className="text-[var(--forge)]">Forge</span> home
+          </Link>
         </p>
       </div>
     </main>
