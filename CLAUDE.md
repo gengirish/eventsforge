@@ -96,15 +96,21 @@ manual rail below is the WhatsApp path that works today.
 `POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
 from the dashboard. The `ADMIN_SECRET`-gated route the comments name still does not.
 
-### Crons — two handlers, both hourly on the same tick
+### Crons — two handlers, both daily on the same tick
 
-**Restored 2026-08-27**, after being off entirely since 2026-08-21. `vercel.json` now holds
-exactly two entries, both `0 * * * *`:
+**Restored 2026-08-27**, after being off entirely since 2026-08-21, and **cut from hourly to daily
+on 2026-09-15.** `vercel.json` now holds exactly two entries, both `0 0 * * *` (05:30 IST):
 
 ```
-/api/cron/reconcile-orders   0 * * * *
-/api/cron/drain-refunds      0 * * * *
+/api/cron/reconcile-orders   0 0 * * *
+/api/cron/drain-refunds      0 0 * * *
 ```
+
+**Daily is forced by the plan, not chosen for the compute.** The Vercel team fell back to
+**Hobby**, and Hobby refuses any schedule more frequent than once a day — not at run time, but at
+deploy time: every push was rejected before it built ("Deployment failed", linking to cron
+usage and pricing), so production silently stopped taking new commits. Going back to hourly
+needs Pro restored first; changing `vercel.json` alone reintroduces the rejected deploy.
 
 **`release-holds` is deliberately still unscheduled.** Its own route comment says why: the cron
 is a *backstop*. `reapInline()` returns seats at the start of every `takeHold()` and every
@@ -116,14 +122,15 @@ is the one that stays off.
 idle gap for the Neon compute to suspend in; staggered ones interleave into continuous uptime
 and reproduce the outage below at a slower burn. INFRA-COST.md §2 puts numbers on it: ~67
 compute-hours a month as scheduled, ~150 staggered across three periods, ~730 under the
-per-minute cron that caused the outage. Any cron added later goes on `0 * * * *` too,
-or the reasoning here stops holding.
+per-minute cron that caused the outage (those figures were computed for the hourly schedule;
+daily is lower still). Any cron added later goes on `0 0 * * *` too, or the reasoning here
+stops holding.
 
-**Hourly is a deliberate trade against recovery latency.** `recoverPayments()` has a 10-minute
+**Daily is an expensive trade against recovery latency.** `recoverPayments()` has a 10-minute
 grace and `retryDeliveries()` a 2-minute one, so those are floors on *eligibility*, not on how
 long a buyer waits — at this cadence a lost webhook can leave somebody paid-with-no-ticket for
-up to an hour. That is the cost of the compute budget; on a sale day, drive the sweep by hand
-in between (below) rather than tightening the schedule and re-learning 2026-08-20.
+**up to 24 hours**, and a queued refund can wait as long to move. On a sale day, drive the sweep
+by hand in between (below); if sales are regular, restoring Pro and hourly is the real fix.
 
 The handlers all still check `Authorization: Bearer ${CRON_SECRET}`, and every one of them —
 including the two unscheduled ones — can still be driven by hand.
@@ -173,7 +180,7 @@ curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
 Two rules, both learned the expensive way:
 
 - **Never `* * * * *` again.** That single line is what cost an afternoon of production.
-- **Put every cron on the same tick** — today that tick is `0 * * * *`. Aligned wake windows
+- **Put every cron on the same tick** — today that tick is `0 0 * * *`. Aligned wake windows
   leave a genuine idle gap for the compute to suspend in; staggered ones overlap into
   continuous uptime and reproduce the bug at a slower burn rate.
 
