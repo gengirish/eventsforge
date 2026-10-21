@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/promo-editor.tsx, src/lib/promo.ts, src/app/api/events/[id]/promos/route.ts, src/app/api/checkout/hold/route.ts, src/app/dashboard/events/[id]/page.tsx, src/lib/validations.ts */}
+{/* Sources: src/components/dashboard/promo-editor.tsx, src/lib/promo.ts, src/lib/checkout.ts, src/app/api/events/[id]/promos/route.ts, src/app/api/checkout/hold/route.ts, src/app/dashboard/events/[id]/page.tsx, src/lib/validations.ts */}
 
 A promo code is a word a buyer types at checkout to get money off. **Promo codes** on the event
 page is where you make one — for a partner, a team booking, an early-bird push, or to comp
@@ -48,7 +48,9 @@ the buyer sees it refused rather than quietly applied for nothing.
 For example, for "₹100 off per head for groups of 5 or more": choose **Amount off per ticket**,
 enter 100, and set **Minimum tickets** to 5. A group of 4 pays full price; a group of 5 gets ₹500
 off and a group of 8 gets ₹800 off. As with any amount, the discount never takes a total below
-zero.
+zero. The per-ticket amount also never takes more than a ticket's own price off that ticket: ₹100
+off per ticket on a ₹50 ticket takes off ₹50, and cheaper paid tickets still count towards the
+minimum.
 
 On the list, such a code reads "₹100 off per ticket · min 5".
 
