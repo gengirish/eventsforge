@@ -692,12 +692,23 @@ const promoValueMatchesType = (v: PromoWindow) => {
   return true;
 };
 
+/**
+ * FLAT_PER_TICKET multiplies valuePaise by a ticket count and the DB CHECK
+ * `PromoCode_flat_per_ticket_value` requires > 0; zero passes `paiseSchema` and would surface as
+ * a 500 from the constraint. FLAT 0 is deliberately untouched: it is accepted today and that
+ * CHECK does not cover it.
+ */
+const perTicketValueIsPositive = (v: PromoWindow) =>
+  v.type !== "FLAT_PER_TICKET" || v.valuePaise == null || v.valuePaise >= 1;
+const PER_TICKET_MESSAGE = "A per-ticket discount must be at least 1 paise";
+
 export const promoCreateSchema = z
   .object(promoBase)
   .refine(promoValueMatchesType, {
     message: "Set a percentage for a percent code, or an amount for a flat or per-ticket one",
     path: ["valueBps"],
   })
+  .refine(perTicketValueIsPositive, { message: PER_TICKET_MESSAGE, path: ["valuePaise"] })
   .refine(promoWindowIsSane, {
     message: "The code must expire after it starts",
     path: ["endsAt"],
@@ -717,6 +728,7 @@ export const promoUpdateSchema = z
     message: "Set a percentage for a percent code, or an amount for a flat or per-ticket one",
     path: ["valueBps"],
   })
+  .refine(perTicketValueIsPositive, { message: PER_TICKET_MESSAGE, path: ["valuePaise"] })
   .refine(promoWindowIsSane, {
     message: "The code must expire after it starts",
     path: ["endsAt"],

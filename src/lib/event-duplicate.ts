@@ -1,4 +1,5 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type Event } from "@prisma/client";
+import { isoToZonedInput } from "@/components/format";
 import { prisma } from "@/lib/prisma";
 import { slugify } from "@/lib/validations";
 
@@ -29,11 +30,24 @@ export type DuplicateEventResult =
   | { ok: false; code: "NOT_FOUND" | "INVALID_INPUT" | "SLUG_EXHAUSTED"; error: string };
 
 /**
+ * A column of `Event`, or one that lives on another branch's schema and may not be in this
+ * checkout's generated client yet. Typed as a union with `keyof Event` rather than `string`, so
+ * a typo in the list below is still a compile error; the one literal is the column we know is
+ * coming. Drop it from the union once the column is in every branch.
+ */
+type EventColumn = keyof Event | "attendeeGroupUrl";
+
+/**
  * Event columns that are NOT copied. This is a **denylist on purpose**: a column added to
- * `Event` later (a group URL, a new setting) is carried over automatically, instead of being
+ * `Event` later (a new setting, a new default) is carried over automatically, instead of being
  * silently dropped by an allowlist nobody remembered to extend. The cost is that a future
- * column which must not be copied has to be added here -- so anything credential-shaped,
- * identity-shaped or derived goes on this list, and the test asserts the ones that matter.
+ * column which must not be copied has to be added here.
+ *
+ * **The rule: holder-only links and credentials never travel to a new run.** Anything that
+ * grants access to people who held a ticket for the previous run, or reveals them to the next
+ * run's buyers, is excluded. A group link is therefore the opposite of "copy automatically":
+ * copying it would put the next run's buyers into the last run's chat and show them its members'
+ * phone numbers. Anything identity-shaped or derived goes here too.
  */
 export const EVENT_NOT_COPIED = [
   "id", // new row
@@ -48,9 +62,16 @@ export const EVENT_NOT_COPIED = [
   // would let last month's volunteers scan this month's door.
   "scannerPinHash",
   "scannerPinSetAt",
-] as const;
+  // Revealed only to ticket holders: the previous run's meeting link is not this run's.
+  "onlineUrl",
+  // Holder-only chat group: copying it joins new buyers to the old group.
+  "attendeeGroupUrl",
+] as const satisfies readonly EventColumn[];
 
 const MAX_SLUG_ATTEMPTS = 25;
+// Slug limit is 80. Reserve 11 for "-YYYY-MM-DD" and 3 for a "-NN" collision suffix, so neither
+// can be truncated away by a long title.
+const TITLE_PART_MAX = 66;
 
 function shiftDate(d: Date | null, deltaMs: number): Date | null {
   return d ? new Date(d.getTime() + deltaMs) : null;
@@ -58,7 +79,7 @@ function shiftDate(d: Date | null, deltaMs: number): Date | null {
 
 async function pickSlug(base: string): Promise<string | null> {
   for (let i = 1; i <= MAX_SLUG_ATTEMPTS; i++) {
-    const candidate = i === 1 ? base : `${base.slice(0, 74)}-${i}`;
+    const candidate = i === 1 ? base : `${base}-${i}`; // base <= 77 chars: suffix fits in 80
     const taken = await prisma.event.findUnique({
       where: { slug: candidate },
       select: { id: true },
@@ -90,9 +111,30 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
   }
   const delta = startsAt.getTime() - source.startsAt.getTime();
 
+  // A copy must never hold a value the create/update routes would refuse. An explicit short
+  // `endsAt` can strand shifted dates after the event: `deadlineWithinEvent` requires
+  // registrationClosesAt <= endsAt (inclusive); tier windows need salesEnd > salesStart.
+  const clampToEnd = (d: Date | null): Date | null =>
+    d && d.getTime() > endsAt.getTime() ? endsAt : d;
+  const tierWindow = (t: { salesStartAt: Date | null; salesEndAt: Date | null }) => {
+    const end = clampToEnd(shiftDate(t.salesEndAt, delta));
+    let start = shiftDate(t.salesStartAt, delta);
+    // A window opening at or after the end could never sell; keep it a valid (start < end)
+    // window a minute before the end instead of an inverted one.
+    const latest = end ?? endsAt;
+    if (start && start.getTime() >= latest.getTime()) {
+      start = new Date(latest.getTime() - 60_000);
+    }
+    return { salesStartAt: start, salesEndAt: end };
+  };
+
   const title = input.title?.trim() || source.title;
-  const baseSlug = slugify(`${title} ${startsAt.toISOString().slice(0, 10)}`);
-  if (baseSlug.length < 3) {
+  // The slug date is the event's own calendar day, not the UTC one: 00:30 IST on 1 Nov is
+  // 31 Oct in UTC. `isoToZonedInput` is the existing zone-aware formatter (YYYY-MM-DDTHH:mm).
+  const localDay = isoToZonedInput(startsAt.toISOString(), source.timezone).slice(0, 10);
+  const titlePart = slugify(title).slice(0, TITLE_PART_MAX).replace(/-+$/g, "");
+  const baseSlug = `${titlePart}-${localDay}`;
+  if (titlePart.length < 3) {
     return {
       ok: false,
       code: "INVALID_INPUT",
@@ -129,7 +171,7 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
             status: "DRAFT",
             startsAt,
             endsAt,
-            registrationClosesAt: shiftDate(source.registrationClosesAt, delta),
+            registrationClosesAt: clampToEnd(shiftDate(source.registrationClosesAt, delta)),
           },
           select: { id: true },
         });
@@ -151,8 +193,7 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
               quantitySold: 0,
               minPerOrder: t.minPerOrder,
               maxPerOrder: t.maxPerOrder,
-              salesStartAt: shiftDate(t.salesStartAt, delta),
-              salesEndAt: shiftDate(t.salesEndAt, delta),
+              ...tierWindow(t),
               hidden: t.hidden,
               inviteOnly: t.inviteOnly,
               minAgeYears: t.minAgeYears,
@@ -163,6 +204,9 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
           idMap.set(t.id, tier.id);
         }
 
+        // Questions and promos need no ids back, so each is one statement instead of one Neon
+        // round trip per row.
+        const fieldRows: Prisma.RegistrationFieldCreateManyInput[] = [];
         for (const f of sourceFields) {
           // A stale id would scope a question to a tier on another event. A scoped id whose
           // tier was archived (so not copied) is dropped; if that empties the list the question
@@ -172,27 +216,26 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
             return mapped ? [mapped] : [];
           });
           if (f.ticketTypeIds.length > 0 && remapped.length === 0) continue;
-          await tx.registrationField.create({
-            data: {
-              eventId: created.id,
-              label: f.label,
-              helpText: f.helpText,
-              type: f.type,
-              scope: f.scope,
-              required: f.required,
-              sortOrder: f.sortOrder,
-              options: f.options ?? Prisma.JsonNull,
-              maxLength: f.maxLength,
-              semantic: f.semantic,
-              optionLimits: f.optionLimits ?? Prisma.JsonNull,
-              ticketTypeIds: remapped,
-            },
+          fieldRows.push({
+            eventId: created.id,
+            label: f.label,
+            helpText: f.helpText,
+            type: f.type,
+            scope: f.scope,
+            required: f.required,
+            sortOrder: f.sortOrder,
+            options: f.options ?? Prisma.JsonNull,
+            maxLength: f.maxLength,
+            semantic: f.semantic,
+            optionLimits: f.optionLimits ?? Prisma.JsonNull,
+            ticketTypeIds: remapped,
           });
         }
+        if (fieldRows.length > 0) await tx.registrationField.createMany({ data: fieldRows });
 
-        for (const p of sourcePromos) {
-          await tx.promoCode.create({
-            data: {
+        if (sourcePromos.length > 0) {
+          await tx.promoCode.createMany({
+            data: sourcePromos.map((p) => ({
               orgId,
               eventId: created.id,
               code: p.code,
@@ -205,12 +248,14 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
               startsAt: shiftDate(p.startsAt, delta),
               endsAt: shiftDate(p.endsAt, delta),
               active: p.active,
-            },
+            })),
           });
         }
 
         return created.id;
-      });
+        // Tiers stay one round trip each (their new ids remap the questions), so the default 5s
+        // interactive timeout is tight over Neon. A half-copied event is worse than a slow one.
+      }, { timeout: 20_000, maxWait: 10_000 });
       return { ok: true, eventId };
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") continue;
