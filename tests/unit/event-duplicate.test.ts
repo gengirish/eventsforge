@@ -547,7 +547,7 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
         minQuantity: 5,
         maxRedemptions: 20,
         redemptions: 13,
-        active: false,
+        active: true,
       },
     });
     await prisma.promoCode.create({
@@ -568,7 +568,19 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
     expect(p.eventId).toBe(copyId);
     expect(p.redemptions).toBe(0);
 
-    const notCompared = new Set(["id", "eventId", "redemptions", "createdAt", "startsAt", "endsAt"]);
+    // A copied code arrives switched OFF, whatever the source had: a live code on a draft the
+    // organizer has not looked at yet is a discount nobody decided to offer on these dates.
+    expect(p.active).toBe(false);
+
+    const notCompared = new Set([
+      "id",
+      "eventId",
+      "redemptions",
+      "active",
+      "createdAt",
+      "startsAt",
+      "endsAt",
+    ]);
     const s = scoped as unknown as Record<string, unknown>;
     const c = p as unknown as Record<string, unknown>;
     for (const key of scalarColumns(Prisma.PromoCodeScalarFieldEnum)) {
@@ -791,6 +803,36 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
     expect(b.slug).toBe(`${a.slug}-2`);
     expect(b.slug.length).toBeLessThanOrEqual(80);
     expect(a.title).toBe(title);
+  });
+
+  /*
+   * A title with fewer than 3 slug characters ("दिवाली मेला" slugifies to nothing, "AI!" to "ai")
+   * used to refuse the duplicate outright. It now falls back to the source's slug, with any
+   * trailing date / -N stripped, or to "event" when that is too short too — plus the new date.
+   */
+  it.each([
+    ["दिवाली मेला", "diwali-mela", "diwali-mela"],
+    ["दिवाली मेला", "diwali-mela-2027-03-06", "diwali-mela"],
+    ["दिवाली मेला", "diwali-mela-2027-03-06-2", "diwali-mela"],
+    ["AI!", "ai-2027-03-06", "event"],
+  ])("title %j with source slug %j duplicates onto %j plus the date", async (title, sourceSlug, stem) => {
+    // These slugs are global and fixed, so clear a leftover from an aborted earlier run first.
+    await prisma.organization.deleteMany({
+      where: { events: { some: { slug: { in: [sourceSlug, `${stem}-2027-04-09`] } } } },
+    });
+    const orgId = await makeOrg();
+    const source = await makeSourceEvent(orgId, { title, slug: sourceSlug });
+
+    const result = await duplicate({
+      orgId,
+      sourceEventId: source.id,
+      startsAt: new Date("2027-04-09T03:30:00.000Z"), // 09:00 IST on 9 Apr
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    if (!result.ok) return;
+    const copy = await prisma.event.findUniqueOrThrow({ where: { id: result.eventId } });
+    expect(copy.slug).toBe(`${stem}-2027-04-09`);
+    expect(copy.title).toBe(title);
   });
 
   // ───────────────────────────────────────────────────────────────────────────
