@@ -214,7 +214,10 @@ export function ImageUploadField({
             className={
               previewShape === "square"
                 ? "size-16 rounded-[var(--radius-base)] border border-[var(--line)] object-cover"
-                : "h-20 w-full max-w-xs rounded-[var(--radius-base)] border border-[var(--line)] object-cover"
+                : // 16:7, the ratio `EventBanner` enforces on `/e/[slug]`. A fixed `h-20` over
+                  // `max-w-xs` is 3.2:1 and crops the top and bottom of a 16:7 image that the
+                  // public page shows whole.
+                  "aspect-[16/7] w-full max-w-xs rounded-[var(--radius-base)] border border-[var(--line)] object-cover"
             }
           />
         ) : null}

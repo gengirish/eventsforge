@@ -27,7 +27,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import Link from "next/link";
 import { Users } from "lucide-react";
 
-type Props = { params: Promise<{ id: string }> };
+type Props = {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+};
+
+/** `?setup=` is written by the composer, but it is still a URL anyone can craft. Bounded, and
+ *  rendered as text only, so the worst a hand-made link can do is show a long-ish sentence. */
+const SETUP_NOTICE_MAX = 300;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const state = await loadDashboard();
@@ -43,7 +50,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
  * An id belonging to another organization does not match `orgId: session.orgId` and 404s,
  * rather than 403ing and thereby confirming the record exists.
  */
-export default async function EventPage({ params }: Props) {
+export default async function EventPage({ params, searchParams }: Props) {
   const state = await loadDashboard();
   if (state.kind !== "ready") return null;
 
@@ -64,6 +71,9 @@ export default async function EventPage({ params }: Props) {
     loadEventPromos(state.session, event.id),
     loadEventFields(state.session, event.id),
   ]);
+
+  const rawSetup = (await searchParams).setup;
+  const setupNotice = (Array.isArray(rawSetup) ? rawSetup[0] : rawSetup)?.slice(0, SETUP_NOTICE_MAX);
 
   const activeTiers = event.tiers.filter((t) => t.archivedAt === null);
   const sold = event.tiers.reduce((n, t) => n + t.quantitySold, 0);
@@ -90,6 +100,13 @@ export default async function EventPage({ params }: Props) {
           </div>
         }
       />
+
+      {setupNotice ? (
+        <ErrorPanel
+          title="Your event was created, but one step did not finish"
+          detail={setupNotice}
+        />
+      ) : null}
 
       {event.status === "DRAFT" && activeTiers.length === 0 ? (
         <ErrorPanel
