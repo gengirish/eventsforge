@@ -1,6 +1,6 @@
 import { Prisma, type Event } from "@prisma/client";
-import { isoToZonedInput } from "@/components/format";
 import { prisma } from "@/lib/prisma";
+import { calendarDateIn } from "@/lib/registration-forms";
 import { slugify } from "@/lib/validations";
 
 /**
@@ -15,6 +15,10 @@ import { slugify } from "@/lib/validations";
  *
  * One `$transaction` is fine here: this is not the money path, nothing takes a tier lock, and a
  * half-duplicated event (tiers without their questions) is worse than none.
+ *
+ * **Promo codes are copied INACTIVE.** A code is a credential: a private 100% comp code shared
+ * in last run's WhatsApp group would otherwise be valid again, with a refilled redemption cap,
+ * on the new run. The organizer switches on the ones they want.
  */
 
 export type DuplicateEventInput = {
@@ -130,17 +134,18 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
 
   const title = input.title?.trim() || source.title;
   // The slug date is the event's own calendar day, not the UTC one: 00:30 IST on 1 Nov is
-  // 31 Oct in UTC. `isoToZonedInput` is the existing zone-aware formatter (YYYY-MM-DDTHH:mm).
-  const localDay = isoToZonedInput(startsAt.toISOString(), source.timezone).slice(0, 10);
-  const titlePart = slugify(title).slice(0, TITLE_PART_MAX).replace(/-+$/g, "");
-  const baseSlug = `${titlePart}-${localDay}`;
+  // 31 Oct in UTC. `calendarDateIn` is what checkout uses for the same question.
+  const localDay = calendarDateIn(startsAt, source.timezone);
+  // A title in another script ("दिवाली मेला") or a very short one ("AI!") slugifies to nothing
+  // usable. Never refuse a duplicate over that: fall back to the source slug, stripped of the
+  // date and collision suffixes a previous duplicate appended, and finally to "event".
+  const clean = (s: string) => s.slice(0, TITLE_PART_MAX).replace(/-+$/g, "");
+  let titlePart = clean(slugify(title));
   if (titlePart.length < 3) {
-    return {
-      ok: false,
-      code: "INVALID_INPUT",
-      error: "Choose a title with at least 3 letters or numbers",
-    };
+    titlePart = clean(source.slug.replace(/(-\d{4}-\d{2}-\d{2})(-\d+)?$/, "").replace(/-\d+$/, ""));
   }
+  if (titlePart.length < 3) titlePart = "event";
+  const baseSlug = `${titlePart}-${localDay}`;
 
   // Copy the event row minus the denylist. Relation arrays are stripped first.
   const {
@@ -247,7 +252,9 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
               redemptions: 0,
               startsAt: shiftDate(p.startsAt, delta),
               endsAt: shiftDate(p.endsAt, delta),
-              active: p.active,
+              // Always off: a code shared with last run's crew (CREW100) must not become
+              // valid again, with a refilled cap, on this run. The organizer re-enables it.
+              active: false,
             })),
           });
         }
