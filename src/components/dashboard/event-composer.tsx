@@ -168,6 +168,16 @@ function joinDateTime(date: string, time: string): string {
   return `${date}T${time.slice(0, 5)}`;
 }
 
+/**
+ * Where a half-finished create lands. A toast alone is not enough: it times out in a few
+ * seconds, and what the organizer is left with is an event page showing "No ticket types yet"
+ * and no hint that they just tried to make one. The reason rides in `?setup=` and the event page
+ * renders it as a standing panel (`SETUP_NOTICE_MAX` there bounds what it will print).
+ */
+function setupFailureHref(eventId: string, reason: string): string {
+  return `/dashboard/events/${eventId}?${new URLSearchParams({ setup: reason })}`;
+}
+
 export function EventComposer({
   orgName,
   orgDefaultPaymentMode = "UPI_VPA",
@@ -375,8 +385,9 @@ export function EventComposer({
     // ── 2. Its first ticket type. From here the event exists, so every failure navigates. ───
     const tier = await api.post<TierDto>(`/api/events/${eventId}/tiers`, parsedTier.data);
     if (!tier.ok) {
-      toast.error(`Event created, but the ticket type did not save: ${tier.error}`);
-      router.push(`/dashboard/events/${eventId}`);
+      const reason = `The ticket type did not save: ${tier.error}`;
+      toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
+      router.push(setupFailureHref(eventId, reason));
       return;
     }
 
@@ -386,8 +397,9 @@ export function EventComposer({
         status: "PUBLISHED",
       });
       if (!published.ok) {
-        toast.error(`Event created, but publishing failed: ${published.error}`);
-        router.push(`/dashboard/events/${eventId}`);
+        const reason = `Publishing failed: ${published.error}`;
+        toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
+        router.push(setupFailureHref(eventId, reason));
         return;
       }
       toast.success("Event published");

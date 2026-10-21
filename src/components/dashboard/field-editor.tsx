@@ -159,7 +159,7 @@ function FieldForm({
   optionLimits: Record<string, number> | null;
   /** Locks type and scope. Sourced from the server's answer count, never guessed here. */
   hasAnswers: boolean;
-  onDone: () => void;
+  onDone: (saved: FormFieldDef) => void;
   onCancel: () => void;
 }) {
   const router = useRouter();
@@ -273,7 +273,7 @@ function FieldForm({
     }
 
     toast.success(isEdit ? "Question saved" : "Question added");
-    onDone();
+    onDone(res.data);
     router.refresh();
   }
 
@@ -717,7 +717,14 @@ export function FieldEditor({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
 
-  const live = fields.filter((f) => f.archivedAt === null);
+  // Questions created in this session. `router.refresh()` is asynchronous, so the moment the form
+  // closes `fields` is still the pre-save list and the card flashed "No questions yet" — and
+  // stayed that way whenever the refresh was slow. The create response is the new row, so show
+  // it now; once the refreshed prop carries the same id the server copy wins.
+  const [added, setAdded] = useState<FormFieldDef[]>([]);
+  const allFields = [...fields, ...added.filter((a) => !fields.some((f) => f.id === a.id))];
+
+  const live = allFields.filter((f) => f.archivedAt === null);
 
   async function toggleArchive(field: FormFieldDef) {
     if (busyId) return;
@@ -782,7 +789,7 @@ export function FieldEditor({
       <CardContent className="space-y-3">
         <FormError message={listError} />
 
-        {fields.length === 0 && !adding ? (
+        {allFields.length === 0 && !adding ? (
           <EmptyState
             title="No questions yet"
             description="Checkout collects a name, email and phone number without any of these. Add a question for anything else you need — a t-shirt size, a date of birth, an emergency contact, a waiver to tick."
@@ -796,7 +803,7 @@ export function FieldEditor({
           />
         ) : null}
 
-        {fields.map((field) => {
+        {allFields.map((field) => {
           const liveIndex = live.findIndex((f) => f.id === field.id);
           return editingId === field.id ? (
             <FieldForm
@@ -838,11 +845,14 @@ export function FieldEditor({
               semantic={null}
               optionLimits={null}
               hasAnswers={false}
-              onDone={() => setAdding(false)}
+              onDone={(saved) => {
+                setAdded((a) => [...a, saved]);
+                setAdding(false);
+              }}
               onCancel={() => setAdding(false)}
             />
           </>
-        ) : fields.length > 0 ? (
+        ) : allFields.length > 0 ? (
           <Button
             type="button"
             variant="outline"

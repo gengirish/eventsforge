@@ -590,9 +590,13 @@ export function TierEditor({
           <Ticket aria-hidden="true" className="size-4" />
           Ticket types
         </CardTitle>
-        <CardDescription>
-          An event needs at least one ticket type before it can be published.
-        </CardDescription>
+        {/* Only while it is true. With a live tier the sentence is stale advice, and it stayed on
+            screen after publishing, where it reads as though something is still wrong. */}
+        {active.length === 0 ? (
+          <CardDescription>
+            An event needs at least one ticket type before it can be published.
+          </CardDescription>
+        ) : null}
       </CardHeader>
       <CardContent className="space-y-3">
         <FormError message={listError} />
