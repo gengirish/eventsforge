@@ -173,6 +173,12 @@ export const PATCH = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<R
     );
   }
 
+  // The schema only sees the body; a type switch onto FLAT_PER_TICKET over a stored FLAT 0 only
+  // shows up in the merged state, and the DB CHECK would answer it with a 500.
+  if (type === "FLAT_PER_TICKET" && (valuePaise ?? 0) < 1) {
+    return apiError("A per-ticket discount must be at least 1 paise", 400);
+  }
+
   try {
     const promo = await prisma.promoCode.update({
       where: { id: existing.id },
