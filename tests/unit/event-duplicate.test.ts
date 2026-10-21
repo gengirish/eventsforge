@@ -743,33 +743,54 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
   );
 
   /*
-   * UTC date in slug — see review.
-   *
-   * Today the slug's date is `startsAt.toISOString().slice(0, 10)`: the UTC calendar date. An
-   * event starting at 00:30 IST is 19:00 UTC the *previous* day, so its public URL names the day
-   * before the one printed on its own page. The agreed fix is the event's own timezone date.
-   *
-   * `it.fails` against the current code (it produces `…-2027-03-12`). When the fix lands this
-   * flips to failing and must become a plain `it`.
+   * UTC date in slug — see review. Fixed: the slug's date is the event's own calendar day, in its
+   * own timezone. An event at 00:30 IST is 19:00 UTC the previous day; a UTC date would make its
+   * public URL name the day before the one printed on its page.
    */
-  it.fails("slug date is the event's own timezone date — 00:30 IST names that IST day", async () => {
+  it.each([
+    // [copy startsAt (UTC), IST day it falls on]
+    ["2026-10-31T19:00:00.000Z", "2026-11-01"], // 00:30 IST on 1 Nov
+    ["2027-03-12T19:00:00.000Z", "2027-03-13"], // 00:30 IST on 13 Mar
+    ["2027-03-13T18:29:00.000Z", "2027-03-13"], // 23:59 IST, the same IST day
+  ])("slug date for a copy starting %s is the IST day %s", async (startsAtIso, istDay) => {
     const orgId = await makeOrg();
     const source = await makeSourceEvent(orgId, {
       title: `Night Ride ${uniq()}`,
       timezone: "Asia/Kolkata",
-      startsAt: new Date("2027-03-05T19:00:00.000Z"), // 00:30 IST on 06/03/2027
+      startsAt: new Date("2027-03-05T19:00:00.000Z"),
       endsAt: new Date("2027-03-06T01:00:00.000Z"),
+      registrationClosesAt: null,
     });
 
-    // 00:30 IST on Saturday 13/03/2027 = 19:00 UTC on Friday 12/03/2027.
     const copyId = await duplicateOk({
       orgId,
       sourceEventId: source.id,
-      startsAt: new Date("2027-03-12T19:00:00.000Z"),
+      startsAt: new Date(startsAtIso),
     });
     const copy = await prisma.event.findUniqueOrThrow({ where: { id: copyId } });
+    expect(copy.slug.endsWith(`-${istDay}`), copy.slug).toBe(true);
+  });
 
-    expect(copy.slug.endsWith("-2027-03-13"), copy.slug).toBe(true);
+  it("the date survives a 150-character title, and a second copy still gets -2", async () => {
+    const orgId = await makeOrg();
+    const source = await makeSourceEvent(orgId);
+    // Unique prefix first, so the truncated title part still differs between test runs.
+    const title = `${uniq()} ${"Long Weekend Trek Through The Western Ghats ".repeat(4)}`.slice(0, 150);
+    expect(title).toHaveLength(150);
+    const startsAt = new Date("2027-04-09T03:30:00.000Z"); // 09:00 IST on 9 Apr
+
+    const first = await duplicateOk({ orgId, sourceEventId: source.id, startsAt, title });
+    const second = await duplicateOk({ orgId, sourceEventId: source.id, startsAt, title });
+    const [a, b] = await Promise.all([
+      prisma.event.findUniqueOrThrow({ where: { id: first } }),
+      prisma.event.findUniqueOrThrow({ where: { id: second } }),
+    ]);
+
+    expect(a.slug.endsWith("-2027-04-09"), a.slug).toBe(true);
+    expect(a.slug.length).toBeLessThanOrEqual(80);
+    expect(b.slug).toBe(`${a.slug}-2`);
+    expect(b.slug.length).toBeLessThanOrEqual(80);
+    expect(a.title).toBe(title);
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -779,11 +800,9 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
   /*
    * `onlineUrl` is revealed only to ticket holders. Copying it hands last run's meeting link to
    * this run's buyers (and keeps it live for last run's). Agreed for `EVENT_NOT_COPIED`; the
-   * column-by-column test above adapts automatically once it is on the list, this pins the value.
-   *
-   * `it.fails` against the current code, which copies it. Flip to `it` when the fix lands.
+   * column-by-column test above excludes it via `EVENT_NOT_COPIED`; this pins the value.
    */
-  it.fails("the online meeting link is not copied", async () => {
+  it("the online meeting link is not copied", async () => {
     const orgId = await makeOrg();
     const source = await makeSourceEvent(orgId);
     expect(source.onlineUrl, "fixture must carry a link").not.toBeNull();
@@ -801,10 +820,8 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
    * `attendeeGroupUrl` (a WhatsApp group invite, say) is only checked where the column exists in
    * the generated client — it comes from another branch's migration. Set through raw SQL so this
    * file typechecks against a client generated without it.
-   *
-   * `it.fails` against the current code, which copies it. Flip to `it` when the fix lands.
    */
-  (HAS_ATTENDEE_GROUP_URL ? it.fails : it.skip)(
+  (HAS_ATTENDEE_GROUP_URL ? it : it.skip)(
     "the attendee group link is not copied",
     async () => {
       const orgId = await makeOrg();
@@ -836,11 +853,10 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
    * A two-day trip duplicated as a two-hour one: shifted by the start delta, the registration
    * deadline and a tier's sales end land a day after the copy has already ended. Agreed fix: clamp
    * both to `endsAt`. Nulls must stay null, and a deadline already inside the window must not
-   * move.
-   *
-   * `it.fails` against the current code, which only shifts. Flip to `it` when the fix lands.
+   * move. A sales window that would *open* at or after the clamped end becomes a one-minute
+   * window ending there, so the copy never holds an inverted window the tier routes refuse.
    */
-  it.fails("an explicit endsAt clamps registrationClosesAt and tier salesEndAt to it", async () => {
+  it("an explicit endsAt clamps registrationClosesAt and tier salesEndAt to it", async () => {
     const orgId = await makeOrg();
     const source = await makeSourceEvent(orgId, {
       registrationClosesAt: new Date(SRC_END.getTime() - HOUR), // inside the 33h source run
@@ -851,6 +867,16 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
       salesEndAt: new Date(SRC_END.getTime() - HOUR),
     });
     await makeTier(source.id, { name: "Open-ended", salesStartAt: null, salesEndAt: null });
+    await makeTier(source.id, {
+      name: "Opens late",
+      salesStartAt: new Date(SRC_START.getTime() + 10 * HOUR), // after the copy's 2h run
+      salesEndAt: null,
+    });
+    await makeTier(source.id, {
+      name: "Opens late, closes later",
+      salesStartAt: new Date(SRC_START.getTime() + 10 * HOUR),
+      salesEndAt: new Date(SRC_START.getTime() + 20 * HOUR),
+    });
 
     const startsAt = new Date(SRC_START.getTime() + 7 * DAY);
     const endsAt = new Date(startsAt.getTime() + 2 * HOUR);
@@ -866,5 +892,19 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
     // The start was inside the window and is shifted, not clamped.
     expect(late.salesStartAt).toEqual(new Date(startsAt.getTime() - DAY));
     expect(open.salesEndAt).toBeNull();
+    expect(open.salesStartAt).toBeNull();
+
+    const oneMinuteBefore = new Date(endsAt.getTime() - MINUTE);
+    const opensLate = tiers.find((t) => t.name === "Opens late")!;
+    expect(opensLate.salesStartAt).toEqual(oneMinuteBefore);
+    expect(opensLate.salesEndAt).toBeNull();
+    const both = tiers.find((t) => t.name === "Opens late, closes later")!;
+    expect(both.salesEndAt).toEqual(endsAt);
+    expect(both.salesStartAt).toEqual(oneMinuteBefore);
+    for (const t of tiers) {
+      if (t.salesStartAt && t.salesEndAt) {
+        expect(t.salesStartAt.getTime(), t.name).toBeLessThan(t.salesEndAt.getTime());
+      }
+    }
   });
 });
