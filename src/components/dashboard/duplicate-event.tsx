@@ -109,9 +109,9 @@ export function DuplicateEvent({ event }: { event: Pick<EventDto, "id" | "title"
           <DialogHeader>
             <DialogTitle>Duplicate “{event.title}”</DialogTitle>
             <DialogDescription>
-              Ticket types, questions and promo codes are copied. Orders, attendees, the door
-              PIN, the online join link and the attendee group link are not. The copy starts as a
-              draft.
+              Ticket types, questions and promo codes are copied — promo codes start switched
+              off. Orders, attendees, the door PIN, the online join link and the attendee group
+              link are not. The copy starts as a draft.
             </DialogDescription>
           </DialogHeader>
 

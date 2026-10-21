@@ -104,7 +104,7 @@ export default async function EventPage({ params, searchParams }: Props) {
         <SetupNotice
           eventId={event.id}
           kind={setupKind}
-          resolved={setupKind === "tier" ? activeTiers.length > 0 : event.status === "PUBLISHED"}
+          resolved={setupKind === "tier" ? activeTiers.length > 0 : event.status !== "DRAFT"}
         />
       ) : null}
 
