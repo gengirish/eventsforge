@@ -193,9 +193,9 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
               sortOrder: t.sortOrder,
               groupName: t.groupName,
               groupSortOrder: t.groupSortOrder,
+              // quantityHeld/quantitySold are left to their column defaults (0): only
+              // src/lib/inventory.ts may write the counters, and a test greps for it.
               quantityTotal: t.quantityTotal,
-              quantityHeld: 0,
-              quantitySold: 0,
               minPerOrder: t.minPerOrder,
               maxPerOrder: t.maxPerOrder,
               ...tierWindow(t),
