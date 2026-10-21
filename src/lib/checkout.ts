@@ -30,7 +30,6 @@ import {
 } from "@/lib/registration-forms";
 import {
   computeDiscountPaise,
-  countPaidTickets,
   redeemPromoCode,
   releasePromoRedemption,
   validatePromoCode,
@@ -872,17 +871,17 @@ export async function createPendingOrder(
 
   let promo: { id: string; code: string; discountPaise: number } | null = null;
   if (input.promoCode && input.promoCode.trim()) {
-    // Counted ONCE, here, and handed to both the quote and the recompute below: it is what a
-    // `minQuantity` gate is measured against and what a `FLAT_PER_TICKET` code multiplies by,
-    // and those two must never be different numbers. Paid tiers only, like the flat platform fee
-    // — `gross.paidTicketCount` applies the same rule, but the promo engine owns its definition.
-    const paidTicketCount = countPaidTickets(lines);
+    // The SAME `lines` go to both the quote and the recompute below: the promo engine derives
+    // the `minQuantity` gate (`countPaidTickets()`) and the per-line-capped `FLAT_PER_TICKET`
+    // discount from them, so the two can never be measured against different carts. Paid tiers
+    // only, like the flat platform fee — `gross.paidTicketCount` applies the same rule, but the
+    // promo engine owns its definition.
     const quoted = await validatePromoCode({
       orgId: event.orgId,
       eventId: event.id,
       code: input.promoCode,
       subtotalPaise: gross.subtotalPaise,
-      paidTicketCount,
+      lines,
       now,
     });
     if (!quoted.ok) {
@@ -900,7 +899,7 @@ export async function createPendingOrder(
       // written to the order is derived from the same code path a test can exercise directly.
       // Whatever the type, the result is one number that `computeOrderMoney()` clamps and
       // `discountPaise` stores; nothing after this line knows or asks which kind of code it was.
-      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise, paidTicketCount),
+      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise, lines),
     };
   }
 
