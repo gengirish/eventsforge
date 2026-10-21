@@ -19,18 +19,19 @@ import { computeDiscountPaise, countPaidTickets, type PromoCartLine } from "@/li
  */
 
 /**
- * The paid-ticket count the pre-`FLAT_PER_TICKET` DB cases quote with. PERCENT and FLAT ignore
- * it, so those cases are count-agnostic by construction — and the pure section asserts that
- * rather than assuming it.
+ * The cart the pre-`FLAT_PER_TICKET` DB cases quote with: one ticket priced at the whole
+ * subtotal. PERCENT and FLAT ignore the lines, so those cases are cart-agnostic by construction —
+ * and the pure section asserts that rather than assuming it.
  */
-const ONE_TICKET = 1;
+function oneTicketCart(subtotalPaise: number): PromoCartLine[] {
+  return [{ unitPricePaise: subtotalPaise, quantity: 1 }];
+}
 
 /**
- * **Every pure discount call goes through here.** `computeDiscountPaise()`'s third argument is
- * about to change from a bare paid-ticket count to the cart lines (FLAT_PER_TICKET becomes a
- * per-line cap: min(valuePaise, unitPrice) per paid ticket). Keeping one call site makes that a
- * one-line edit instead of thirty, and keeps every assertion below expressed in terms of a
- * *cart* — which is what the number is really a function of.
+ * **Every pure discount call goes through here**, so the arithmetic's signature lives at one
+ * call site. Every assertion below is expressed in terms of a *cart*, which is what the number
+ * is a function of: FLAT_PER_TICKET is min(valuePaise, unitPrice) per paid ticket, summed over
+ * the lines, then clamped to the subtotal.
  *
  * The default cart is one ticket priced at the whole subtotal, which is what the PERCENT/FLAT
  * cases were written against.
@@ -38,9 +39,9 @@ const ONE_TICKET = 1;
 function discount(
   promo: Parameters<typeof computeDiscountPaise>[0],
   subtotalPaise: number,
-  lines: PromoCartLine[] = [{ unitPricePaise: subtotalPaise, quantity: 1 }]
+  lines: readonly PromoCartLine[] = oneTicketCart(subtotalPaise)
 ): number {
-  return computeDiscountPaise(promo, subtotalPaise, countPaidTickets(lines));
+  return computeDiscountPaise(promo, subtotalPaise, lines);
 }
 
 const RAW_DATABASE_URL = process.env.DATABASE_URL;
@@ -154,23 +155,52 @@ function paidLine(unitPricePaise: number, quantity: number): PromoCartLine {
 }
 
 describe("computeDiscountPaise — FLAT_PER_TICKET", () => {
-  it("multiplies the amount by the paid tickets in the cart", () => {
+  it("is the amount once per paid ticket when every ticket costs more than the amount", () => {
     // ₹100 off per head × 5 heads on ₹1,000 tickets.
     expect(discount(PER_TICKET, 500_000, [paidLine(100_000, 5)])).toBe(50_000);
+    // 5 × ₹699 at ₹100/head.
+    expect(discount(PER_TICKET, 349_500, [paidLine(69_900, 5)])).toBe(50_000);
   });
 
-  it("is clamped to the subtotal", () => {
-    // 5 × ₹100 = ₹500 against a ₹300 cart.
-    expect(discount(PER_TICKET, 30_000, [paidLine(6_000, 5)])).toBe(30_000);
+  /*
+   * The review case. Tiers at ₹1 and ₹699, "₹100 off per head, min 5", cart 4 × ₹1 + 1 × ₹699.
+   * Per head means per head: a ₹1 ticket can be discounted by at most ₹1, so the discount is
+   * ₹4 + ₹100 = ₹104. The pre-fix engine multiplied by the count and clamped only to the
+   * subtotal, writing 50000 — a 71% discount on a ₹703 cart from a "₹100 off each" code.
+   */
+  it("caps each line at its unit price (review case: 4 × ₹1 + 1 × ₹699 → 10400, not 50000)", () => {
+    const lines = [paidLine(100, 4), paidLine(69_900, 1)];
+    expect(countPaidTickets(lines)).toBe(5); // the minimum of 5 is met by the ₹1 tickets
+    expect(discount(PER_TICKET, 70_300, lines)).toBe(10_400);
   });
 
-  it.each([0, -1, -5, 2.5, Number.NaN])("a line quantity of %s discounts nothing", (quantity) => {
+  it("caps only the lines that need it (4 × ₹100 + 1 × ₹2000 at ₹500/head → 90000)", () => {
+    const fiveHundred = { type: "FLAT_PER_TICKET" as const, valueBps: null, valuePaise: 50_000 };
+    const lines = [paidLine(10_000, 4), paidLine(200_000, 1)];
+    // 4 × min(50000, 10000) + 1 × min(50000, 200000) = 40000 + 50000.
+    const d = discount(fiveHundred, 240_000, lines);
+    expect(d).toBe(90_000);
+    // Leaves 150000 to pay: a paid order, not the FREE path.
+    expect(240_000 - d).toBeGreaterThan(0);
+  });
+
+  it("is clamped to the subtotal after the per-line cap", () => {
+    // 5 × ₹699 at ₹100/head is 50000, against a subtotal stated as 30000.
+    expect(discount(PER_TICKET, 30_000, [paidLine(69_900, 5)])).toBe(30_000);
+  });
+
+  it.each([0, -2, -5, 1.5, 2.5, Number.NaN])("a line quantity of %s contributes nothing", (quantity) => {
     expect(discount(PER_TICKET, 500_000, [paidLine(100_000, quantity)])).toBe(0);
+    expect(discount(PER_TICKET, 500_000, [paidLine(100_000, 2), paidLine(100_000, quantity)])).toBe(20_000);
   });
 
-  it("free lines earn nothing", () => {
-    expect(discount(PER_TICKET, 500_000, [paidLine(0, 5)])).toBe(0);
-    expect(discount(PER_TICKET, 500_000, [paidLine(100_000, 5), paidLine(0, 2)])).toBe(50_000);
+  it.each([0, -500, 99.5])("a line priced at %s contributes nothing", (price) => {
+    expect(discount(PER_TICKET, 500_000, [paidLine(price, 5)])).toBe(0);
+    expect(discount(PER_TICKET, 500_000, [paidLine(100_000, 2), paidLine(price, 5)])).toBe(20_000);
+  });
+
+  it("an empty cart earns nothing", () => {
+    expect(discount(PER_TICKET, 500_000, [])).toBe(0);
   });
 
   it("is zero against an empty subtotal, whatever the cart", () => {
@@ -183,25 +213,6 @@ describe("computeDiscountPaise — FLAT_PER_TICKET", () => {
         paidLine(100_000, 5),
       ])
     ).toBe(0);
-  });
-
-  /*
-   * The review case. Tiers at ₹1 and ₹699, a "₹100 off per head, min 5" code, and a cart of
-   * 4 × ₹1 + 1 × ₹699. Per head means per head: a ₹1 ticket can be discounted by at most ₹1, so
-   * the correct discount is ₹4 + ₹100 = ₹104 (10400 paise).
-   *
-   * The current engine multiplies the flat amount by the count and clamps only to the
-   * *subtotal* (70300), giving 5 × 10000 = 50000 — ₹396 of discount that the four ₹1 tickets
-   * cannot have earned, and on a ₹703 cart a 71% discount from a "₹100 off each" code.
-   *
-   * `it.fails` against the current code by agreement with the coordinator: a per-line cap is
-   * being implemented on another branch. When it lands, this flips to failing and must become
-   * a plain `it` — do not delete it.
-   */
-  it.fails("caps each line's discount at its unit price (review case: 4 × ₹1 + 1 × ₹699)", () => {
-    const lines = [paidLine(100, 4), paidLine(69_900, 1)];
-    expect(countPaidTickets(lines)).toBe(5); // the minimum of 5 is met
-    expect(discount(PER_TICKET, 70_300, lines)).toBe(10_400);
   });
 });
 
@@ -409,7 +420,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code,
       subtotalPaise: 100_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(100_000),
     });
     expect(quoted.ok).toBe(true);
 
@@ -432,7 +443,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code,
       subtotalPaise: 100_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(100_000),
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.discountPaise).toBe(25_000);
@@ -445,14 +456,14 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code,
       subtotalPaise: 100_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(100_000),
     });
     const small = await promoLib.validatePromoCode({
       orgId,
       eventId,
       code: promo.code,
       subtotalPaise: 20_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(20_000),
     });
     expect(big.ok && big.discountPaise).toBe(50_000);
     expect(small.ok && small.discountPaise).toBe(20_000);
@@ -465,7 +476,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code.toLowerCase(),
       subtotalPaise: 100_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(100_000),
     });
     expect(found.ok).toBe(true);
 
@@ -474,7 +485,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: "NOPE-NOT-A-CODE",
       subtotalPaise: 100_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(100_000),
     });
     expect(missing.ok).toBe(false);
     if (!missing.ok) expect(missing.reason).toBe("NOT_FOUND");
@@ -503,7 +514,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId: other.id,
       code: orgWide.code,
       subtotalPaise: 100_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(100_000),
     });
     expect(orgWideOnOther.ok).toBe(true);
 
@@ -512,7 +523,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId: other.id,
       code: scoped.code,
       subtotalPaise: 100_000,
-      paidTicketCount: ONE_TICKET,
+      lines: oneTicketCart(100_000),
     });
     expect(scopedOnOther.ok).toBe(false);
     if (!scopedOnOther.ok) expect(scopedOnOther.reason).toBe("NOT_FOUND");
@@ -533,7 +544,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
         eventId,
         code: foreign.code,
         subtotalPaise: 100_000,
-        paidTicketCount: ONE_TICKET,
+        lines: oneTicketCart(100_000),
       });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.reason).toBe("NOT_FOUND");
@@ -629,8 +640,8 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
   // minQuantity — a gate on the paid-ticket count, checked after every validity condition
   // ───────────────────────────────────────────────────────────────────────────
 
-  async function quote(code: string, subtotalPaise: number, paidTicketCount: number) {
-    return promoLib.validatePromoCode({ orgId, eventId, code, subtotalPaise, paidTicketCount });
+  async function quote(code: string, subtotalPaise: number, lines: readonly PromoCartLine[]) {
+    return promoLib.validatePromoCode({ orgId, eventId, code, subtotalPaise, lines });
   }
 
   it("a per-ticket code one ticket short of its minimum is refused, naming the number", async () => {
@@ -640,7 +651,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       valuePaise: 10_000,
       minQuantity: 5,
     });
-    const result = await quote(promo.code, 400_000, 4);
+    const result = await quote(promo.code, 400_000, [paidLine(100_000, 4)]);
     expect(result).toEqual({
       ok: false,
       reason: "BELOW_MIN_QUANTITY",
@@ -656,7 +667,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       valuePaise: 10_000,
       minQuantity: 5,
     });
-    const result = await quote(promo.code, 500_000, 5);
+    const result = await quote(promo.code, 500_000, [paidLine(100_000, 5)]);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.discountPaise).toBe(50_000);
   });
@@ -666,7 +677,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
     const flat = await makePromo({ type: "FLAT", valueBps: null, valuePaise: 5_000, minQuantity: 3 });
 
     for (const promo of [pct, flat]) {
-      const short = await quote(promo.code, 200_000, 2);
+      const short = await quote(promo.code, 200_000, [paidLine(100_000, 2)]);
       expect(short.ok, promo.code).toBe(false);
       if (!short.ok) {
         expect(short.reason).toBe("BELOW_MIN_QUANTITY");
@@ -674,8 +685,8 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       }
     }
 
-    const pctOk = await quote(pct.code, 300_000, 3);
-    const flatOk = await quote(flat.code, 300_000, 3);
+    const pctOk = await quote(pct.code, 300_000, [paidLine(100_000, 3)]);
+    const flatOk = await quote(flat.code, 300_000, [paidLine(100_000, 3)]);
     expect(pctOk.ok && pctOk.discountPaise).toBe(30_000);
     expect(flatOk.ok && flatOk.discountPaise).toBe(5_000);
   });
@@ -683,10 +694,11 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
   it("a code with no minimum behaves as before", async () => {
     const pct = await makePromo({ type: "PERCENT", valueBps: 1_000, minQuantity: null });
     const flat = await makePromo({ type: "FLAT", valueBps: null, valuePaise: 5_000, minQuantity: null });
-    // A single paid ticket — and a cart the count does not see at all — both still discount.
+    // A single paid ticket — and an empty line list — both still discount.
     for (const count of [1, 0]) {
-      const a = await quote(pct.code, 100_000, count);
-      const b = await quote(flat.code, 100_000, count);
+      const lines = count > 0 ? [paidLine(100_000, count)] : [];
+      const a = await quote(pct.code, 100_000, lines);
+      const b = await quote(flat.code, 100_000, lines);
       expect(a.ok && a.discountPaise, `percent @ ${count}`).toBe(10_000);
       expect(b.ok && b.discountPaise, `flat @ ${count}`).toBe(5_000);
     }
@@ -694,7 +706,8 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
 
   it("a per-ticket code on a cart with no paid tickets is NO_DISCOUNT, not misconfigured", async () => {
     const promo = await makePromo({ type: "FLAT_PER_TICKET", valueBps: null, valuePaise: 10_000 });
-    const result = await quote(promo.code, 100_000, 0);
+    // Only free tickets in the cart: nothing for a per-ticket code to discount.
+    const result = await quote(promo.code, 100_000, [paidLine(0, 2)]);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("NO_DISCOUNT");
   });
@@ -707,7 +720,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       minQuantity: 5,
       endsAt: new Date(Date.now() - 86_400_000),
     });
-    const result = await quote(promo.code, 100_000, 1);
+    const result = await quote(promo.code, 100_000, [paidLine(100_000, 1)]);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toBe("EXPIRED");
@@ -724,11 +737,28 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       maxRedemptions: 2,
       redemptions: 2,
     });
-    const result = await quote(promo.code, 100_000, 1);
+    const result = await quote(promo.code, 100_000, [paidLine(100_000, 1)]);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toBe("EXHAUSTED");
       expect(result.minQuantity).toBeUndefined();
     }
+  });
+
+  /*
+   * Cheap paid tiers DO count towards a minimum — intentionally, and only safe because the
+   * per-ticket discount is capped at each ticket's own price: four ₹1 tickets unlock the code
+   * and earn ₹1 each, not ₹100.
+   */
+  it("₹1 tickets count towards the minimum and earn at most their own price (review case)", async () => {
+    const promo = await makePromo({
+      type: "FLAT_PER_TICKET",
+      valueBps: null,
+      valuePaise: 10_000,
+      minQuantity: 5,
+    });
+    const result = await quote(promo.code, 70_300, [paidLine(100, 4), paidLine(69_900, 1)]);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (result.ok) expect(result.discountPaise).toBe(10_400);
   });
 });

@@ -232,3 +232,35 @@ describe("FLAT_PER_TICKET and minQuantity", () => {
     ).toBe(true);
   });
 });
+
+describe("a per-ticket amount of zero", () => {
+  /*
+   * `PromoCode_flat_per_ticket_value` requires valuePaise > 0 for FLAT_PER_TICKET, so a zero that
+   * got past the schema would surface as a 500 from the constraint. FLAT 0 is deliberately left
+   * alone: that CHECK does not cover it, and it was accepted before.
+   */
+  it("refuses FLAT_PER_TICKET valuePaise 0, naming the rule", () => {
+    const parsed = promoCreateSchema.safeParse({ code: "GROUP5", type: "FLAT_PER_TICKET", valuePaise: 0 });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues.map((i) => i.message)).toContain(
+        "A per-ticket discount must be at least 1 paise"
+      );
+    }
+  });
+
+  it("refuses FLAT_PER_TICKET valuePaise 0 on an update too", () => {
+    const parsed = promoUpdateSchema.safeParse({ id: "promo_1", type: "FLAT_PER_TICKET", valuePaise: 0 });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("accepts 1 paise per ticket", () => {
+    expect(
+      promoCreateSchema.safeParse({ code: "GROUP5", type: "FLAT_PER_TICKET", valuePaise: 1 }).success
+    ).toBe(true);
+  });
+
+  it("still accepts FLAT valuePaise 0", () => {
+    expect(promoCreateSchema.safeParse({ code: "ZERO", type: "FLAT", valuePaise: 0 }).success).toBe(true);
+  });
+});

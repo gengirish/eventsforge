@@ -1762,13 +1762,11 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
 
   /*
    * The review case, end to end: ₹1 and ₹699 tiers, "₹100 off per head, min 5", cart of
-   * 4 × ₹1 + 1 × ₹699. Correct discount is ₹4 + ₹100 = 10400 paise; the current engine writes
-   * 50000 to Order.discountPaise (5 × 10000, clamped only to the 70300 subtotal).
-   *
-   * `it.fails` by agreement with the coordinator while the per-line cap is implemented on
-   * another branch. When it lands this flips to failing and must become a plain `it`.
+   * 4 × ₹1 + 1 × ₹699. The ₹1 tickets unlock the minimum (cheap paid tiers count, on purpose)
+   * and earn ₹1 each: 10400 paise. The pre-fix engine wrote 50000 (5 × 10000, clamped only to
+   * the 70300 subtotal).
    */
-  it.fails("a per-ticket code never discounts a ticket below zero (review case: 4 × ₹1 + 1 × ₹699)", async () => {
+  it("a per-ticket code caps each ticket at its own price (review case: 4 × ₹1 + 1 × ₹699)", async () => {
     const made = await makeEventTracked(
       [
         { quantityTotal: 20, pricePaise: 100 },
@@ -1804,6 +1802,54 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
       select: { discountPaise: true },
     });
     expect(stored.discountPaise).toBe(10_400);
+  }, 60_000);
+
+  it("a per-ticket code caps only the cheap line and leaves a paid order (4 × ₹100 + 1 × ₹2000 at ₹500/head)", async () => {
+    const made = await makeEventTracked(
+      [
+        { quantityTotal: 20, pricePaise: 10_000 },
+        { quantityTotal: 20, pricePaise: 200_000 },
+      ],
+      { paymentMode: "GATEWAY" }
+    );
+    await prisma.promoCode.create({
+      data: {
+        orgId: made.orgId,
+        eventId: made.eventId,
+        code: "FIVEHUNDRED",
+        type: "FLAT_PER_TICKET",
+        valuePaise: 50_000,
+      },
+    });
+
+    const created = await checkout.createPendingOrder({
+      eventId: made.eventId,
+      buyer: BUYER,
+      items: [
+        { ticketTypeId: made.tierIds[0], quantity: 4 },
+        { ticketTypeId: made.tierIds[1], quantity: 1 },
+      ],
+      promoCode: "FIVEHUNDRED",
+    });
+    expect(created.ok, JSON.stringify(created)).toBe(true);
+    if (!created.ok) return;
+
+    expect(created.order.money.subtotalPaise).toBe(240_000);
+    // 4 × min(50000, 10000) + 1 × min(50000, 200000).
+    expect(created.order.money.discountPaise).toBe(90_000);
+    expect(created.order.money.totalPaise).toBeGreaterThan(0);
+    expect(created.requiresPayment, "not the FREE path").toBe(true);
+
+    const stored = await prisma.order.findUniqueOrThrow({
+      where: { id: created.order.id },
+      select: { discountPaise: true },
+    });
+    expect(stored.discountPaise).toBe(90_000);
+
+    // And it is refused the FREE confirmation a zero total would get.
+    const free = await checkout.markOrderPaid({ orderId: created.order.id, reason: "FREE", fulfill: false });
+    expect(free.ok).toBe(false);
+    expect(await prisma.ticket.count({ where: { orderId: created.order.id } })).toBe(0);
   }, 60_000);
 
   // ───────────────────────────────────────────────────────────────────────────
