@@ -49,7 +49,8 @@ import { promoCreateSchema, promoUpdateSchema } from "@/lib/validations";
 
 type PromoDraft = {
   code: string;
-  type: "PERCENT" | "FLAT";
+  type: "PERCENT" | "FLAT" | "FLAT_PER_TICKET";
+  minQuantity: string;
   percent: string;
   amountRupees: string;
   maxRedemptions: string;
@@ -70,6 +71,8 @@ function draftFrom(promo: PromoDto | undefined, timezone: string): PromoDraft {
     amountRupees: promo?.valuePaise != null ? paiseToRupeeInput(promo.valuePaise) : "100",
     // Blank means unlimited, the same convention the capacity boxes use.
     maxRedemptions: promo?.maxRedemptions != null ? String(promo.maxRedemptions) : "",
+    // Blank means no minimum.
+    minQuantity: promo?.minQuantity != null ? String(promo.minQuantity) : "",
     startsAt: promo?.startsAt ? isoToZonedInput(promo.startsAt, timezone) : "",
     endsAt: promo?.endsAt ? isoToZonedInput(promo.endsAt, timezone) : "",
     active: promo?.active ?? true,
@@ -149,6 +152,16 @@ function PromoForm({
       else valuePaise = amount.paise;
     }
 
+    let minQuantity: number | null = null;
+    const minRaw = draft.minQuantity.trim();
+    if (minRaw !== "") {
+      if (!/^\d+$/.test(minRaw) || Number(minRaw) < 1 || Number(minRaw) > 100) {
+        next.minQuantity = "Enter a whole number from 1 to 100, or leave it blank for no minimum";
+      } else {
+        minQuantity = Number(minRaw);
+      }
+    }
+
     let maxRedemptions: number | null = null;
     const capRaw = draft.maxRedemptions.trim();
     if (capRaw !== "") {
@@ -176,6 +189,8 @@ function PromoForm({
       type: draft.type,
       valueBps,
       valuePaise,
+      // null (not omitted) so clearing the box on edit removes an existing minimum.
+      minQuantity,
       maxRedemptions,
       startsAt,
       endsAt,
@@ -196,6 +211,7 @@ function PromoForm({
         code: "code",
         valueBps: "percent",
         valuePaise: "amountRupees",
+        minQuantity: "minQuantity",
         maxRedemptions: "maxRedemptions",
         startsAt: "startsAt",
         endsAt: "endsAt",
@@ -266,6 +282,7 @@ function PromoForm({
           >
             <option value="PERCENT">Percentage off</option>
             <option value="FLAT">Fixed amount off</option>
+            <option value="FLAT_PER_TICKET">Amount off per ticket (₹)</option>
           </SelectInput>
         </Field>
 
@@ -294,9 +311,13 @@ function PromoForm({
         ) : (
           <Field
             id={`${uid}-amount`}
-            label="Amount off (₹)"
+            label={draft.type === "FLAT_PER_TICKET" ? "Amount off per ticket (₹)" : "Amount off (₹)"}
             required
-            hint="Capped at the cart subtotal — a discount never makes a total negative."
+            hint={
+              draft.type === "FLAT_PER_TICKET"
+                ? "Taken off each ticket on a paid ticket type. Capped at the cart subtotal."
+                : "Capped at the cart subtotal — a discount never makes a total negative."
+            }
             error={fieldErrors.amountRupees}
           >
             <Input
@@ -309,6 +330,22 @@ function PromoForm({
             />
           </Field>
         )}
+
+        <Field
+          id={`${uid}-min`}
+          label="Minimum tickets"
+          hint="Counts tickets on paid ticket types. Below this, the code gives no discount."
+          error={fieldErrors.minQuantity}
+        >
+          <Input
+            {...fieldA11y(`${uid}-min`, true, fieldErrors.minQuantity)}
+            inputMode="numeric"
+            value={draft.minQuantity}
+            onChange={(e) => set("minQuantity", e.target.value)}
+            placeholder="No minimum"
+            disabled={pending}
+          />
+        </Field>
 
         <Field
           id={`${uid}-cap`}
@@ -392,10 +429,13 @@ function PromoForm({
 
 /** The discount, in the unit the organizer chose rather than the one the column holds. */
 function discountLabel(promo: PromoDto): string {
+  const min = promo.minQuantity != null ? ` · min ${promo.minQuantity}` : "";
   if (promo.type === "PERCENT") {
-    return promo.valueBps == null ? "No discount set" : `${promo.valueBps / 100}% off`;
+    return promo.valueBps == null ? "No discount set" : `${promo.valueBps / 100}% off${min}`;
   }
-  return promo.valuePaise == null ? "No discount set" : `${formatPaise(promo.valuePaise)} off`;
+  if (promo.valuePaise == null) return "No discount set";
+  const per = promo.type === "FLAT_PER_TICKET" ? " per ticket" : "";
+  return `${formatPaise(promo.valuePaise)} off${per}${min}`;
 }
 
 /**
