@@ -390,7 +390,7 @@ export function EventComposer({
     if (!tier.ok) {
       const reason = `The ticket type did not save: ${tier.error}`;
       toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
-      router.push(setupFailureHref(eventId, "tier", reason));
+      router.push(setupFailureHref(eventId, "tier", tier.error));
       return;
     }
 
@@ -402,7 +402,7 @@ export function EventComposer({
       if (!published.ok) {
         const reason = `Publishing failed: ${published.error}`;
         toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
-        router.push(setupFailureHref(eventId, "publish", reason));
+        router.push(setupFailureHref(eventId, "publish", published.error));
         return;
       }
       toast.success("Event published");
