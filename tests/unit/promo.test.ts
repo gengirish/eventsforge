@@ -1,7 +1,14 @@
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { computeDiscountPaise } from "@/lib/promo";
+import { computeDiscountPaise, countPaidTickets } from "@/lib/promo";
+
+/**
+ * The ticket count the pre-`FLAT_PER_TICKET` cases were written against. PERCENT and FLAT ignore
+ * the count, so these cases are count-agnostic by construction — "count-independence" below
+ * asserts that rather than assuming it, so a single value here does not hide anything.
+ */
+const ONE_TICKET = 1;
 
 /**
  * Promo code tests. Phase 5.
@@ -36,8 +43,9 @@ let eventId: string;
 
 type PromoSpec = {
   code?: string;
-  type?: "PERCENT" | "FLAT";
+  type?: "PERCENT" | "FLAT" | "FLAT_PER_TICKET";
   valueBps?: number | null;
+  minQuantity?: number | null;
   valuePaise?: number | null;
   maxRedemptions?: number | null;
   redemptions?: number;
@@ -56,6 +64,7 @@ async function makePromo(spec: PromoSpec = {}) {
       type: spec.type ?? "PERCENT",
       valueBps: spec.valueBps === undefined ? 1000 : spec.valueBps,
       valuePaise: spec.valuePaise ?? null,
+      minQuantity: spec.minQuantity ?? null,
       maxRedemptions: spec.maxRedemptions === undefined ? null : spec.maxRedemptions,
       redemptions: spec.redemptions ?? 0,
       active: spec.active ?? true,
@@ -73,44 +82,135 @@ async function makePromo(spec: PromoSpec = {}) {
 describe("computeDiscountPaise", () => {
   it("percent rounds half up, in integer paise", () => {
     // 10% of 9999 paise = 999.9 → 1000.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_999)).toBe(1_000);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_999, ONE_TICKET)).toBe(1_000);
     // 10% of 9994 = 999.4 → 999.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_994)).toBe(999);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_994, ONE_TICKET)).toBe(999);
     // Exactly .5 rounds up: 5% of 30 paise is 1.5.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 500, valuePaise: null }, 30)).toBe(2);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 500, valuePaise: null }, 30, ONE_TICKET)).toBe(2);
     // …and .49999 does not: 5% of 1001 paise is 50.05.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 500, valuePaise: null }, 1_001)).toBe(50);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 500, valuePaise: null }, 1_001, ONE_TICKET)).toBe(50);
   });
 
   it("a discount can never exceed the subtotal", () => {
     // An organizer typo: 150%.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 15_000, valuePaise: null }, 10_000)).toBe(10_000);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 15_000, valuePaise: null }, 10_000, ONE_TICKET)).toBe(10_000);
     // A flat code worth more than the cart.
-    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 999_999 }, 10_000)).toBe(10_000);
+    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 999_999 }, 10_000, ONE_TICKET)).toBe(10_000);
     // Exactly 100%.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 10_000, valuePaise: null }, 10_000)).toBe(10_000);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 10_000, valuePaise: null }, 10_000, ONE_TICKET)).toBe(10_000);
   });
 
   it("a discount can never be negative", () => {
-    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: -5_000 }, 10_000)).toBe(0);
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: -1_000, valuePaise: null }, 10_000)).toBe(0);
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: null, valuePaise: null }, 10_000)).toBe(0);
+    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: -5_000 }, 10_000, ONE_TICKET)).toBe(0);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: -1_000, valuePaise: null }, 10_000, ONE_TICKET)).toBe(0);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: null, valuePaise: null }, 10_000, ONE_TICKET)).toBe(0);
   });
 
   it("is zero against an empty or non-integer subtotal", () => {
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 0)).toBe(0);
-    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 500 }, 0)).toBe(0);
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 10.5)).toBe(0);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 0, ONE_TICKET)).toBe(0);
+    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 500 }, 0, ONE_TICKET)).toBe(0);
+    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 10.5, ONE_TICKET)).toBe(0);
   });
 
   it("never returns a float", () => {
     for (const subtotal of [1, 7, 99, 333, 1_234_567]) {
       for (const bps of [1, 33, 333, 1_000, 9_999]) {
-        const d = computeDiscountPaise({ type: "PERCENT", valueBps: bps, valuePaise: null }, subtotal);
+        const d = computeDiscountPaise({ type: "PERCENT", valueBps: bps, valuePaise: null }, subtotal, ONE_TICKET);
         expect(Number.isInteger(d), `${subtotal} × ${bps}bps produced ${d}`).toBe(true);
         expect(d).toBeLessThanOrEqual(subtotal);
         expect(d).toBeGreaterThanOrEqual(0);
       }
+    }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FLAT_PER_TICKET and the paid-ticket count — pure, always runs
+// ─────────────────────────────────────────────────────────────────────────────
+
+const PER_TICKET = { type: "FLAT_PER_TICKET" as const, valueBps: null, valuePaise: 10_000 };
+
+describe("computeDiscountPaise — FLAT_PER_TICKET", () => {
+  it("multiplies the amount by the paid-ticket count", () => {
+    // ₹100 off per head × 5 heads on a ₹5,000 cart.
+    expect(computeDiscountPaise(PER_TICKET, 500_000, 5)).toBe(50_000);
+  });
+
+  it("is clamped to the subtotal", () => {
+    // 5 × ₹100 = ₹500 against a ₹300 cart.
+    expect(computeDiscountPaise(PER_TICKET, 30_000, 5)).toBe(30_000);
+  });
+
+  it.each([0, -1, -5, 2.5, Number.NaN])("a count of %s discounts nothing", (count) => {
+    expect(computeDiscountPaise(PER_TICKET, 500_000, count)).toBe(0);
+  });
+
+  it("is zero against an empty subtotal, whatever the count", () => {
+    expect(computeDiscountPaise(PER_TICKET, 0, 5)).toBe(0);
+  });
+
+  it("a negative per-ticket amount never becomes a surcharge", () => {
+    expect(
+      computeDiscountPaise({ type: "FLAT_PER_TICKET", valueBps: null, valuePaise: -10_000 }, 500_000, 5)
+    ).toBe(0);
+  });
+});
+
+describe("computeDiscountPaise — PERCENT and FLAT are count-independent", () => {
+  /*
+   * The count became a required argument for the sake of one type. If either existing type
+   * started reading it, every historical code would silently change what it discounts.
+   */
+  it.each([0, 1, 5, 99])("FLAT is once per order at count %s", (count) => {
+    expect(
+      computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 10_000 }, 500_000, count)
+    ).toBe(10_000);
+  });
+
+  it.each([0, 1, 5, 99])("PERCENT rounds the same at count %s", (count) => {
+    expect(
+      computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_999, count)
+    ).toBe(1_000);
+    expect(
+      computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_994, count)
+    ).toBe(999);
+  });
+});
+
+describe("countPaidTickets", () => {
+  it("counts tickets on paid tiers only", () => {
+    expect(
+      countPaidTickets([
+        { unitPricePaise: 100_000, quantity: 4 },
+        { unitPricePaise: 0, quantity: 1 },
+      ])
+    ).toBe(4);
+  });
+
+  it("is zero for an all-free cart", () => {
+    expect(
+      countPaidTickets([
+        { unitPricePaise: 0, quantity: 3 },
+        { unitPricePaise: 0, quantity: 2 },
+      ])
+    ).toBe(0);
+  });
+
+  it("is zero for an empty cart", () => {
+    expect(countPaidTickets([])).toBe(0);
+  });
+
+  it("a malformed line contributes nothing, and cannot lower a good line's count", () => {
+    const good = { unitPricePaise: 100_000, quantity: 2 };
+    for (const bad of [
+      { unitPricePaise: 100_000, quantity: 0 },
+      { unitPricePaise: 100_000, quantity: -3 },
+      { unitPricePaise: 100_000, quantity: 1.5 },
+      { unitPricePaise: -100_000, quantity: 3 },
+      { unitPricePaise: 99.5, quantity: 3 },
+    ]) {
+      expect(countPaidTickets([bad]), JSON.stringify(bad)).toBe(0);
+      expect(countPaidTickets([good, bad]), JSON.stringify(bad)).toBe(2);
     }
   });
 });
@@ -264,6 +364,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code,
       subtotalPaise: 100_000,
+      paidTicketCount: ONE_TICKET,
     });
     expect(quoted.ok).toBe(true);
 
@@ -286,6 +387,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code,
       subtotalPaise: 100_000,
+      paidTicketCount: ONE_TICKET,
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.discountPaise).toBe(25_000);
@@ -298,12 +400,14 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code,
       subtotalPaise: 100_000,
+      paidTicketCount: ONE_TICKET,
     });
     const small = await promoLib.validatePromoCode({
       orgId,
       eventId,
       code: promo.code,
       subtotalPaise: 20_000,
+      paidTicketCount: ONE_TICKET,
     });
     expect(big.ok && big.discountPaise).toBe(50_000);
     expect(small.ok && small.discountPaise).toBe(20_000);
@@ -316,6 +420,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: promo.code.toLowerCase(),
       subtotalPaise: 100_000,
+      paidTicketCount: ONE_TICKET,
     });
     expect(found.ok).toBe(true);
 
@@ -324,6 +429,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId,
       code: "NOPE-NOT-A-CODE",
       subtotalPaise: 100_000,
+      paidTicketCount: ONE_TICKET,
     });
     expect(missing.ok).toBe(false);
     if (!missing.ok) expect(missing.reason).toBe("NOT_FOUND");
@@ -352,6 +458,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId: other.id,
       code: orgWide.code,
       subtotalPaise: 100_000,
+      paidTicketCount: ONE_TICKET,
     });
     expect(orgWideOnOther.ok).toBe(true);
 
@@ -360,6 +467,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       eventId: other.id,
       code: scoped.code,
       subtotalPaise: 100_000,
+      paidTicketCount: ONE_TICKET,
     });
     expect(scopedOnOther.ok).toBe(false);
     if (!scopedOnOther.ok) expect(scopedOnOther.reason).toBe("NOT_FOUND");
@@ -380,6 +488,7 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
         eventId,
         code: foreign.code,
         subtotalPaise: 100_000,
+        paidTicketCount: ONE_TICKET,
       });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.reason).toBe("NOT_FOUND");
@@ -470,5 +579,111 @@ describe.skipIf(!RAW_DATABASE_URL)("promo codes (real Postgres)", () => {
       select: { redemptions: true },
     });
     expect(row.redemptions).toBe(0);
+  });
+  // ───────────────────────────────────────────────────────────────────────────
+  // minQuantity — a gate on the paid-ticket count, checked after every validity condition
+  // ───────────────────────────────────────────────────────────────────────────
+
+  async function quote(code: string, subtotalPaise: number, paidTicketCount: number) {
+    return promoLib.validatePromoCode({ orgId, eventId, code, subtotalPaise, paidTicketCount });
+  }
+
+  it("a per-ticket code one ticket short of its minimum is refused, naming the number", async () => {
+    const promo = await makePromo({
+      type: "FLAT_PER_TICKET",
+      valueBps: null,
+      valuePaise: 10_000,
+      minQuantity: 5,
+    });
+    const result = await quote(promo.code, 400_000, 4);
+    expect(result).toEqual({
+      ok: false,
+      reason: "BELOW_MIN_QUANTITY",
+      minQuantity: 5,
+      message: "This code needs at least 5 tickets on paid ticket types",
+    });
+  });
+
+  it("a per-ticket code at exactly its minimum discounts every paid ticket", async () => {
+    const promo = await makePromo({
+      type: "FLAT_PER_TICKET",
+      valueBps: null,
+      valuePaise: 10_000,
+      minQuantity: 5,
+    });
+    const result = await quote(promo.code, 500_000, 5);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.discountPaise).toBe(50_000);
+  });
+
+  it("minQuantity gates PERCENT and FLAT codes too", async () => {
+    const pct = await makePromo({ type: "PERCENT", valueBps: 1_000, minQuantity: 3 });
+    const flat = await makePromo({ type: "FLAT", valueBps: null, valuePaise: 5_000, minQuantity: 3 });
+
+    for (const promo of [pct, flat]) {
+      const short = await quote(promo.code, 200_000, 2);
+      expect(short.ok, promo.code).toBe(false);
+      if (!short.ok) {
+        expect(short.reason).toBe("BELOW_MIN_QUANTITY");
+        expect(short.minQuantity).toBe(3);
+      }
+    }
+
+    const pctOk = await quote(pct.code, 300_000, 3);
+    const flatOk = await quote(flat.code, 300_000, 3);
+    expect(pctOk.ok && pctOk.discountPaise).toBe(30_000);
+    expect(flatOk.ok && flatOk.discountPaise).toBe(5_000);
+  });
+
+  it("a code with no minimum behaves as before", async () => {
+    const pct = await makePromo({ type: "PERCENT", valueBps: 1_000, minQuantity: null });
+    const flat = await makePromo({ type: "FLAT", valueBps: null, valuePaise: 5_000, minQuantity: null });
+    // A single paid ticket — and a cart the count does not see at all — both still discount.
+    for (const count of [1, 0]) {
+      const a = await quote(pct.code, 100_000, count);
+      const b = await quote(flat.code, 100_000, count);
+      expect(a.ok && a.discountPaise, `percent @ ${count}`).toBe(10_000);
+      expect(b.ok && b.discountPaise, `flat @ ${count}`).toBe(5_000);
+    }
+  });
+
+  it("a per-ticket code on a cart with no paid tickets is NO_DISCOUNT, not misconfigured", async () => {
+    const promo = await makePromo({ type: "FLAT_PER_TICKET", valueBps: null, valuePaise: 10_000 });
+    const result = await quote(promo.code, 100_000, 0);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("NO_DISCOUNT");
+  });
+
+  it("an expired code with an unmet minimum says EXPIRED, never 'add tickets'", async () => {
+    const promo = await makePromo({
+      type: "FLAT_PER_TICKET",
+      valueBps: null,
+      valuePaise: 10_000,
+      minQuantity: 5,
+      endsAt: new Date(Date.now() - 86_400_000),
+    });
+    const result = await quote(promo.code, 100_000, 1);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("EXPIRED");
+      expect(result.minQuantity).toBeUndefined();
+    }
+  });
+
+  it("an exhausted code with an unmet minimum says EXHAUSTED, never 'add tickets'", async () => {
+    const promo = await makePromo({
+      type: "FLAT_PER_TICKET",
+      valueBps: null,
+      valuePaise: 10_000,
+      minQuantity: 5,
+      maxRedemptions: 2,
+      redemptions: 2,
+    });
+    const result = await quote(promo.code, 100_000, 1);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("EXHAUSTED");
+      expect(result.minQuantity).toBeUndefined();
+    }
   });
 });

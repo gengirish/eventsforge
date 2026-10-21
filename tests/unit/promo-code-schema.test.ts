@@ -177,3 +177,58 @@ describe("promo validity window", () => {
     expect(parsed.success).toBe(true);
   });
 });
+
+describe("FLAT_PER_TICKET and minQuantity", () => {
+  const perTicket = { code: "GROUP5", type: "FLAT_PER_TICKET" as const };
+
+  /*
+   * A per-ticket code multiplies `valuePaise` by the cart, so a missing amount is a code that
+   * saves and then discounts nothing. `PromoCode_flat_per_ticket_value` refuses it in Postgres
+   * too; this is the refusal an organizer actually reads.
+   */
+  it("refuses a per-ticket code with no amount", () => {
+    expect(promoCreateSchema.safeParse(perTicket).success).toBe(false);
+    expect(promoCreateSchema.safeParse({ ...perTicket, valueBps: 1000 }).success).toBe(false);
+  });
+
+  it("accepts a per-ticket code with an amount", () => {
+    const parsed = promoCreateSchema.safeParse({ ...perTicket, valuePaise: 10_000, minQuantity: 5 });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.type).toBe("FLAT_PER_TICKET");
+      expect(parsed.data.valuePaise).toBe(10_000);
+      expect(parsed.data.minQuantity).toBe(5);
+    }
+  });
+
+  it.each([0, -1, 1.5, 101])("refuses a minimum of %s", (minQuantity) => {
+    const parsed = promoCreateSchema.safeParse({ ...perTicket, valuePaise: 10_000, minQuantity });
+    expect(parsed.success).toBe(false);
+  });
+
+  it.each([1, 5, 100, null])("accepts a minimum of %s", (minQuantity) => {
+    const parsed = promoCreateSchema.safeParse({ ...perTicket, valuePaise: 10_000, minQuantity });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.minQuantity).toBe(minQuantity);
+  });
+
+  it("applies the same minimum bounds on an update", () => {
+    expect(promoUpdateSchema.safeParse({ id: "promo_1", minQuantity: 0 }).success).toBe(false);
+    expect(promoUpdateSchema.safeParse({ id: "promo_1", minQuantity: 101 }).success).toBe(false);
+    expect(promoUpdateSchema.safeParse({ id: "promo_1", minQuantity: null }).success).toBe(true);
+  });
+
+  /*
+   * PATCH switching a PERCENT code to per-ticket without saying how much. The route re-checks
+   * the merged row too; this is the payload-level refusal.
+   */
+  it("refuses a PATCH that switches to FLAT_PER_TICKET without an amount", () => {
+    expect(promoUpdateSchema.safeParse({ id: "promo_1", type: "FLAT_PER_TICKET" }).success).toBe(false);
+    expect(
+      promoUpdateSchema.safeParse({ id: "promo_1", type: "FLAT_PER_TICKET", valueBps: 1000 }).success
+    ).toBe(false);
+    expect(
+      promoUpdateSchema.safeParse({ id: "promo_1", type: "FLAT_PER_TICKET", valuePaise: 10_000 }).success
+    ).toBe(true);
+  });
+});

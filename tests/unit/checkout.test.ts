@@ -1615,6 +1615,152 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
   }, 120_000);
 
   // ───────────────────────────────────────────────────────────────────────────
+  // 3.6b Per-ticket codes and minimums, through createPendingOrder()
+  //
+  // The engine's arithmetic is pinned in promo.test.ts. What only this layer proves is that
+  // the count checkout hands the engine is the PAID-tier count, the same number for the gate
+  // and the multiplier, and that a refusal reserves nothing.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  /** A paid tier and a free one, on the gateway rail (stated by `makeEvent`, never inherited). */
+  async function mixedEventWithGroupCode(opts: { valuePaise: number; minQuantity: number | null }) {
+    const made = await makeEventTracked(
+      [
+        { quantityTotal: 20, pricePaise: 100_000 },
+        { quantityTotal: 20, pricePaise: 0 },
+      ],
+      { paymentMode: "GATEWAY" }
+    );
+    const promo = await prisma.promoCode.create({
+      data: {
+        orgId: made.orgId,
+        eventId: made.eventId,
+        code: "GROUP5",
+        type: "FLAT_PER_TICKET",
+        valuePaise: opts.valuePaise,
+        minQuantity: opts.minQuantity,
+        maxRedemptions: 10,
+      },
+      select: { id: true },
+    });
+    return { ...made, promoId: promo.id };
+  }
+
+  it("a free ticket cannot make up a per-ticket code's minimum", async () => {
+    const { eventId, tierIds, promoId } = await mixedEventWithGroupCode({
+      valuePaise: 10_000,
+      minQuantity: 5,
+    });
+
+    // Five tickets in the cart, but only four of them are paid.
+    const created = await checkout.createPendingOrder({
+      eventId,
+      buyer: BUYER,
+      items: [
+        { ticketTypeId: tierIds[0], quantity: 4 },
+        { ticketTypeId: tierIds[1], quantity: 1 },
+      ],
+      promoCode: "group5",
+    });
+    expect(created.ok).toBe(false);
+    if (created.ok) return;
+    expect(created.reason).toBe("PROMO_INVALID");
+    expect(created.promoReason).toBe("BELOW_MIN_QUANTITY");
+    expect(created.message).toBe("This code needs at least 5 tickets on paid ticket types");
+
+    expect(await prisma.order.count({ where: { eventId } }), "no order row").toBe(0);
+    const row = await prisma.promoCode.findUniqueOrThrow({
+      where: { id: promoId },
+      select: { redemptions: true },
+    });
+    expect(row.redemptions, "a refusal consumes no redemption").toBe(0);
+    for (const tierId of tierIds) {
+      expect((await counters(tierId)).quantityHeld, "a refusal reserves no seat").toBe(0);
+    }
+  }, 60_000);
+
+  it("a per-ticket code discounts paid tickets only — 5 paid + 2 free is 5×, not 7×", async () => {
+    const { eventId, tierIds, promoId } = await mixedEventWithGroupCode({
+      valuePaise: 10_000,
+      minQuantity: 5,
+    });
+
+    const created = await checkout.createPendingOrder({
+      eventId,
+      buyer: BUYER,
+      items: [
+        { ticketTypeId: tierIds[0], quantity: 5 },
+        { ticketTypeId: tierIds[1], quantity: 2 },
+      ],
+      promoCode: "GROUP5",
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    expect(created.order.money.subtotalPaise).toBe(500_000);
+    expect(created.order.money.discountPaise).toBe(5 * 10_000);
+    expect(created.promo?.discountPaise).toBe(5 * 10_000);
+
+    const stored = await prisma.order.findUniqueOrThrow({
+      where: { id: created.order.id },
+      select: { promoCodeId: true, discountPaise: true },
+    });
+    expect(stored.promoCodeId).toBe(promoId);
+    expect(stored.discountPaise).toBe(5 * 10_000);
+
+    const row = await prisma.promoCode.findUniqueOrThrow({
+      where: { id: promoId },
+      select: { redemptions: true },
+    });
+    expect(row.redemptions).toBe(1);
+  }, 60_000);
+
+  it("a per-ticket code that wipes the subtotal yields a free order that skips Razorpay", async () => {
+    expect(isRazorpayConfigured(), "this test is only meaningful unconfigured").toBe(false);
+    // ₹1,500 off per ticket on ₹1,000 tickets: 2 × 150000 = 300000, clamped to the 200000 cart.
+    const { eventId, tierIds } = await mixedEventWithGroupCode({
+      valuePaise: 150_000,
+      minQuantity: null,
+    });
+
+    const created = await checkout.createPendingOrder({
+      eventId,
+      buyer: BUYER,
+      items: [{ ticketTypeId: tierIds[0], quantity: 2 }],
+      promoCode: "GROUP5",
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    expect(created.order.money.discountPaise).toBe(200_000);
+    expect(created.order.money.platformFeePaise).toBe(0);
+    expect(created.order.money.totalPaise).toBe(0);
+    expect(created.requiresPayment).toBe(false);
+
+    const attach = await checkout.attachRazorpayOrder(created.order.id);
+    expect(attach.ok).toBe(false);
+    if (!attach.ok) expect(attach.reason).toBe("FREE_ORDER");
+
+    const paid = await checkout.markOrderPaid({
+      orderId: created.order.id,
+      reason: "FREE",
+      fulfill: false,
+    });
+    expect(paid.ok).toBe(true);
+
+    const stored = await prisma.order.findUniqueOrThrow({
+      where: { id: created.order.id },
+      select: { status: true, totalPaise: true, razorpayOrderId: true, razorpayPaymentId: true },
+    });
+    expect(stored.status).toBe("PAID");
+    expect(stored.totalPaise).toBe(0);
+    expect(stored.razorpayOrderId).toBeNull();
+    expect(stored.razorpayPaymentId).toBeNull();
+
+    await expectOneBatch(created.order.id, 2, [tierIds[0]]);
+  }, 60_000);
+
+  // ───────────────────────────────────────────────────────────────────────────
   // 3.7 Registration answers land with the tickets
   // ───────────────────────────────────────────────────────────────────────────
 
