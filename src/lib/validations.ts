@@ -637,9 +637,21 @@ const promoBpsSchema = z
 
 const promoBase = {
   code: promoCodeSchema,
-  type: z.enum(["PERCENT", "FLAT"]),
+  type: z.enum(["PERCENT", "FLAT", "FLAT_PER_TICKET"]),
   valueBps: promoBpsSchema.optional().nullable(),
   valuePaise: paiseSchema.optional().nullable(),
+  /**
+   * The fewest tickets a cart must hold for the code to apply at all. `null` is no minimum.
+   * Applies to every type. A minimum of 1 is accepted (it is "no minimum" said out loud);
+   * 0 and below are refused to match `PromoCode_min_quantity_positive`.
+   */
+  minQuantity: z
+    .number()
+    .int("Minimum tickets must be a whole number")
+    .min(1, "Minimum tickets must be at least 1 - leave it empty for no minimum")
+    .max(100, "Minimum tickets cannot be more than 100")
+    .optional()
+    .nullable(),
   /**
    * `null` is unlimited, and it is the default. A cap of 0 would be a code that can never be
    * redeemed, which is what `active: false` is for and says far more clearly.
@@ -657,7 +669,7 @@ const promoBase = {
 };
 
 type PromoWindow = {
-  type?: "PERCENT" | "FLAT";
+  type?: "PERCENT" | "FLAT" | "FLAT_PER_TICKET";
   valueBps?: number | null | undefined;
   valuePaise?: number | null | undefined;
   startsAt?: string | null | undefined;
@@ -676,14 +688,14 @@ const promoWindowIsSane = (v: PromoWindow) =>
  */
 const promoValueMatchesType = (v: PromoWindow) => {
   if (v.type === "PERCENT") return v.valueBps != null;
-  if (v.type === "FLAT") return v.valuePaise != null;
+  if (v.type === "FLAT" || v.type === "FLAT_PER_TICKET") return v.valuePaise != null;
   return true;
 };
 
 export const promoCreateSchema = z
   .object(promoBase)
   .refine(promoValueMatchesType, {
-    message: "Set a percentage for a percent code, or an amount for a flat one",
+    message: "Set a percentage for a percent code, or an amount for a flat or per-ticket one",
     path: ["valueBps"],
   })
   .refine(promoWindowIsSane, {
@@ -702,7 +714,7 @@ export const promoUpdateSchema = z
   })
   .refine((v) => Object.keys(v).length > 1, "Nothing to update")
   .refine(promoValueMatchesType, {
-    message: "Set a percentage for a percent code, or an amount for a flat one",
+    message: "Set a percentage for a percent code, or an amount for a flat or per-ticket one",
     path: ["valueBps"],
   })
   .refine(promoWindowIsSane, {
