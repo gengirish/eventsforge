@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { stashSetupDetail, type SetupKind } from "@/components/dashboard/setup-notice";
 import { CreditCard, FileText, Loader2, MapPin, Tag, Ticket, Users } from "lucide-react";
 import type { EventCategory, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
@@ -171,11 +172,13 @@ function joinDateTime(date: string, time: string): string {
 /**
  * Where a half-finished create lands. A toast alone is not enough: it times out in a few
  * seconds, and what the organizer is left with is an event page showing "No ticket types yet"
- * and no hint that they just tried to make one. The reason rides in `?setup=` and the event page
- * renders it as a standing panel (`SETUP_NOTICE_MAX` there bounds what it will print).
+ * and no hint that they just tried to make one. Which step failed rides in `?setup=` as an
+ * enum and the event page renders server-owned copy for it. The raw API error goes to
+ * `sessionStorage` instead of the URL, because a URL is forgeable by anyone who knows the id.
  */
-function setupFailureHref(eventId: string, reason: string): string {
-  return `/dashboard/events/${eventId}?${new URLSearchParams({ setup: reason })}`;
+function setupFailureHref(eventId: string, kind: SetupKind, reason: string): string {
+  stashSetupDetail(eventId, kind, reason);
+  return `/dashboard/events/${eventId}?setup=${kind}`;
 }
 
 export function EventComposer({
@@ -387,7 +390,7 @@ export function EventComposer({
     if (!tier.ok) {
       const reason = `The ticket type did not save: ${tier.error}`;
       toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
-      router.push(setupFailureHref(eventId, reason));
+      router.push(setupFailureHref(eventId, "tier", reason));
       return;
     }
 
@@ -399,7 +402,7 @@ export function EventComposer({
       if (!published.ok) {
         const reason = `Publishing failed: ${published.error}`;
         toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
-        router.push(setupFailureHref(eventId, reason));
+        router.push(setupFailureHref(eventId, "publish", reason));
         return;
       }
       toast.success("Event published");

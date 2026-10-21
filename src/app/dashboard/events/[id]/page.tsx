@@ -14,6 +14,7 @@ import { FieldEditor } from "@/components/dashboard/field-editor";
 import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
+import { SetupNotice, parseSetupKind } from "@/components/dashboard/setup-notice";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
 import { TierEditor } from "@/components/dashboard/tier-editor";
 import {
@@ -32,10 +33,6 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
-
-/** `?setup=` is written by the composer, but it is still a URL anyone can craft. Bounded, and
- *  rendered as text only, so the worst a hand-made link can do is show a long-ish sentence. */
-const SETUP_NOTICE_MAX = 300;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const state = await loadDashboard();
@@ -73,8 +70,8 @@ export default async function EventPage({ params, searchParams }: Props) {
     loadEventFields(state.session, event.id),
   ]);
 
-  const rawSetup = (await searchParams).setup;
-  const setupNotice = (Array.isArray(rawSetup) ? rawSetup[0] : rawSetup)?.slice(0, SETUP_NOTICE_MAX);
+  // An enum, never text: any other value is ignored (see setup-notice.tsx).
+  const setupKind = parseSetupKind((await searchParams).setup);
 
   const activeTiers = event.tiers.filter((t) => t.archivedAt === null);
   const sold = event.tiers.reduce((n, t) => n + t.quantitySold, 0);
@@ -103,10 +100,11 @@ export default async function EventPage({ params, searchParams }: Props) {
         }
       />
 
-      {setupNotice ? (
-        <ErrorPanel
-          title="Your event was created, but one step did not finish"
-          detail={setupNotice}
+      {setupKind ? (
+        <SetupNotice
+          eventId={event.id}
+          kind={setupKind}
+          resolved={setupKind === "tier" ? activeTiers.length > 0 : event.status === "PUBLISHED"}
         />
       ) : null}
 
