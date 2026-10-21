@@ -1,14 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { computeDiscountPaise, countPaidTickets } from "@/lib/promo";
-
-/**
- * The ticket count the pre-`FLAT_PER_TICKET` cases were written against. PERCENT and FLAT ignore
- * the count, so these cases are count-agnostic by construction — "count-independence" below
- * asserts that rather than assuming it, so a single value here does not hide anything.
- */
-const ONE_TICKET = 1;
+import { computeDiscountPaise, countPaidTickets, type PromoCartLine } from "@/lib/promo";
 
 /**
  * Promo code tests. Phase 5.
@@ -24,6 +17,31 @@ const ONE_TICKET = 1;
  *
  *   npx dotenv -e .env.local -- vitest run tests/unit/promo.test.ts
  */
+
+/**
+ * The paid-ticket count the pre-`FLAT_PER_TICKET` DB cases quote with. PERCENT and FLAT ignore
+ * it, so those cases are count-agnostic by construction — and the pure section asserts that
+ * rather than assuming it.
+ */
+const ONE_TICKET = 1;
+
+/**
+ * **Every pure discount call goes through here.** `computeDiscountPaise()`'s third argument is
+ * about to change from a bare paid-ticket count to the cart lines (FLAT_PER_TICKET becomes a
+ * per-line cap: min(valuePaise, unitPrice) per paid ticket). Keeping one call site makes that a
+ * one-line edit instead of thirty, and keeps every assertion below expressed in terms of a
+ * *cart* — which is what the number is really a function of.
+ *
+ * The default cart is one ticket priced at the whole subtotal, which is what the PERCENT/FLAT
+ * cases were written against.
+ */
+function discount(
+  promo: Parameters<typeof computeDiscountPaise>[0],
+  subtotalPaise: number,
+  lines: PromoCartLine[] = [{ unitPricePaise: subtotalPaise, quantity: 1 }]
+): number {
+  return computeDiscountPaise(promo, subtotalPaise, countPaidTickets(lines));
+}
 
 const RAW_DATABASE_URL = process.env.DATABASE_URL;
 const TAG = `promo-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -82,40 +100,40 @@ async function makePromo(spec: PromoSpec = {}) {
 describe("computeDiscountPaise", () => {
   it("percent rounds half up, in integer paise", () => {
     // 10% of 9999 paise = 999.9 → 1000.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_999, ONE_TICKET)).toBe(1_000);
+    expect(discount({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_999)).toBe(1_000);
     // 10% of 9994 = 999.4 → 999.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_994, ONE_TICKET)).toBe(999);
+    expect(discount({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_994)).toBe(999);
     // Exactly .5 rounds up: 5% of 30 paise is 1.5.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 500, valuePaise: null }, 30, ONE_TICKET)).toBe(2);
+    expect(discount({ type: "PERCENT", valueBps: 500, valuePaise: null }, 30)).toBe(2);
     // …and .49999 does not: 5% of 1001 paise is 50.05.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 500, valuePaise: null }, 1_001, ONE_TICKET)).toBe(50);
+    expect(discount({ type: "PERCENT", valueBps: 500, valuePaise: null }, 1_001)).toBe(50);
   });
 
   it("a discount can never exceed the subtotal", () => {
     // An organizer typo: 150%.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 15_000, valuePaise: null }, 10_000, ONE_TICKET)).toBe(10_000);
+    expect(discount({ type: "PERCENT", valueBps: 15_000, valuePaise: null }, 10_000)).toBe(10_000);
     // A flat code worth more than the cart.
-    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 999_999 }, 10_000, ONE_TICKET)).toBe(10_000);
+    expect(discount({ type: "FLAT", valueBps: null, valuePaise: 999_999 }, 10_000)).toBe(10_000);
     // Exactly 100%.
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 10_000, valuePaise: null }, 10_000, ONE_TICKET)).toBe(10_000);
+    expect(discount({ type: "PERCENT", valueBps: 10_000, valuePaise: null }, 10_000)).toBe(10_000);
   });
 
   it("a discount can never be negative", () => {
-    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: -5_000 }, 10_000, ONE_TICKET)).toBe(0);
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: -1_000, valuePaise: null }, 10_000, ONE_TICKET)).toBe(0);
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: null, valuePaise: null }, 10_000, ONE_TICKET)).toBe(0);
+    expect(discount({ type: "FLAT", valueBps: null, valuePaise: -5_000 }, 10_000)).toBe(0);
+    expect(discount({ type: "PERCENT", valueBps: -1_000, valuePaise: null }, 10_000)).toBe(0);
+    expect(discount({ type: "PERCENT", valueBps: null, valuePaise: null }, 10_000)).toBe(0);
   });
 
   it("is zero against an empty or non-integer subtotal", () => {
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 0, ONE_TICKET)).toBe(0);
-    expect(computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 500 }, 0, ONE_TICKET)).toBe(0);
-    expect(computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 10.5, ONE_TICKET)).toBe(0);
+    expect(discount({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 0)).toBe(0);
+    expect(discount({ type: "FLAT", valueBps: null, valuePaise: 500 }, 0)).toBe(0);
+    expect(discount({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 10.5)).toBe(0);
   });
 
   it("never returns a float", () => {
     for (const subtotal of [1, 7, 99, 333, 1_234_567]) {
       for (const bps of [1, 33, 333, 1_000, 9_999]) {
-        const d = computeDiscountPaise({ type: "PERCENT", valueBps: bps, valuePaise: null }, subtotal, ONE_TICKET);
+        const d = discount({ type: "PERCENT", valueBps: bps, valuePaise: null }, subtotal);
         expect(Number.isInteger(d), `${subtotal} × ${bps}bps produced ${d}`).toBe(true);
         expect(d).toBeLessThanOrEqual(subtotal);
         expect(d).toBeGreaterThanOrEqual(0);
@@ -130,50 +148,77 @@ describe("computeDiscountPaise", () => {
 
 const PER_TICKET = { type: "FLAT_PER_TICKET" as const, valueBps: null, valuePaise: 10_000 };
 
+/** `quantity` tickets at `unitPricePaise` each — one cart line. */
+function paidLine(unitPricePaise: number, quantity: number): PromoCartLine {
+  return { unitPricePaise, quantity };
+}
+
 describe("computeDiscountPaise — FLAT_PER_TICKET", () => {
-  it("multiplies the amount by the paid-ticket count", () => {
-    // ₹100 off per head × 5 heads on a ₹5,000 cart.
-    expect(computeDiscountPaise(PER_TICKET, 500_000, 5)).toBe(50_000);
+  it("multiplies the amount by the paid tickets in the cart", () => {
+    // ₹100 off per head × 5 heads on ₹1,000 tickets.
+    expect(discount(PER_TICKET, 500_000, [paidLine(100_000, 5)])).toBe(50_000);
   });
 
   it("is clamped to the subtotal", () => {
     // 5 × ₹100 = ₹500 against a ₹300 cart.
-    expect(computeDiscountPaise(PER_TICKET, 30_000, 5)).toBe(30_000);
+    expect(discount(PER_TICKET, 30_000, [paidLine(6_000, 5)])).toBe(30_000);
   });
 
-  it.each([0, -1, -5, 2.5, Number.NaN])("a count of %s discounts nothing", (count) => {
-    expect(computeDiscountPaise(PER_TICKET, 500_000, count)).toBe(0);
+  it.each([0, -1, -5, 2.5, Number.NaN])("a line quantity of %s discounts nothing", (quantity) => {
+    expect(discount(PER_TICKET, 500_000, [paidLine(100_000, quantity)])).toBe(0);
   });
 
-  it("is zero against an empty subtotal, whatever the count", () => {
-    expect(computeDiscountPaise(PER_TICKET, 0, 5)).toBe(0);
+  it("free lines earn nothing", () => {
+    expect(discount(PER_TICKET, 500_000, [paidLine(0, 5)])).toBe(0);
+    expect(discount(PER_TICKET, 500_000, [paidLine(100_000, 5), paidLine(0, 2)])).toBe(50_000);
+  });
+
+  it("is zero against an empty subtotal, whatever the cart", () => {
+    expect(discount(PER_TICKET, 0, [paidLine(100_000, 5)])).toBe(0);
   });
 
   it("a negative per-ticket amount never becomes a surcharge", () => {
     expect(
-      computeDiscountPaise({ type: "FLAT_PER_TICKET", valueBps: null, valuePaise: -10_000 }, 500_000, 5)
+      discount({ type: "FLAT_PER_TICKET", valueBps: null, valuePaise: -10_000 }, 500_000, [
+        paidLine(100_000, 5),
+      ])
     ).toBe(0);
+  });
+
+  /*
+   * The review case. Tiers at ₹1 and ₹699, a "₹100 off per head, min 5" code, and a cart of
+   * 4 × ₹1 + 1 × ₹699. Per head means per head: a ₹1 ticket can be discounted by at most ₹1, so
+   * the correct discount is ₹4 + ₹100 = ₹104 (10400 paise).
+   *
+   * The current engine multiplies the flat amount by the count and clamps only to the
+   * *subtotal* (70300), giving 5 × 10000 = 50000 — ₹396 of discount that the four ₹1 tickets
+   * cannot have earned, and on a ₹703 cart a 71% discount from a "₹100 off each" code.
+   *
+   * `it.fails` against the current code by agreement with the coordinator: a per-line cap is
+   * being implemented on another branch. When it lands, this flips to failing and must become
+   * a plain `it` — do not delete it.
+   */
+  it.fails("caps each line's discount at its unit price (review case: 4 × ₹1 + 1 × ₹699)", () => {
+    const lines = [paidLine(100, 4), paidLine(69_900, 1)];
+    expect(countPaidTickets(lines)).toBe(5); // the minimum of 5 is met
+    expect(discount(PER_TICKET, 70_300, lines)).toBe(10_400);
   });
 });
 
-describe("computeDiscountPaise — PERCENT and FLAT are count-independent", () => {
+describe("computeDiscountPaise — PERCENT and FLAT are independent of the cart's lines", () => {
   /*
-   * The count became a required argument for the sake of one type. If either existing type
-   * started reading it, every historical code would silently change what it discounts.
+   * The cart became an input for the sake of one type. If either existing type started reading
+   * it, every historical code would silently change what it discounts.
    */
-  it.each([0, 1, 5, 99])("FLAT is once per order at count %s", (count) => {
-    expect(
-      computeDiscountPaise({ type: "FLAT", valueBps: null, valuePaise: 10_000 }, 500_000, count)
-    ).toBe(10_000);
+  it.each([0, 1, 5, 99])("FLAT is once per order with %s paid tickets", (count) => {
+    const lines = count > 0 ? [paidLine(1_000, count)] : [];
+    expect(discount({ type: "FLAT", valueBps: null, valuePaise: 10_000 }, 500_000, lines)).toBe(10_000);
   });
 
-  it.each([0, 1, 5, 99])("PERCENT rounds the same at count %s", (count) => {
-    expect(
-      computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_999, count)
-    ).toBe(1_000);
-    expect(
-      computeDiscountPaise({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_994, count)
-    ).toBe(999);
+  it.each([0, 1, 5, 99])("PERCENT rounds the same with %s paid tickets", (count) => {
+    const lines = count > 0 ? [paidLine(1_000, count)] : [];
+    expect(discount({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_999, lines)).toBe(1_000);
+    expect(discount({ type: "PERCENT", valueBps: 1000, valuePaise: null }, 9_994, lines)).toBe(999);
   });
 });
 

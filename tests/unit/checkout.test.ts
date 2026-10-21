@@ -1760,6 +1760,52 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
     await expectOneBatch(created.order.id, 2, [tierIds[0]]);
   }, 60_000);
 
+  /*
+   * The review case, end to end: ₹1 and ₹699 tiers, "₹100 off per head, min 5", cart of
+   * 4 × ₹1 + 1 × ₹699. Correct discount is ₹4 + ₹100 = 10400 paise; the current engine writes
+   * 50000 to Order.discountPaise (5 × 10000, clamped only to the 70300 subtotal).
+   *
+   * `it.fails` by agreement with the coordinator while the per-line cap is implemented on
+   * another branch. When it lands this flips to failing and must become a plain `it`.
+   */
+  it.fails("a per-ticket code never discounts a ticket below zero (review case: 4 × ₹1 + 1 × ₹699)", async () => {
+    const made = await makeEventTracked(
+      [
+        { quantityTotal: 20, pricePaise: 100 },
+        { quantityTotal: 20, pricePaise: 69_900 },
+      ],
+      { paymentMode: "GATEWAY" }
+    );
+    await prisma.promoCode.create({
+      data: {
+        orgId: made.orgId,
+        eventId: made.eventId,
+        code: "GROUP5",
+        type: "FLAT_PER_TICKET",
+        valuePaise: 10_000,
+        minQuantity: 5,
+      },
+    });
+
+    const created = await checkout.createPendingOrder({
+      eventId: made.eventId,
+      buyer: BUYER,
+      items: [
+        { ticketTypeId: made.tierIds[0], quantity: 4 },
+        { ticketTypeId: made.tierIds[1], quantity: 1 },
+      ],
+      promoCode: "GROUP5",
+    });
+    if (!created.ok) throw new Error(`fixture refused: ${created.reason}`);
+    expect(created.order.money.subtotalPaise).toBe(70_300);
+
+    const stored = await prisma.order.findUniqueOrThrow({
+      where: { id: created.order.id },
+      select: { discountPaise: true },
+    });
+    expect(stored.discountPaise).toBe(10_400);
+  }, 60_000);
+
   // ───────────────────────────────────────────────────────────────────────────
   // 3.7 Registration answers land with the tickets
   // ───────────────────────────────────────────────────────────────────────────
