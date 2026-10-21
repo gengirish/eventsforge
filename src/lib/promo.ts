@@ -58,6 +58,18 @@ import { prisma } from "@/lib/prisma";
  * All paise, all `Int`. `computeDiscountPaise()` is pure and clamped into `[0, subtotal]` at
  * both ends, so no combination of a corrupt `valueBps`, a negative `valuePaise` or a hostile
  * subtotal can produce a discount larger than the cart or a negative total.
+ *
+ * ── One count, two jobs ──────────────────────────────────────────────────────
+ *
+ * `FLAT_PER_TICKET` multiplies by a ticket count and `minQuantity` gates on one, and they must
+ * be **the same number** — otherwise a code passes its gate on tickets it then does not
+ * discount, or discounts tickets that could not have unlocked it. `countPaidTickets()` is that
+ * number, and nothing in this file counts tickets any other way.
+ *
+ * It counts tickets on **paid tiers only**, which is the rule the flat platform fee already
+ * uses (`computeOrderMoney()` in `src/lib/checkout.ts`). A free crew ticket in the cart can
+ * therefore neither unlock "₹100 off per head for 5 or more" nor earn its own ₹100 — the offer
+ * is on what people pay for, and a ₹0 ticket was never part of that.
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -72,6 +84,8 @@ export type PromoRecord = {
   type: PromoType;
   valuePaise: number | null;
   valueBps: number | null;
+  /** NULL means no minimum. A gate on `countPaidTickets()`, never a partial discount. */
+  minQuantity: number | null;
   maxRedemptions: number | null;
   redemptions: number;
   eventId: string | null;
@@ -87,11 +101,23 @@ export type PromoFailureReason =
   /** Configured with neither a percentage nor an amount — an organizer mistake, not a race. */
   | "MISCONFIGURED"
   /** The code is valid but worth nothing on this cart (e.g. a flat code on a ₹0 subtotal). */
-  | "NO_DISCOUNT";
+  | "NO_DISCOUNT"
+  /**
+   * The cart holds fewer tickets on paid tiers than the code's `minQuantity`. Distinct from
+   * `NO_DISCOUNT` because the buyer's fix is different — add tickets — and the message names
+   * the number so they know how many.
+   */
+  | "BELOW_MIN_QUANTITY";
 
-export type PromoValidation =
-  | { ok: true; promo: PromoRecord; discountPaise: number }
-  | { ok: false; reason: PromoFailureReason; message: string };
+export type PromoFailure = {
+  ok: false;
+  reason: PromoFailureReason;
+  message: string;
+  /** Present only for `BELOW_MIN_QUANTITY`: the code's minimum, for a UI that wants the number. */
+  minQuantity?: number;
+};
+
+export type PromoValidation = { ok: true; promo: PromoRecord; discountPaise: number } | PromoFailure;
 
 export type PromoRedemption =
   | { ok: true; promoId: string; redemptions: number }
@@ -106,10 +132,31 @@ const PROMO_MESSAGES: Record<PromoFailureReason, string> = {
   EXHAUSTED: "That promo code has been fully redeemed",
   MISCONFIGURED: "That promo code is not usable",
   NO_DISCOUNT: "That promo code does not reduce this order",
+  // Fallback only; `belowMinQuantity()` is the real producer and names the number.
+  BELOW_MIN_QUANTITY: "This code needs more tickets on paid ticket types",
 };
 
-function fail(reason: PromoFailureReason): { ok: false; reason: PromoFailureReason; message: string } {
+function fail(reason: PromoFailureReason): PromoFailure {
   return { ok: false, reason, message: PROMO_MESSAGES[reason] };
+}
+
+/** The buyer-facing refusal for a cart under the minimum. Says how many, and of what. */
+export function belowMinQuantityMessage(minQuantity: number): string {
+  const noun = minQuantity === 1 ? "ticket" : "tickets";
+  return `This code needs at least ${minQuantity} ${noun} on paid ticket types`;
+}
+
+function belowMinQuantity(minQuantity: number): PromoFailure {
+  return {
+    ok: false,
+    reason: "BELOW_MIN_QUANTITY",
+    message: belowMinQuantityMessage(minQuantity),
+    minQuantity,
+  };
+}
+
+function assertNever(value: never): never {
+  throw new Error(`Unhandled PromoType: ${String(value)}`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -132,6 +179,36 @@ function roundHalfUp(numerator: number, denominator: number): number {
 
 export const BPS_DENOMINATOR = 10_000;
 
+/** The minimum a cart line needs for `countPaidTickets()`; `CartLine` satisfies it structurally. */
+export type PromoCartLine = { unitPricePaise: number; quantity: number };
+
+/**
+ * **The** ticket count for promo purposes: tickets on tiers with a non-zero unit price.
+ *
+ * It is both what `FLAT_PER_TICKET` multiplies by and what `minQuantity` gates on — see "One
+ * count, two jobs" above for why those may never be computed separately. Paid tiers only, the
+ * same rule as the flat platform fee, so a free ticket neither unlocks a minimum nor earns a
+ * per-ticket discount.
+ *
+ * A line with a non-integer or non-positive quantity or price contributes nothing. That is not
+ * validation — `computeOrderMoney()` throws on such a line before checkout gets here — it only
+ * means a malformed line can never *raise* the count.
+ */
+export function countPaidTickets(lines: readonly PromoCartLine[]): number {
+  let count = 0;
+  for (const line of lines) {
+    if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue;
+    if (!Number.isInteger(line.unitPricePaise) || line.unitPricePaise <= 0) continue;
+    count += line.quantity;
+  }
+  return count;
+}
+
+/** A count from a caller, made safe to multiply by: anything but a positive integer is 0. */
+function clampCount(count: number): number {
+  return Number.isInteger(count) && count > 0 ? count : 0;
+}
+
 /**
  * The discount a code is worth against a subtotal. **Pure**, and clamped at both ends.
  *
@@ -139,6 +216,12 @@ export const BPS_DENOMINATOR = 10_000;
  * percentage in this codebase (see `src/lib/checkout.ts`). A 10% code on a ₹99.99 subtotal
  * (9999 paise) is 1000 paise, not 999 — worth at most one paise either way, but it has to be
  * one rule rather than a habit, or two screens disagree by a paise and a buyer files a ticket.
+ *
+ * FLAT is `valuePaise` once per order; FLAT_PER_TICKET is `valuePaise × paidTicketCount`, where
+ * the count **must** come from `countPaidTickets()` — the same number `validatePromoCode()` gates
+ * `minQuantity` on. The count is required rather than defaulted: it matters to one type only,
+ * which is exactly the shape of argument a caller forgets. PERCENT and FLAT ignore it, and their
+ * results are unchanged by its existence.
  *
  * The clamp is not defensive decoration:
  *   - a discount above the subtotal would produce a negative total, which is a refund issued
@@ -149,14 +232,26 @@ export const BPS_DENOMINATOR = 10_000;
  */
 export function computeDiscountPaise(
   promo: Pick<PromoRecord, "type" | "valueBps" | "valuePaise">,
-  subtotalPaise: number
+  subtotalPaise: number,
+  paidTicketCount: number
 ): number {
   if (!Number.isInteger(subtotalPaise) || subtotalPaise <= 0) return 0;
 
-  const raw =
-    promo.type === "PERCENT"
-      ? roundHalfUp(subtotalPaise * clampBps(promo.valueBps), BPS_DENOMINATOR)
-      : Math.trunc(promo.valuePaise ?? 0);
+  let raw: number;
+  switch (promo.type) {
+    case "PERCENT":
+      raw = roundHalfUp(subtotalPaise * clampBps(promo.valueBps), BPS_DENOMINATOR);
+      break;
+    case "FLAT":
+      raw = Math.trunc(promo.valuePaise ?? 0);
+      break;
+    case "FLAT_PER_TICKET":
+      // At most 1e8 paise × one cart's tickets — nowhere near 2^53, so the product is exact.
+      raw = Math.trunc(promo.valuePaise ?? 0) * clampCount(paidTicketCount);
+      break;
+    default:
+      return assertNever(promo.type);
+  }
 
   if (!Number.isFinite(raw) || raw <= 0) return 0;
   return Math.min(raw, subtotalPaise);
@@ -167,10 +262,21 @@ function clampBps(valueBps: number | null): number {
   return Math.min(Math.max(Math.trunc(valueBps), 0), BPS_DENOMINATOR);
 }
 
+/**
+ * Whether the row's own configuration can ever discount anything — a property of the code, not
+ * the cart. A FLAT_PER_TICKET code on a cart with no paid tickets is usable and merely worth
+ * nothing *here* (`NO_DISCOUNT`, or `BELOW_MIN_QUANTITY` if it has a minimum), not misconfigured.
+ */
 function isUsable(promo: Pick<PromoRecord, "type" | "valueBps" | "valuePaise">): boolean {
-  return promo.type === "PERCENT"
-    ? clampBps(promo.valueBps) > 0
-    : Math.trunc(promo.valuePaise ?? 0) > 0;
+  switch (promo.type) {
+    case "PERCENT":
+      return clampBps(promo.valueBps) > 0;
+    case "FLAT":
+    case "FLAT_PER_TICKET":
+      return Math.trunc(promo.valuePaise ?? 0) > 0;
+    default:
+      return assertNever(promo.type);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -219,6 +325,7 @@ type PromoCodeRow = {
   type: PromoType;
   valuePaise: number | null;
   valueBps: number | null;
+  minQuantity: number | null;
   maxRedemptions: number | null;
   redemptions: number;
   eventId: string | null;
@@ -235,6 +342,7 @@ function toRecord(row: PromoCodeRow): PromoRecord {
     type: row.type,
     valuePaise: row.valuePaise,
     valueBps: row.valueBps,
+    minQuantity: row.minQuantity,
     maxRedemptions: row.maxRedemptions,
     redemptions: row.redemptions,
     eventId: row.eventId,
@@ -250,12 +358,19 @@ function toRecord(row: PromoCodeRow): PromoRecord {
  * is exhausted between the quote and the write is refused by the write. The quote exists to
  * turn "0 rows affected" into a sentence a buyer can act on, exactly as `takeHold()`'s policy
  * pass does for inventory.
+ *
+ * `minQuantity` is the one condition that is **not** on that UPDATE, and need not be: it is
+ * measured against this cart, which cannot change between the quote and the write. It is checked
+ * after every validity condition, so an expired or exhausted code never tells a buyer to add
+ * tickets to unlock it.
  */
 export async function validatePromoCode(args: {
   orgId: string;
   eventId: string;
   code: string;
   subtotalPaise: number;
+  /** `countPaidTickets(lines)` — gates `minQuantity` AND multiplies `FLAT_PER_TICKET`. */
+  paidTicketCount: number;
   now?: Date;
   db?: PromoTx;
 }): Promise<PromoValidation> {
@@ -273,7 +388,15 @@ export async function validatePromoCode(args: {
   }
   if (!isUsable(row)) return fail("MISCONFIGURED");
 
-  const discountPaise = computeDiscountPaise(row, args.subtotalPaise);
+  // A gate, never a partial discount: one ticket short is no discount at all. The same clamped
+  // count goes to `computeDiscountPaise()` below, which is the whole of the guarantee that the
+  // gate and the multiplier agree.
+  const paidTicketCount = clampCount(args.paidTicketCount);
+  if (row.minQuantity !== null && paidTicketCount < row.minQuantity) {
+    return belowMinQuantity(row.minQuantity);
+  }
+
+  const discountPaise = computeDiscountPaise(row, args.subtotalPaise, paidTicketCount);
   if (discountPaise <= 0) return fail("NO_DISCOUNT");
 
   return { ok: true, promo: toRecord(row), discountPaise };
