@@ -7,6 +7,7 @@ import {
   loadEventPromos,
 } from "@/components/dashboard/data";
 import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
+import { DuplicateEvent } from "@/components/dashboard/duplicate-event";
 import { EventDangerZone } from "@/components/dashboard/event-danger-zone";
 import { EventForm } from "@/components/dashboard/event-form";
 import { FieldEditor } from "@/components/dashboard/field-editor";
@@ -96,6 +97,7 @@ export default async function EventPage({ params, searchParams }: Props) {
                 Attendees
               </Link>
             </Button>
+            <DuplicateEvent event={event} />
             <PublishToggle event={event} />
           </div>
         }
