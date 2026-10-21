@@ -3,6 +3,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ErrorPanel } from "@/components/dashboard/states";
+import type { SetupKind } from "@/components/dashboard/setup-kind";
 
 /**
  * The half-finished-create notice on `/dashboard/events/[id]`.
@@ -11,13 +12,10 @@ import { ErrorPanel } from "@/components/dashboard/states";
  * error cannot ride in the URL, because an event id is public and anyone could then put
  * their own sentence under platform chrome. It travels in this tab's `sessionStorage`, which a
  * third party cannot write to, and is shown as secondary detail only.
+ *
+ * The enum and its parser live in `setup-kind.ts`: the page parses `?setup=` on the server, and
+ * a function exported from this `"use client"` module cannot be called there.
  */
-export type SetupKind = "tier" | "publish";
-
-export function parseSetupKind(raw: string | string[] | undefined): SetupKind | null {
-  const v = Array.isArray(raw) ? raw[0] : raw;
-  return v === "tier" || v === "publish" ? v : null;
-}
 
 const COPY: Record<SetupKind, string> = {
   tier: "The first ticket type did not save. Add one below so the event has something to sell.",

@@ -40,28 +40,6 @@ const MIN_ERROR = "Enter a whole number from 1 to 100, or leave it blank for no 
  * A label matched from its start. A required field's label also carries an aria-hidden "*" and a
  * visually hidden " (required)", so `exact: true` misses it while a bare substring is too loose.
  */
-/**
- * KNOWN PRODUCT DEFECT — every test that opens `/dashboard/events/[id]` is marked `test.fail`.
- *
- * `src/app/dashboard/events/[id]/page.tsx` is a Server Component and *calls*
- * `parseSetupKind()`, which it imports from `src/components/dashboard/setup-notice.tsx` — a
- * `"use client"` module. Across that boundary a function export is a client reference, not a
- * function, so every render of the event editor throws:
- *
- *   Error: Attempted to call parseSetupKind() from the server but parseSetupKind is on the
- *   client. It's not possible to invoke a client function from the server…
- *
- * and `dashboard/error.tsx` renders "Something went wrong loading this page" in place of the
- * whole editor — tiers, questions, promos, the Duplicate button and the setup notice alike.
- *
- * Verified, not assumed: with `parseSetupKind` inlined into the page (a local-only patch, reverted
- * before commit), every test below passed. Remove each `test.fail` line once `parseSetupKind`
- * moves to a module without `"use client"`; a `test.fail` that starts passing turns red, which
- * is the reminder.
- */
-const EVENT_PAGE_DEFECT =
-  "/dashboard/events/[id] throws: the server page calls parseSetupKind() from a 'use client' module";
-
 function labelled(text: string): RegExp {
   const escaped = text.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
   return new RegExp("^" + escaped + "(?![A-Za-z])");
@@ -191,7 +169,6 @@ function promoRow(page: Page, code: string) {
 
 test.describe.serial("the promo editor", () => {
   test("a per-ticket code with a minimum is created, listed, and reopens with the same values", async ({ page }) => {
-    test.fail(true, EVENT_PAGE_DEFECT);
     await openEditor(page);
     await page.getByRole("button", { name: "Create promo code" }).first().click();
 
@@ -222,7 +199,6 @@ test.describe.serial("the promo editor", () => {
   });
 
   test("clearing Minimum tickets removes the minimum, on screen and in the column", async ({ page }) => {
-    test.fail(true, EVENT_PAGE_DEFECT);
     await openEditor(page);
     await promoRow(page, "GROUP100").getByRole("button", { name: "Edit" }).click();
 
@@ -243,7 +219,6 @@ test.describe.serial("the promo editor", () => {
   });
 
   test("a minimum of 0, 101 or text is refused inline and nothing is saved", async ({ page }) => {
-    test.fail(true, EVENT_PAGE_DEFECT);
     await openEditor(page);
     await promoRow(page, "GROUP100").getByRole("button", { name: "Edit" }).click();
     const edit = page.getByRole("form", { name: "Edit promo code GROUP100" });

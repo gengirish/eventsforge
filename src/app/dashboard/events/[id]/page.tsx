@@ -14,7 +14,8 @@ import { FieldEditor } from "@/components/dashboard/field-editor";
 import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
-import { SetupNotice, parseSetupKind } from "@/components/dashboard/setup-notice";
+import { SetupNotice } from "@/components/dashboard/setup-notice";
+import { parseSetupKind } from "@/components/dashboard/setup-kind";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
 import { TierEditor } from "@/components/dashboard/tier-editor";
 import {

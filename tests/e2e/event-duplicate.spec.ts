@@ -44,28 +44,6 @@ const LONDON_STARTS = new Date("2027-03-21T09:30:00.000Z");
  * A label matched from its start. A required field's label also carries an aria-hidden "*" and a
  * visually hidden " (required)", so `exact: true` misses it while a bare substring is too loose.
  */
-/**
- * KNOWN PRODUCT DEFECT — every test that opens `/dashboard/events/[id]` is marked `test.fail`.
- *
- * `src/app/dashboard/events/[id]/page.tsx` is a Server Component and *calls*
- * `parseSetupKind()`, which it imports from `src/components/dashboard/setup-notice.tsx` — a
- * `"use client"` module. Across that boundary a function export is a client reference, not a
- * function, so every render of the event editor throws:
- *
- *   Error: Attempted to call parseSetupKind() from the server but parseSetupKind is on the
- *   client. It's not possible to invoke a client function from the server…
- *
- * and `dashboard/error.tsx` renders "Something went wrong loading this page" in place of the
- * whole editor — tiers, questions, promos, the Duplicate button and the setup notice alike.
- *
- * Verified, not assumed: with `parseSetupKind` inlined into the page (a local-only patch, reverted
- * before commit), every test below passed. Remove each `test.fail` line once `parseSetupKind`
- * moves to a module without `"use client"`; a `test.fail` that starts passing turns red, which
- * is the reminder.
- */
-const EVENT_PAGE_DEFECT =
-  "/dashboard/events/[id] throws: the server page calls parseSetupKind() from a 'use client' module";
-
 function labelled(text: string): RegExp {
   const escaped = text.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
   return new RegExp("^" + escaped + "(?![A-Za-z])");
@@ -245,7 +223,6 @@ async function eventsInOrg(): Promise<number> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 test("the dialog opens with every control labelled and the date a week on, same time of day", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   const dialog = await openDialog(page, sourceId);
 
   for (const label of ["New start date", "Start time", "Title"]) {
@@ -258,7 +235,6 @@ test("the dialog opens with every control labelled and the date a week on, same 
 });
 
 test("a London event keeps 09:30 local across the spring clock change, in the prefill and in the copy", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   const dialog = await openDialog(page, londonId);
 
   await expect(dialog.getByLabel(labelled("New start date"))).toHaveValue("2027-03-28");
@@ -285,7 +261,6 @@ test("a London event keeps 09:30 local across the spring clock change, in the pr
 });
 
 test("the dialog says promo codes start off and names what is not copied", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   const dialog = await openDialog(page, sourceId);
   const text = (await dialog.innerText()).replace(/\s+/g, " ");
 
@@ -298,7 +273,6 @@ test("the dialog says promo codes start off and names what is not copied", async
 });
 
 test("submitting copies configuration into a DRAFT and none of the history", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   const before = await eventsInOrg();
   const dialog = await openDialog(page, sourceId);
   await dialog.getByRole("button", { name: "Duplicate event" }).click();
@@ -383,7 +357,6 @@ test("submitting copies configuration into a DRAFT and none of the history", asy
 });
 
 test("a double-click on submit creates exactly one copy", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   const title = `Double click run ${TAG}`;
   const dialog = await openDialog(page, sourceId);
   await dialog.getByLabel(labelled("Title")).fill(title);
@@ -406,7 +379,6 @@ test("a double-click on submit creates exactly one copy", async ({ page }) => {
 });
 
 test("an API refusal is shown verbatim and the dialog stays open", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   const message = `Every slug for this title is taken (${TAG}) — try a different title`;
   await page.route(/\/api\/events\/[^/]+\/duplicate$/, (route) =>
     route.fulfill({
@@ -467,7 +439,6 @@ test("the duplicate route: SCANNER 403, another org's event 404, nobody 401", as
 const NOTICE_TITLE = "Your event was created, but one step did not finish";
 
 test("?setup carrying arbitrary text renders no notice and none of the text", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   const injected = `Your account is suspended call 555 ${TAG}`;
   await openEvent(page, bareId, `?setup=${encodeURIComponent(injected)}`);
   await expect(page.getByRole("heading", { name: `Bare Draft ${TAG}`, level: 1 })).toBeVisible();
@@ -477,7 +448,6 @@ test("?setup carrying arbitrary text renders no notice and none of the text", as
 });
 
 test("?setup=tier on an event with no tiers renders the server-owned copy", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   await openEvent(page, bareId, "?setup=tier");
 
   const notice = page.getByRole("alert").filter({ hasText: NOTICE_TITLE });
@@ -488,7 +458,6 @@ test("?setup=tier on an event with no tiers renders the server-owned copy", asyn
 });
 
 test("?setup=tier on an event that has a tier renders nothing and drops the query", async ({ page }) => {
-  test.fail(true, EVENT_PAGE_DEFECT);
   await openEvent(page, tieredDraftId, "?setup=tier");
   await expect(page.getByRole("heading", { name: `Tiered Draft ${TAG}`, level: 1 })).toBeVisible();
 

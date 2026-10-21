@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { stashSetupDetail, type SetupKind } from "@/components/dashboard/setup-notice";
+import { stashSetupDetail } from "@/components/dashboard/setup-notice";
+import type { SetupKind } from "@/components/dashboard/setup-kind";
 import { CreditCard, FileText, Loader2, MapPin, Tag, Ticket, Users } from "lucide-react";
 import type { EventCategory, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
