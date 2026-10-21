@@ -6,6 +6,8 @@
 //   - Refund.requestKey          (migration 0002) rejects a duplicate request key
 //   - Order_utr_claim_check      (upi_vpa_collection) rejects a UTR with no claim timestamp
 //   - Order_org_utr_unique       (upi_vpa_collection) rejects one UTR settling two orders
+//   - PromoCode_min_quantity_positive / PromoCode_flat_per_ticket_value
+//                                (promo_min_quantity_per_ticket) reject a bad group-offer code
 //   - every DateTime column      (migration 0004) is timestamptz, not zoneless timestamp
 //   - the indexes the two crons' query paths depend on still exist
 //
@@ -240,6 +242,60 @@ try {
   });
   check("Order.paymentModeSnapshot defaults to GATEWAY", backfilled?.paymentModeSnapshot === "GATEWAY",
     `got ${backfilled?.paymentModeSnapshot} (UPI_VPA here would relabel every historical gateway order)`);
+
+  // ── Promo codes (migration 20261021090000_promo_min_quantity_per_ticket) ─────────────
+  //
+  // FLAT_PER_TICKET multiplies valuePaise by a ticket count, so a missing, zero or negative
+  // value is a code that silently does nothing or a negative discount scaled by the cart. The
+  // PERCENT/FLAT value shape is still enforced only in application code; the CHECK is scoped to
+  // the new member, and 10i below asserts it did not start refusing the old ones.
+  const promoChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('PromoCode_min_quantity_positive', 'PromoCode_flat_per_ticket_value')`;
+  check("PromoCode CHECKs exist", promoChecks.length === 2,
+    `${promoChecks.length}/2 found${promoChecks.length === 2 ? "" : " — a later migration dropped one"}`);
+
+  // 10h. the offer this exists for: ₹100 off per head, minimum 5 travellers.
+  const groupPromo = await prisma.promoCode.create({
+    data: {
+      orgId: org.id, eventId: event.id, code: `${tag}-G5`.toUpperCase(),
+      type: "FLAT_PER_TICKET", valuePaise: 10_000, minQuantity: 5,
+    },
+  });
+  check("FLAT_PER_TICKET with valuePaise and minQuantity is allowed", true, "₹100/head, min 5 accepted");
+
+  const promoRefusals = [
+    ["minQuantity = 0 is rejected", "PromoCode_min_quantity_positive",
+      () => prisma.$executeRaw`UPDATE "PromoCode" SET "minQuantity" = 0 WHERE id = ${groupPromo.id}`],
+    ["negative minQuantity is rejected", "PromoCode_min_quantity_positive",
+      () => prisma.$executeRaw`UPDATE "PromoCode" SET "minQuantity" = -5 WHERE id = ${groupPromo.id}`],
+    ["FLAT_PER_TICKET with NULL valuePaise is rejected", "PromoCode_flat_per_ticket_value",
+      () => prisma.$executeRaw`UPDATE "PromoCode" SET "valuePaise" = NULL WHERE id = ${groupPromo.id}`],
+    ["FLAT_PER_TICKET with valuePaise = 0 is rejected", "PromoCode_flat_per_ticket_value",
+      () => prisma.$executeRaw`UPDATE "PromoCode" SET "valuePaise" = 0 WHERE id = ${groupPromo.id}`],
+    ["FLAT_PER_TICKET with negative valuePaise is rejected", "PromoCode_flat_per_ticket_value",
+      () => prisma.$executeRaw`UPDATE "PromoCode" SET "valuePaise" = -100 WHERE id = ${groupPromo.id}`],
+    ["FLAT_PER_TICKET with a stray valueBps is rejected", "PromoCode_flat_per_ticket_value",
+      () => prisma.$executeRaw`UPDATE "PromoCode" SET "valueBps" = 1000 WHERE id = ${groupPromo.id}`],
+  ];
+  for (const [name, constraint, run] of promoRefusals) {
+    try {
+      await run();
+      check(name, false, "UPDATE succeeded — constraint is NOT enforcing");
+    } catch (e) {
+      check(name, new RegExp(constraint).test(e.message), e.message.split("\n")[0]);
+    }
+  }
+
+  // 10i. FLAT and PERCENT are untouched: FLAT is still "once per order" and neither is
+  //      constrained by the new CHECK.
+  await prisma.promoCode.create({
+    data: { orgId: org.id, eventId: event.id, code: `${tag}-FLAT`.toUpperCase(), type: "FLAT", valuePaise: 10_000 },
+  });
+  await prisma.promoCode.create({
+    data: { orgId: org.id, eventId: event.id, code: `${tag}-PCT`.toUpperCase(), type: "PERCENT", valueBps: 1_000 },
+  });
+  check("FLAT and PERCENT codes are unaffected", true, "both accepted with minQuantity NULL");
 
   // 11. the indexes the crons actually query on. Adding an index is cheap; discovering a
   //     missing one from a sequential scan on a 500k-row table at 3am is not.
