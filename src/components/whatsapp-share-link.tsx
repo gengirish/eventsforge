@@ -39,6 +39,7 @@ export function WhatsappShareLink({
   when,
   place,
   tickets,
+  groupUrl,
   phone,
   label = "Send to WhatsApp",
   ariaLabel,
@@ -64,6 +65,7 @@ export function WhatsappShareLink({
       eventTitle,
       when,
       place,
+      groupUrl,
       tickets: tickets.map((t) => ({
         attendeeName: t.attendeeName,
         tierName: t.tierName,

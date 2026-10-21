@@ -1,0 +1,11 @@
+-- Attendee group link: a URL shown only to confirmed ticket holders.
+--
+-- Built for community organizers who used to paste a WhatsApp group invite into a public chat
+-- alongside their UPI id. Delivering it with the ticket means the link reaches exactly the
+-- people whose payment was confirmed, and nobody who merely opened the event page.
+--
+-- Same exposure class as "onlineUrl": rendered on /t/[token], in the ticket email and in the
+-- organizer's WhatsApp forward, never on /e/[slug].
+--
+-- Nullable with no default: every existing event keeps behaving exactly as it does today.
+ALTER TABLE "Event" ADD COLUMN "attendeeGroupUrl" TEXT;

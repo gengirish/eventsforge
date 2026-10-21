@@ -95,6 +95,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
           isOnline: true,
           venueName: true,
           city: true,
+          attendeeGroupUrl: true,
         },
       },
       tickets: {
@@ -144,6 +145,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
         order.event.timezone
       ),
       place: shareVenueLine(order.event),
+      groupUrl: order.event.attendeeGroupUrl,
       buyer: { name: order.buyerName, phone: order.buyerPhone },
       tickets: order.tickets.map((t) => ({
         id: t.id,

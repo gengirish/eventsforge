@@ -89,6 +89,10 @@ export type TicketShareSubject = {
   /** Venue name, or "Online". Already resolved; this module does no lookups. */
   place?: string | null;
   tickets: ShareTicket[];
+  /** `Event.attendeeGroupUrl`, or null. Ticket holders only — every caller of this module is
+   *  already addressing a holder (their own chat, or the organizer forwarding to them), which is
+   *  the only reason it may ride along. Never pass it from a pre-payment surface. */
+  groupUrl?: string | null;
 };
 
 /**
@@ -137,6 +141,11 @@ export function whatsappShareText(subject: TicketShareSubject): string | null {
   }
 
   lines.push("", "Open the link to show the entry code at the door.");
+  // After the instruction, not before it: the ticket is what this message is for, and the group
+  // is the follow-up. Its own paragraph so WhatsApp previews it as a separate link.
+  if (subject.groupUrl?.trim()) {
+    lines.push("", "Join the attendees' group:", subject.groupUrl.trim());
+  }
   return lines.join("\n");
 }
 

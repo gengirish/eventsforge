@@ -106,6 +106,9 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         pincode: true,
         latitude: true,
         longitude: true,
+        // Ticket holders only — and every recipient of this email is one, which is the only
+        // reason it may be read here. See the schema note on `Event.attendeeGroupUrl`.
+        attendeeGroupUrl: true,
       },
     });
     if (!event) return { ok: false, error: "Event not found" };
@@ -330,6 +333,11 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         ),
         ``,
         ...qrLines,
+        // After the QR instructions: getting in is what this email is for, the group is the
+        // follow-up. Absent entirely when the organizer set no link.
+        ...(event.attendeeGroupUrl
+          ? [``, `Join the attendees' group for updates:`, `  ${event.attendeeGroupUrl}`]
+          : []),
         ``,
         `Keep these links private; each one is a ticket.`,
         ...(resendNotice ? [``, resendNotice] : []),
@@ -344,6 +352,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         when,
         where,
         directionsUrl,
+        groupUrl: event.attendeeGroupUrl,
         reference: ctx.reference,
         totalPaise: group.isBuyer ? ctx.totalPaise : 0,
         links,
@@ -669,6 +678,8 @@ function renderHtml(v: {
   where: string;
   /** null for an online event, or one with nothing locatable — omit the row entirely then. */
   directionsUrl: string | null;
+  /** `Event.attendeeGroupUrl`, or null — omit the block entirely then. */
+  groupUrl: string | null;
   reference: string;
   totalPaise: number;
   links: {
@@ -821,6 +832,11 @@ function renderHtml(v: {
         private; the link is the ticket.`
         }
       </p>
+      ${
+        v.groupUrl
+          ? `<p style="margin:16px 0 0;padding:12px 14px;background:#0a0b1e;border:1px solid #23263a;border-radius:10px;font:400 13px/1.6 ${FONT};color:#a8b0c0;">The organizer has a group for ticket holders. <a href="${esc(v.groupUrl)}" style="color:#a685ff;font-weight:700;">Join the attendees&rsquo; group</a> for updates — please keep the link to yourself.</p>`
+          : ""
+      }
       ${v.resendNotice ? `<p style="margin:16px 0 0;padding:12px 14px;background:#0a0b1e;border:1px solid #23263a;border-radius:10px;font:400 13px/1.6 ${FONT};color:#a8b0c0;">${esc(v.resendNotice)}</p>` : ""}`;
 
   return emailShell({

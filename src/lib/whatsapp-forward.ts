@@ -84,6 +84,9 @@ export type ForwardInput = {
   when: string | null;
   /** `shareVenueLine()`'s output, or null. */
   place: string | null;
+  /** `Event.attendeeGroupUrl`, or null. Every ticket message carries it — each target is a
+   *  current holder, which is exactly who the link is for. */
+  groupUrl?: string | null;
   buyer: { name: string; phone: string | null };
   tickets: readonly ForwardTicket[];
 };
@@ -93,6 +96,7 @@ export function buildOrderForwards({
   eventTitle,
   when,
   place,
+  groupUrl = null,
   buyer,
   tickets,
 }: ForwardInput): ForwardTarget[] {
@@ -108,6 +112,7 @@ export function buildOrderForwards({
         eventTitle,
         when,
         place,
+        groupUrl,
         tickets: held.map((t) => ({
           attendeeName: t.attendeeName,
           tierName: t.tierName,

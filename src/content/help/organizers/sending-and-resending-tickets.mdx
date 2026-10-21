@@ -1,4 +1,4 @@
-{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/order-table.tsx */}
+{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/event-form.tsx, src/app/t/[token]/page.tsx */}
 
 A ticket is delivered by email as soon as an order is paid. When that does not land, the delivery
 card on the order page is where you fix it.
@@ -69,6 +69,25 @@ chat.
 **Forward myself** now sits on both the order page and each paid row in the
 <HelpLink to="organizers/reading-the-orders-list" label="orders list" />, so a delivery backlog can
 be worked from the list without opening every order.
+
+## Sending people to your group
+
+If you run a WhatsApp (or Telegram) group for attendees, paste its invite link into **Attendee
+group link** in the event's details and save. From then on every confirmed ticket holder gets it
+automatically — as a **Join the attendees' group** link in their ticket email, a button on their
+ticket page, and a line at the end of your **Forward myself** message.
+
+It never appears on the public event page, so somebody who has only looked at the event cannot use
+it to join without paying. A refunded or voided ticket stops showing it too.
+
+<Callout tone="note" title="Nobody is added to the group for them">
+WhatsApp does not let an outside service add people to a group. Each attendee taps the link and
+joins themselves. For a group that should stay closed, turn on **Approve new participants** in
+the group's own settings in WhatsApp.
+</Callout>
+
+An email that already went out before you added the link does not have it. **Send ticket email**
+on that order sends a fresh copy that does.
 
 ## When an email keeps failing
 

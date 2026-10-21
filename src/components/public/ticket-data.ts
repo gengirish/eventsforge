@@ -54,6 +54,9 @@ export type WalletTicket = {
     cancelled: boolean;
     /** `Event.transfersEnabled`. False hides the hand-over offer — see `transferDisabledReason`. */
     transfersEnabled: boolean;
+    /** `Event.attendeeGroupUrl`. Ticket holders only, like `onlineUrl`, and withheld the same way
+     *  once the ticket is no longer `ISSUED`. */
+    attendeeGroupUrl: string | null;
   };
   org: {
     name: string;
@@ -93,6 +96,7 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
           startsAt: true,
           endsAt: true,
           transfersEnabled: true,
+          attendeeGroupUrl: true,
           timezone: true,
           isOnline: true,
           onlineUrl: true,
@@ -142,6 +146,9 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
       // it, and hiding it would look like the ticket vanished.
       cancelled: row.event.status === "CANCELLED",
       transfersEnabled: row.event.transfersEnabled,
+      // Same rule as `onlineUrl` above: a refunded or voided ticket must not keep working as a
+      // way into the attendees' group.
+      attendeeGroupUrl: row.status === "ISSUED" ? row.event.attendeeGroupUrl : null,
     },
     org: row.org,
   };

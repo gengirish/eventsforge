@@ -40,6 +40,7 @@ under `src/`:
 | Tier groups | `TicketType.groupName` / `groupSortOrder`, grouped `tier-picker.tsx` |
 | Field semantics | `RegistrationField.semantic` (`FieldSemantic`), advisory only |
 | Transfer switch | `Event.transfersEnabled`, guarded in `initiateTransfer()` |
+| Attendee group link | `Event.attendeeGroupUrl` — ticket holders only: `/t/[token]`, ticket email, WhatsApp forward; never `/e/[slug]` |
 | Registration deadline | `Event.registrationClosesAt`, guarded in `takeHold()` |
 | Age floors | `TicketType.minAgeYears`, checked in `validateSubmission()` |
 | Approximate option caps | `RegistrationField.optionLimits`, counted at validation |

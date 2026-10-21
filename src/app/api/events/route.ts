@@ -96,6 +96,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         paymentMode: input.paymentMode ?? org.defaultPaymentMode,
         // Absent leaves the column default (true) — every event before this field existed.
         transfersEnabled: input.transfersEnabled ?? undefined,
+        attendeeGroupUrl: nullable(input.attendeeGroupUrl),
         registrationClosesAt: input.registrationClosesAt
           ? new Date(input.registrationClosesAt)
           : null,
