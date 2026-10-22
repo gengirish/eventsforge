@@ -364,6 +364,22 @@ const eventBase = {
    */
   transfersEnabled: z.boolean().optional(),
   /**
+   * `Event.attendeeGroupUrl` — ticket holders only, see the schema note. **https only**, unlike
+   * `optionalUrl`: this is printed as a button in an email and on a page a holder trusts, and a
+   * plain-http invite is one a network in between can rewrite. Every real group-invite host
+   * (WhatsApp, Telegram, Signal) serves https.
+   */
+  attendeeGroupUrl: z
+    .union([
+      z
+        .url()
+        .max(2048, "That URL is too long")
+        .refine((v) => /^https:\/\//i.test(v), "Use an https:// link"),
+      z.literal(""),
+    ])
+    .optional()
+    .nullable(),
+  /**
    * Event-wide sales cutoff. Refused if it falls after `endsAt` — `takeHold()` stops selling at
    * `endsAt` regardless, so a deadline past that point is a control that does nothing, and a
    * control that does nothing is worse than no control: the organizer believes registration is

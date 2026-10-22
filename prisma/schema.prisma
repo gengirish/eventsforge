@@ -444,6 +444,18 @@ model Event {
   /// new offers.
   transfersEnabled Boolean @default(true)
 
+  /// A link only confirmed attendees should see — in practice a WhatsApp group invite
+  /// (`https://chat.whatsapp.com/…`), but any https URL is accepted, so a Telegram or Signal
+  /// group works the same way.
+  ///
+  /// Same exposure class as `onlineUrl`: **ticket holders only**. It is rendered on
+  /// `/t/[token]` (where the bearer token is the authorization), in the ticket email, and in the
+  /// organizer's WhatsApp forward — and never on `/e/[slug]`, whose `PublicEvent` deliberately
+  /// has no such field. A group invite link admits whoever holds it, so putting it on the public
+  /// page would let anybody join without buying. Withheld from a ticket that is no longer
+  /// `ISSUED`, for the reason `onlineUrl` is.
+  attendeeGroupUrl String?
+
   /// Event-wide sales cutoff, independent of `endsAt`. A race that runs on the 27th may close
   /// entries on the 1st.
   ///

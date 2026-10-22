@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import QRCode from "qrcode";
-import { CalendarDays, CircleCheck, Clock, MapPin, Video } from "lucide-react";
+import { CalendarDays, CircleCheck, Clock, MapPin, UsersRound, Video } from "lucide-react";
 import { brandStyle } from "@/components/brand";
 import {
   formatDayBlock,
@@ -23,6 +23,7 @@ import { getCity } from "@/lib/constants";
 import { renderLabelledQrDataUri } from "@/lib/qr-label";
 import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
 import { HelpLink } from "@/components/help/help-link";
+import { Button } from "@/components/ui/button";
 
 /**
  * `/t/[token]` — the attendee's ticket. BLUEPRINT.md §2, §4.3.
@@ -222,6 +223,7 @@ export default async function TicketPage({ params }: Props) {
                     ticket.event.timezone
                   )}
                   place={shareVenueLine(ticket.event)}
+                  groupUrl={ticket.event.attendeeGroupUrl}
                   tickets={[
                     {
                       attendeeName: ticket.attendeeName,
@@ -255,6 +257,10 @@ export default async function TicketPage({ params }: Props) {
             />
           </dl>
         </div>
+
+        {valid && ticket.event.attendeeGroupUrl ? (
+          <AttendeeGroup url={ticket.event.attendeeGroupUrl} />
+        ) : null}
 
         <Where ticket={ticket} />
 
@@ -369,6 +375,33 @@ function Banner({
         <p className="text-[var(--ink-muted)]">{children}</p>
       </div>
     </div>
+  );
+}
+
+/**
+ * `Event.attendeeGroupUrl` — the organizer's group invite. Like the joining link in `Where`, this
+ * is one of the only places it is rendered (with the ticket email and the WhatsApp forward):
+ * `PublicEvent` has no such field, so it cannot leak from `/e/[slug]`, and here the bearer token
+ * is the authorization. `loadWalletTicket()` already nulls it for a ticket that is not `ISSUED`;
+ * the caller also hides it for a cancelled event, matching the share button.
+ */
+function AttendeeGroup({ url }: { url: string }) {
+  return (
+    <section className="space-y-3 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface)] p-5">
+      <h2 className="label-caps flex items-center gap-2 text-[var(--ink-muted)]">
+        <UsersRound aria-hidden="true" className="size-4" />
+        Attendees&rsquo; group
+      </h2>
+      <p className="text-sm text-[var(--ink-muted)]">
+        The organizer shares updates with ticket holders here. This link is for you — please do
+        not forward it.
+      </p>
+      <Button asChild size="sm">
+        <a href={url} rel="noopener noreferrer" target="_blank">
+          Join the group
+        </a>
+      </Button>
+    </section>
   );
 }
 

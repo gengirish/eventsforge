@@ -61,6 +61,7 @@ const state = vi.hoisted(() => ({
     pincode: null as string | null,
     latitude: null as number | null,
     longitude: null as number | null,
+    attendeeGroupUrl: null as string | null,
     isOnline: false,
   },
 }));
@@ -79,6 +80,7 @@ function defaultEvent() {
     pincode: null as string | null,
     latitude: null as number | null,
     longitude: null as number | null,
+    attendeeGroupUrl: null as string | null,
     isOnline: false,
   };
 }
@@ -652,5 +654,61 @@ describe("deliverOrder — Get directions", () => {
     expect(sent.html).not.toContain("destination=");
     // The plain "Where: Venue to be announced" line still ships — only the link is missing.
     expect(sent.text).toContain("Where: Venue to be announced");
+  });
+});
+
+describe("deliverOrder — the attendees' group link", () => {
+  const GROUP = "https://chat.whatsapp.com/AbCdEfGh123?x=1&y=2";
+
+  beforeEach(() => {
+    state.captured = [];
+    state.tickets = [
+      {
+        id: "tkt_1",
+        token: "tok_abcdefghijklmnop",
+        code: "EF-TEST01-01",
+        attendeeName: "Asha Menon",
+        attendeeEmail: "asha@example.com",
+        ticketType: { name: "Registration Event" },
+        transfers: [],
+      },
+    ];
+    process.env.NEXT_PUBLIC_APP_URL = "https://eventsforge.example.com";
+    state.event = defaultEvent();
+  });
+
+  it("puts the link in both parts when the organizer set one", async () => {
+    state.event = { ...defaultEvent(), attendeeGroupUrl: GROUP };
+
+    const sent = await deliver(null);
+
+    expect(sent.text).toContain(GROUP);
+    // Escaped in the attribute like every other href in this email — an unescaped `&` is how an
+    // organizer-typed URL would break out of it.
+    expect(sent.html).toContain(`href="${GROUP.replace("&", "&amp;")}"`);
+    expect(sent.html).toContain("Join the attendees");
+  });
+
+  it("prints nothing about a group when there is no link", async () => {
+    const sent = await deliver(null);
+
+    expect(sent.text).not.toContain("attendees' group");
+    expect(sent.html).not.toContain("Join the attendees");
+  });
+
+  it("reaches a new holder too, since they are the one attending", async () => {
+    state.event = { ...defaultEvent(), attendeeGroupUrl: GROUP };
+    state.tickets = [
+      {
+        ...state.tickets[0],
+        attendeeName: "Ravi Kumar",
+        attendeeEmail: "ravi@example.com",
+        transfers: [{ id: "tr_1" }],
+      },
+    ];
+
+    const sent = await deliver(null);
+
+    expect(sent.text).toContain(GROUP);
   });
 });

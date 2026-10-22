@@ -173,3 +173,25 @@ describe("whatsappClaimRejectedText", () => {
     expect(text).not.toContain("http");
   });
 });
+
+describe("whatsappShareText — attendees' group link", () => {
+  const GROUP = "https://chat.whatsapp.com/AbCdEfGh123";
+
+  it("appends the group link after the ticket instructions", () => {
+    const text = whatsappShareText(subject({ groupUrl: GROUP }))!;
+    expect(text).toContain(GROUP);
+    expect(text.indexOf(GROUP)).toBeGreaterThan(text.indexOf("Open the link to show"));
+  });
+
+  it("says nothing about a group when there is none", () => {
+    for (const groupUrl of [undefined, null, "", "   "]) {
+      expect(whatsappShareText(subject({ groupUrl }))).not.toContain("group");
+    }
+  });
+
+  it("survives the URL round trip intact, query string and all", () => {
+    const withQuery = `${GROUP}?a=1&b=2`;
+    const href = whatsappTicketShareUrl(subject({ groupUrl: withQuery }))!;
+    expect(decodeURIComponent(href.split("text=")[1])).toContain(withQuery);
+  });
+});

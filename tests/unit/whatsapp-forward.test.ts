@@ -30,12 +30,17 @@ const ticket = (over: Partial<ForwardTicket> = {}): ForwardTicket => ({
   ...over,
 });
 
-const build = (tickets: ForwardTicket[], buyerPhone: string | null = "+919876543210") =>
+const build = (
+  tickets: ForwardTicket[],
+  buyerPhone: string | null = "+919876543210",
+  groupUrl: string | null = null
+) =>
   buildOrderForwards({
     base: BASE,
     eventTitle: "Hyderabad JS Meetup",
     when: "05/09/2026, 09:30 – 17:00 IST",
     place: "University of Hyderabad, Hyderabad",
+    groupUrl,
     buyer: { name: "Ravi Kumar", phone: buyerPhone },
     tickets,
   });
@@ -257,5 +262,34 @@ describe("buildOrderStatusForward", () => {
     );
     expect(target.href.split("?")[1].split("&")).toHaveLength(1);
     expect(body(target.href)).toContain("Rock & Roll Night");
+  });
+});
+
+describe("buildOrderForwards — attendees' group link", () => {
+  const GROUP = "https://chat.whatsapp.com/AbCdEfGh123";
+
+  it("carries the group link to every current holder, the new one included", () => {
+    const targets = build(
+      [
+        ticket(),
+        ticket({
+          id: "t2",
+          code: "HJS-02",
+          token: "tok_two",
+          attendeeName: "Meera Iyer",
+          attendeePhone: "+919800000002",
+          transferred: true,
+        }),
+      ],
+      "+919876543210",
+      GROUP
+    );
+    expect(targets).toHaveLength(2);
+    for (const t of targets) expect(body(t.href)).toContain(GROUP);
+  });
+
+  it("leaves the message unchanged when the event has no link", () => {
+    const [target] = build([ticket()]);
+    expect(body(target.href)).not.toContain("group");
   });
 });

@@ -179,3 +179,25 @@ describe("TIER_ORDER_BY", () => {
     expect(keys).not.toContain("createdAt");
   });
 });
+
+describe("attendeeGroupUrl", () => {
+  it("is optional, so an untouched event has no group link", () => {
+    expect(eventCreateSchema.safeParse(BASE).success).toBe(true);
+  });
+
+  it("accepts an https invite, and an empty string to clear it", () => {
+    for (const value of ["https://chat.whatsapp.com/AbCdEfGh123", "", null]) {
+      expect(eventUpdateSchema.safeParse({ attendeeGroupUrl: value }).success).toBe(true);
+    }
+  });
+
+  it("refuses anything that is not https — the link is printed as a button holders trust", () => {
+    for (const value of [
+      "http://chat.whatsapp.com/AbCdEfGh123",
+      "javascript:alert(1)",
+      "chat.whatsapp.com/AbCdEfGh123",
+    ]) {
+      expect(eventUpdateSchema.safeParse({ attendeeGroupUrl: value }).success).toBe(false);
+    }
+  });
+});

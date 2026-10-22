@@ -250,6 +250,9 @@ export type EventDto = EventListItemDto & {
   scannerPinSetAt: string | null;
   /** Whether holders may hand a ticket on. Enforced in `initiateTransfer()`, not in a route. */
   transfersEnabled: boolean;
+  /** Ticket-holder-only group link (`Event.attendeeGroupUrl`). Safe here: this DTO is only ever
+   * served to MANAGER+ on the event's own org. Never add it to a public shape. */
+  attendeeGroupUrl: string | null;
   /** Event-wide sales cutoff, or `null` for none. Enforced inside `takeHold()`. */
   registrationClosesAt: string | null;
   cancelledAt: string | null;
@@ -297,6 +300,7 @@ export function toEventDto(
     hasScannerPin: Boolean(event.scannerPinHash),
     scannerPinSetAt: isoOrNull(event.scannerPinSetAt),
     transfersEnabled: event.transfersEnabled,
+    attendeeGroupUrl: event.attendeeGroupUrl,
     registrationClosesAt: isoOrNull(event.registrationClosesAt),
     cancelledAt: isoOrNull(event.cancelledAt),
     updatedAt: iso(event.updatedAt),

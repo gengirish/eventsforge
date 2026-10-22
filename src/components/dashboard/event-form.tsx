@@ -61,6 +61,7 @@ type Draft = {
   endsAt: string;
   registrationClosesAt: string;
   transfersEnabled: boolean;
+  attendeeGroupUrl: string;
   paymentMode: PaymentMode;
 };
 
@@ -86,6 +87,7 @@ function draftFrom(event: EventWithPaymentMode): Draft {
       ? isoToZonedInput(event.registrationClosesAt, timezone)
       : "",
     transfersEnabled: event.transfersEnabled,
+    attendeeGroupUrl: event.attendeeGroupUrl ?? "",
     paymentMode: event.paymentMode,
   };
 }
@@ -175,6 +177,8 @@ export function EventForm({
         ? zonedInputToIso(draft.registrationClosesAt, draft.timezone)
         : null,
       transfersEnabled: draft.transfersEnabled,
+      // Empty clears it — the route maps "" to null, same as every optional text field here.
+      attendeeGroupUrl: draft.attendeeGroupUrl.trim(),
       paymentMode: draft.paymentMode,
     };
 
@@ -457,6 +461,30 @@ export function EventForm({
               </span>
             </span>
           </label>
+
+          {/*
+            Ticket holders only — see `Event.attendeeGroupUrl`. The hint says where it appears
+            *and* where it does not, because the organizer's real worry is the second half: a
+            group invite on the public page lets anybody join without paying.
+          */}
+          <Field
+            id="event-attendee-group-url"
+            label="Attendee group link"
+            hint="Optional. A WhatsApp (or Telegram) group invite. Shown only to confirmed ticket holders — in their ticket email and on their ticket page — never on the public event page."
+            error={fieldErrors.attendeeGroupUrl}
+          >
+            <Input
+              {...fieldA11y("event-attendee-group-url", true, fieldErrors.attendeeGroupUrl)}
+              type="url"
+              inputMode="url"
+              value={draft.attendeeGroupUrl}
+              onChange={(e) => set("attendeeGroupUrl", e.target.value)}
+              placeholder="https://chat.whatsapp.com/…"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+            />
+          </Field>
 
           <Field
             id="event-payment-mode"
