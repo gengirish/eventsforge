@@ -33,13 +33,8 @@ export type DuplicateEventResult =
   | { ok: true; eventId: string }
   | { ok: false; code: "NOT_FOUND" | "INVALID_INPUT" | "SLUG_EXHAUSTED"; error: string };
 
-/**
- * A column of `Event`, or one that lives on another branch's schema and may not be in this
- * checkout's generated client yet. Typed as a union with `keyof Event` rather than `string`, so
- * a typo in the list below is still a compile error; the one literal is the column we know is
- * coming. Drop it from the union once the column is in every branch.
- */
-type EventColumn = keyof Event | "attendeeGroupUrl";
+/** Typed against `Event`, so a typo in the list below is a compile error rather than a no-op. */
+type EventColumn = keyof Event;
 
 /**
  * Event columns that are NOT copied. This is a **denylist on purpose**: a column added to
