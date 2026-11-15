@@ -436,7 +436,12 @@ test("a failed tier call lands on the event page with the reason, never stranded
   await expect(page).toHaveURL(/\/dashboard\/events\/(?!new\b)[a-z0-9]+\?setup=tier$/i, {
     timeout: 60_000,
   });
-  await expect(page.getByText(/Injected tier failure/)).toBeVisible();
+  // Scoped to the standing notice: the toast repeats the reason for a few seconds, so a
+  // page-wide match is two elements whenever the toast has not yet timed out.
+  const notice = page
+    .getByRole("alert")
+    .filter({ hasText: "Your event was created, but one step did not finish" });
+  await expect(notice).toContainText(/Injected tier failure/);
 
   // Landed exactly where the fix is: the tier editor and the publish toggle are both on this
   // page, and the panel names the missing piece rather than leaving it to be discovered.

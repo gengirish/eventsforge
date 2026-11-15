@@ -170,6 +170,20 @@ if (e2eDbHost && !E2E_LOOPBACK_DB_HOSTS.has(e2eDbHost) && process.env.E2E_ALLOW_
   );
 }
 
+/*
+ * One ticket signing secret for both sides. The dev server verifies QR payloads with it, and
+ * the specs sign their own with `signQr()` (tests/e2e/helpers.ts), which reads process.env.
+ * The server used to get `.env.local`'s value or the default while the specs read the shell's,
+ * so any shell that set TICKET_SIGNING_SECRET (CI does) signed with one key and verified with
+ * another: BAD_SIGNATURE at the door and a manifest digest that prefixed nothing. Publishing the
+ * resolved value to process.env here reaches the workers, which inherit this process's env.
+ */
+const E2E_TICKET_SIGNING_SECRET =
+  localEnv.TICKET_SIGNING_SECRET ||
+  process.env.TICKET_SIGNING_SECRET ||
+  "e2e_ticket_signing_secret";
+process.env.TICKET_SIGNING_SECRET = E2E_TICKET_SIGNING_SECRET;
+
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: true,
@@ -199,8 +213,7 @@ export default defineConfig({
       NEXT_PUBLIC_E2E_BYPASS: "1",
       // Fixed, never the real one: the specs sign payloads with this exact value.
       RAZORPAY_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET,
-      TICKET_SIGNING_SECRET:
-        localEnv.TICKET_SIGNING_SECRET || "e2e_ticket_signing_secret",
+      TICKET_SIGNING_SECRET: E2E_TICKET_SIGNING_SECRET,
     },
   },
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],

@@ -374,13 +374,21 @@ test.describe("the builder screen", () => {
      * therefore could never match; the spec had never been executed, so nothing said so until
      * 2026-08-31. The exactness is kept rather than dropped, because a loose match here would
      * pass against a form that had lost its required marking entirely.
+     *
+     * By role and accessible name, not `getByLabel`: Playwright's label text keeps the
+     * `aria-hidden` asterisk ("Question* (required)"), so `getByLabel` with `exact` never
+     * matched. The accessible name drops it, which is what a screen reader announces.
      */
-    await form.getByLabel("Question (required)", { exact: true }).fill("Emergency contact");
+    await form
+      .getByRole("textbox", { name: "Question (required)", exact: true })
+      .fill("Emergency contact");
     await form.getByLabel("Answer type").selectOption("PHONE");
     await form.getByLabel("Ask this").selectOption("PER_TICKET");
     await form.getByRole("button", { name: "Add question" }).click();
 
-    await expect(page.getByText("Emergency contact")).toBeVisible();
+    // The row on the question list, by its own Edit button. A page-wide text match is two
+    // elements since the comp-invite panel started rendering every live question as a field.
+    await expect(page.getByRole("button", { name: "Edit Emergency contact" })).toBeVisible();
     // Every control is reachable by its label — the same property `event-composer.spec.ts`
     // asserts, and the thing standing between this form and one nobody can fill in with a
     // keyboard. Reaching them by `getByLabel` above is that assertion.
