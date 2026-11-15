@@ -3,6 +3,8 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { stashSetupDetail } from "@/components/dashboard/setup-notice";
+import type { SetupKind } from "@/components/dashboard/setup-kind";
 import { CreditCard, FileText, Loader2, MapPin, Tag, Ticket, Users } from "lucide-react";
 import type { EventCategory, PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
@@ -166,6 +168,18 @@ function splitInstant(iso: string, timezone: string): { date: string; time: stri
 function joinDateTime(date: string, time: string): string {
   if (!date || !time) return "";
   return `${date}T${time.slice(0, 5)}`;
+}
+
+/**
+ * Where a half-finished create lands. A toast alone is not enough: it times out in a few
+ * seconds, and what the organizer is left with is an event page showing "No ticket types yet"
+ * and no hint that they just tried to make one. Which step failed rides in `?setup=` as an
+ * enum and the event page renders server-owned copy for it. The raw API error goes to
+ * `sessionStorage` instead of the URL, because a URL is forgeable by anyone who knows the id.
+ */
+function setupFailureHref(eventId: string, kind: SetupKind, reason: string): string {
+  stashSetupDetail(eventId, kind, reason);
+  return `/dashboard/events/${eventId}?setup=${kind}`;
 }
 
 export function EventComposer({
@@ -375,8 +389,9 @@ export function EventComposer({
     // ── 2. Its first ticket type. From here the event exists, so every failure navigates. ───
     const tier = await api.post<TierDto>(`/api/events/${eventId}/tiers`, parsedTier.data);
     if (!tier.ok) {
-      toast.error(`Event created, but the ticket type did not save: ${tier.error}`);
-      router.push(`/dashboard/events/${eventId}`);
+      const reason = `The ticket type did not save: ${tier.error}`;
+      toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
+      router.push(setupFailureHref(eventId, "tier", tier.error));
       return;
     }
 
@@ -386,8 +401,9 @@ export function EventComposer({
         status: "PUBLISHED",
       });
       if (!published.ok) {
-        toast.error(`Event created, but publishing failed: ${published.error}`);
-        router.push(`/dashboard/events/${eventId}`);
+        const reason = `Publishing failed: ${published.error}`;
+        toast.error(`Event created, but ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`);
+        router.push(setupFailureHref(eventId, "publish", published.error));
         return;
       }
       toast.success("Event published");

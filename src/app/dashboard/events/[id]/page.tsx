@@ -7,12 +7,15 @@ import {
   loadEventPromos,
 } from "@/components/dashboard/data";
 import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
+import { DuplicateEvent } from "@/components/dashboard/duplicate-event";
 import { EventDangerZone } from "@/components/dashboard/event-danger-zone";
 import { EventForm } from "@/components/dashboard/event-form";
 import { FieldEditor } from "@/components/dashboard/field-editor";
 import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
+import { SetupNotice } from "@/components/dashboard/setup-notice";
+import { parseSetupKind } from "@/components/dashboard/setup-kind";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
 import { TierEditor } from "@/components/dashboard/tier-editor";
 import {
@@ -27,7 +30,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import Link from "next/link";
 import { Users } from "lucide-react";
 
-type Props = { params: Promise<{ id: string }> };
+type Props = {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+};
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const state = await loadDashboard();
@@ -43,7 +49,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
  * An id belonging to another organization does not match `orgId: session.orgId` and 404s,
  * rather than 403ing and thereby confirming the record exists.
  */
-export default async function EventPage({ params }: Props) {
+export default async function EventPage({ params, searchParams }: Props) {
   const state = await loadDashboard();
   if (state.kind !== "ready") return null;
 
@@ -64,6 +70,9 @@ export default async function EventPage({ params }: Props) {
     loadEventPromos(state.session, event.id),
     loadEventFields(state.session, event.id),
   ]);
+
+  // An enum, never text: any other value is ignored (see setup-notice.tsx).
+  const setupKind = parseSetupKind((await searchParams).setup);
 
   const activeTiers = event.tiers.filter((t) => t.archivedAt === null);
   const sold = event.tiers.reduce((n, t) => n + t.quantitySold, 0);
@@ -86,10 +95,19 @@ export default async function EventPage({ params }: Props) {
                 Attendees
               </Link>
             </Button>
+            <DuplicateEvent event={event} />
             <PublishToggle event={event} />
           </div>
         }
       />
+
+      {setupKind ? (
+        <SetupNotice
+          eventId={event.id}
+          kind={setupKind}
+          resolved={setupKind === "tier" ? activeTiers.length > 0 : event.status !== "DRAFT"}
+        />
+      ) : null}
 
       {event.status === "DRAFT" && activeTiers.length === 0 ? (
         <ErrorPanel

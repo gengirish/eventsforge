@@ -871,11 +871,17 @@ export async function createPendingOrder(
 
   let promo: { id: string; code: string; discountPaise: number } | null = null;
   if (input.promoCode && input.promoCode.trim()) {
+    // The SAME `lines` go to both the quote and the recompute below: the promo engine derives
+    // the `minQuantity` gate (`countPaidTickets()`) and the per-line-capped `FLAT_PER_TICKET`
+    // discount from them, so the two can never be measured against different carts. Paid tiers
+    // only, like the flat platform fee — `gross.paidTicketCount` applies the same rule, but the
+    // promo engine owns its definition.
     const quoted = await validatePromoCode({
       orgId: event.orgId,
       eventId: event.id,
       code: input.promoCode,
       subtotalPaise: gross.subtotalPaise,
+      lines,
       now,
     });
     if (!quoted.ok) {
@@ -891,7 +897,9 @@ export async function createPendingOrder(
       code: quoted.promo.code,
       // Recomputed from the pure function rather than trusted from the quote, so the number
       // written to the order is derived from the same code path a test can exercise directly.
-      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise),
+      // Whatever the type, the result is one number that `computeOrderMoney()` clamps and
+      // `discountPaise` stores; nothing after this line knows or asks which kind of code it was.
+      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise, lines),
     };
   }
 

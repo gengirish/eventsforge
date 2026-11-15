@@ -60,11 +60,16 @@ async function findOwnedEvent(eventId: string, orgId: string) {
  * `computeDiscountPaise()` switches on `type` and finds the value in the other column.
  */
 function effectiveValueIsSet(
-  type: "PERCENT" | "FLAT",
+  type: "PERCENT" | "FLAT" | "FLAT_PER_TICKET",
   valueBps: number | null,
   valuePaise: number | null
 ): boolean {
   return type === "PERCENT" ? valueBps != null : valuePaise != null;
+}
+
+/** The types that read `valuePaise` rather than `valueBps`. */
+function usesPaise(type: "PERCENT" | "FLAT" | "FLAT_PER_TICKET"): boolean {
+  return type === "FLAT" || type === "FLAT_PER_TICKET";
 }
 
 export const GET = withApiErrors(async (_req: NextRequest, ctx: Ctx): Promise<Response> => {
@@ -110,7 +115,10 @@ export const POST = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Re
         // number in the other one, and `computeDiscountPaise()` reads whichever the type names
         // — so a later type flip would silently resurrect a value nobody re-approved.
         valueBps: input.type === "PERCENT" ? (input.valueBps ?? null) : null,
-        valuePaise: input.type === "FLAT" ? (input.valuePaise ?? null) : null,
+        // FLAT and FLAT_PER_TICKET both read `valuePaise` (once per order / x ticket count).
+        // `PromoCode_flat_per_ticket_value` rejects a FLAT_PER_TICKET row without it.
+        valuePaise: usesPaise(input.type) ? (input.valuePaise ?? null) : null,
+        minQuantity: input.minQuantity ?? null,
         maxRedemptions: input.maxRedemptions ?? null,
         startsAt: input.startsAt ? new Date(input.startsAt) : null,
         endsAt: input.endsAt ? new Date(input.endsAt) : null,
@@ -160,9 +168,15 @@ export const PATCH = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<R
     return apiError(
       type === "PERCENT"
         ? "Set a percentage before switching this code to percent"
-        : "Set an amount before switching this code to flat",
+        : "Set an amount before switching this code to a flat or per-ticket discount",
       400
     );
+  }
+
+  // The schema only sees the body; a type switch onto FLAT_PER_TICKET over a stored FLAT 0 only
+  // shows up in the merged state, and the DB CHECK would answer it with a 500.
+  if (type === "FLAT_PER_TICKET" && (valuePaise ?? 0) < 1) {
+    return apiError("A per-ticket discount must be at least 1 paise", 400);
   }
 
   try {
@@ -176,7 +190,9 @@ export const PATCH = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<R
         // switched PERCENT → FLAT gets its stale `valueBps` cleared here rather than left to
         // reappear on a future switch back.
         valueBps: type === "PERCENT" ? (valueBps ?? null) : null,
-        valuePaise: type === "FLAT" ? (valuePaise ?? null) : null,
+        valuePaise: usesPaise(type) ? (valuePaise ?? null) : null,
+        // `null` clears the minimum, `undefined` leaves it alone.
+        minQuantity: input.minQuantity,
         /*
          * Lowering the cap below the count already redeemed is allowed, and does not need a
          * guard: `redeemPromoCode()`'s `redemptions < maxRedemptions` conjunct simply stops

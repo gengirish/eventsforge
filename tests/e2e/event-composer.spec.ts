@@ -431,8 +431,17 @@ test("a failed tier call lands on the event page with the reason, never stranded
 
   await composer(page).getByRole("button", { name: "Create event" }).click();
 
-  await expect(page).toHaveURL(/\/dashboard\/events\/(?!new$)[a-z0-9]+$/i, { timeout: 60_000 });
-  await expect(page.getByText(/Injected tier failure/)).toBeVisible();
+  // The composer now carries `?setup=tier` (an enum, never the reason text — see setup-kind.ts),
+  // and the reason itself rides in sessionStorage into the standing notice.
+  await expect(page).toHaveURL(/\/dashboard\/events\/(?!new\b)[a-z0-9]+\?setup=tier$/i, {
+    timeout: 60_000,
+  });
+  // Scoped to the standing notice: the toast repeats the reason for a few seconds, so a
+  // page-wide match is two elements whenever the toast has not yet timed out.
+  const notice = page
+    .getByRole("alert")
+    .filter({ hasText: "Your event was created, but one step did not finish" });
+  await expect(notice).toContainText(/Injected tier failure/);
 
   // Landed exactly where the fix is: the tier editor and the publish toggle are both on this
   // page, and the panel names the missing piece rather than leaving it to be discovered.

@@ -834,6 +834,8 @@ export type PromoDto = {
   type: PromoType;
   valueBps: number | null;
   valuePaise: number | null;
+  /** Fewest tickets a cart must hold for the code to apply; `null` is no minimum. */
+  minQuantity: number | null;
   maxRedemptions: number | null;
   redemptions: number;
   /** `null` when `maxRedemptions` is null — unlimited, not zero. */
@@ -852,6 +854,7 @@ export function toPromoDto(promo: PromoCode): PromoDto {
     type: promo.type,
     valueBps: promo.valueBps,
     valuePaise: promo.valuePaise,
+    minQuantity: promo.minQuantity,
     maxRedemptions: promo.maxRedemptions,
     redemptions: promo.redemptions,
     /*

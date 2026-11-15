@@ -112,9 +112,21 @@ enum RefundStatus {
   FAILED
 }
 
+/// How a promo code's discount is computed. Each member reads exactly one value column, and the
+/// other must be NULL — see `PromoCode_flat_per_ticket_value` for the DB-level half of that.
 enum PromoType {
+  /// `valueBps` off the subtotal, once per order.
   PERCENT
+  /// `valuePaise` off the order, **once per order** regardless of how many tickets it holds.
+  /// Unchanged by the addition of `FLAT_PER_TICKET`; a FLAT code written before it still means
+  /// exactly what it meant when it was sold.
   FLAT
+  /// `valuePaise` off **per ticket** — the discount is `valuePaise × ticket count`, e.g. "₹100 off
+  /// per head". Which tickets count (all of them, or only those on paid tiers) is the promo
+  /// engine's decision, not the schema's; the result is still clamped to the subtotal like every
+  /// other discount. A distinct member rather than a flag on FLAT, so no existing row and no
+  /// existing `type === "FLAT"` branch changes meaning. Added 2026-10-21.
+  FLAT_PER_TICKET
 }
 
 enum FieldType {
@@ -1031,8 +1043,21 @@ model PromoCode {
 
   code       String
   type       PromoType @default(PERCENT)
-  valuePaise Int? // FLAT
+  valuePaise Int? // FLAT (once per order) and FLAT_PER_TICKET (× ticket count)
   valueBps   Int? // PERCENT, 1000 = 10%
+
+  /// The fewest tickets a cart must hold for this code to apply at all — "₹100 off per head for
+  /// a minimum of 5 travellers" is `FLAT_PER_TICKET`, `valuePaise: 10000`, `minQuantity: 5`.
+  /// NULL means no minimum, which is every code written before this column existed.
+  ///
+  /// It is a *gate*, not a tier: a cart below it gets no discount, never a partial one. Which
+  /// tickets are counted against it is the promo engine's decision and must be the same count
+  /// `FLAT_PER_TICKET` multiplies by, or a code could pass the gate on tickets it then does not
+  /// discount. Applies to every `PromoType`, not only FLAT_PER_TICKET.
+  ///
+  /// `PromoCode_min_quantity_positive` (CHECK, migration 20261021090000) refuses 0 and negatives:
+  /// a minimum of 0 is NULL said ambiguously, and a negative one is a typo.
+  minQuantity Int?
 
   /// Incremented in the same conditional UPDATE that validates the cap, so the cap
   /// holds under concurrency.
