@@ -8,6 +8,9 @@
 //   - Order_org_utr_unique       (upi_vpa_collection) rejects one UTR settling two orders
 //   - PromoCode_min_quantity_positive / PromoCode_flat_per_ticket_value
 //                                (promo_min_quantity_per_ticket) reject a bad group-offer code
+//   - Order_connect_account      (razorpay_connect) rejects a connected Razorpay order with no account
+//   - RazorpayConnection_*       (razorpay_connect) reject a live row without tokens, a bad mode or
+//                                issue, a half-written issue, and one account live on two orgs
 //   - every DateTime column      (migration 0004) is timestamptz, not zoneless timestamp
 //   - the indexes the two crons' query paths depend on still exist
 //
@@ -297,6 +300,168 @@ try {
   });
   check("FLAT and PERCENT codes are unaffected", true, "both accepted with minQuantity NULL");
 
+  // ── Razorpay Connect (migrations 20261204090000 + 20261204090100_razorpay_connect) ────
+  //
+  // The third rail: money lands in the HOST's own Razorpay account through partner OAuth. Two
+  // things here are only as true as Postgres makes them. A connected order must name the
+  // account holding its money, or nobody can refund it and the partner webhook cannot match it.
+  // And one account may be live on only one org, or the revoke webhook (which names an account,
+  // not an org) disconnects an unrelated organization.
+  //
+  // Raw-query errors arrive as P2010 with an empty first message line; the Postgres text is in
+  // e.meta.message, so print its first line (it names the CHECK for 23514 and the key for 23505).
+  // Only the first line: the DETAIL line that follows echoes the whole failing row.
+  const errDetail = (e) =>
+    `${e.code ?? "?"}/${e.meta?.code ?? "?"}: ${(e.meta?.message ?? e.message.trim()).split("\n")[0]}`;
+  const connectChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('Order_connect_account', 'RazorpayConnection_live_has_tokens',
+                      'RazorpayConnection_mode_valid', 'RazorpayConnection_last_issue_valid',
+                      'RazorpayConnection_last_issue_complete')`;
+  check("Razorpay Connect CHECKs exist", connectChecks.length === 5,
+    `${connectChecks.length}/5 found${connectChecks.length === 5 ? "" : " — a later migration dropped one"}`);
+
+  // 10j. the enum value is there, and it was appended rather than changing a default.
+  const connectDefaults = await prisma.$queryRaw`
+    SELECT table_name, column_name, column_default FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND (table_name, column_name) IN ((${"Event"}, ${"paymentMode"}),
+        (${"Organization"}, ${"defaultPaymentMode"}), (${"Order"}, ${"paymentModeSnapshot"}))`;
+  const defaultOf = Object.fromEntries(connectDefaults.map((r) => [`${r.table_name}.${r.column_name}`, r.column_default]));
+  check("PaymentMode defaults unchanged by RAZORPAY_CONNECT",
+    /UPI_VPA/.test(defaultOf["Event.paymentMode"] ?? "") &&
+      /UPI_VPA/.test(defaultOf["Organization.defaultPaymentMode"] ?? "") &&
+      /GATEWAY/.test(defaultOf["Order.paymentModeSnapshot"] ?? ""),
+    JSON.stringify(defaultOf));
+
+  // 10k. Order_connect_account. Before attach the account is legitimately unknown; after attach
+  //      it is mandatory on the connected rail and irrelevant on the other two.
+  const connectOrder = await prisma.order.create({
+    data: { ...secondOrder, reference: `EF-${tag}-c1`, paymentModeSnapshot: "RAZORPAY_CONNECT" },
+  });
+  check("connected order with no Razorpay order and no account is allowed", true, "pre-attach state accepted");
+  try {
+    await prisma.$executeRaw`
+      UPDATE "Order" SET "razorpayOrderId" = ${`order_${tag}_c1`} WHERE id = ${connectOrder.id}`;
+    check("connected order with razorpayOrderId and no razorpayAccountId is rejected", false,
+      "UPDATE succeeded — an unrefundable, unmatchable connected order was written");
+  } catch (e) {
+    check("connected order with razorpayOrderId and no razorpayAccountId is rejected",
+      /Order_connect_account/.test(e.message), errDetail(e));
+  }
+  await prisma.$executeRaw`
+    UPDATE "Order" SET "razorpayOrderId" = ${`order_${tag}_c1`}, "razorpayAccountId" = ${`acc_${tag}`}
+    WHERE id = ${connectOrder.id}`;
+  check("connected order with razorpayOrderId and razorpayAccountId is allowed", true, "attach writes both");
+  try {
+    await prisma.$executeRaw`UPDATE "Order" SET "razorpayAccountId" = NULL WHERE id = ${connectOrder.id}`;
+    check("clearing razorpayAccountId on an attached connected order is rejected", false, "UPDATE succeeded");
+  } catch (e) {
+    check("clearing razorpayAccountId on an attached connected order is rejected",
+      /Order_connect_account/.test(e.message), errDetail(e));
+  }
+  await prisma.order.create({
+    data: { ...secondOrder, reference: `EF-${tag}-c2`, paymentModeSnapshot: "GATEWAY", razorpayOrderId: `order_${tag}_c2` },
+  });
+  check("GATEWAY order with razorpayOrderId and no account is allowed", true, "the platform rail never sets it");
+
+  // 10l. RazorpayConnection. Raw INSERTs so a CHECK failure's message carries the constraint name.
+  const thirdOrg = await prisma.organization.create({ data: { name: `${tag}-c`, slug: `${tag}-c` } });
+  const acc = `acc_${tag}`;
+  // A 23505 from $executeRaw surfaces as P2010 whose message names the KEY, not the index
+  // (`Key ("accountId")=(...) already exists.`). The only unique index on "accountId" is the
+  // partial RazorpayConnection_live_account and the only one on "orgId" is
+  // RazorpayConnection_orgId_key, so the column identifies the index unambiguously; the catalog
+  // assertion at the end of this block separately proves the accountId one is partial.
+  const uniqueViolationOn = (e, column) =>
+    e.meta?.code === "23505" && (e.meta.message ?? "").includes(`Key ("${column}")`);
+  const connect = (id, orgId, o = {}) => {
+    const { accountId = acc, mode = "test", access = "v1:iv:tag:access", refresh = "v1:iv:tag:refresh",
+      revokedAt = null, lastIssue = null, lastIssueAt = null } = o;
+    return prisma.$executeRaw`
+      INSERT INTO "RazorpayConnection"
+        ("id", "orgId", "accountId", "mode", "publicToken", "accessTokenEnc", "refreshTokenEnc",
+         "accessExpiresAt", "refreshExpiresAt", "connectedByAdminId", "revokedAt", "lastIssue", "lastIssueAt")
+      VALUES (${id}, ${orgId}, ${accountId}, ${mode}, ${"rzp_test_oauth_verify"}, ${access}, ${refresh},
+              now() + interval '1 hour', now() + interval '180 days', ${"verify-constraints"},
+              ${revokedAt}::timestamptz, ${lastIssue}, ${lastIssueAt}::timestamptz)`;
+  };
+  const connectRefusals = [
+    ["live connection with no tokens is rejected", "RazorpayConnection_live_has_tokens",
+      () => connect(`${tag}-rc0`, org.id, { access: null, refresh: null })],
+    ["live connection with only an access token is rejected", "RazorpayConnection_live_has_tokens",
+      () => connect(`${tag}-rc0`, org.id, { refresh: null })],
+    ["mode outside test/live is rejected", "RazorpayConnection_mode_valid",
+      () => connect(`${tag}-rc0`, org.id, { mode: "sandbox" })],
+    ["lastIssue outside AUTH/ACCOUNT is rejected", "RazorpayConnection_last_issue_valid",
+      () => connect(`${tag}-rc0`, org.id, { lastIssue: "KYC", lastIssueAt: new Date() })],
+    ["lastIssue without lastIssueAt is rejected", "RazorpayConnection_last_issue_complete",
+      () => connect(`${tag}-rc0`, org.id, { lastIssue: "AUTH" })],
+    ["lastIssueAt without lastIssue is rejected", "RazorpayConnection_last_issue_complete",
+      () => connect(`${tag}-rc0`, org.id, { lastIssueAt: new Date() })],
+  ];
+  for (const [name, constraint, run] of connectRefusals) {
+    try {
+      await run();
+      check(name, false, "INSERT succeeded — constraint is NOT enforcing");
+    } catch (e) {
+      check(name, new RegExp(constraint).test(e.message), errDetail(e));
+    }
+  }
+
+  // the disconnect shape: revoked, tokens nulled, row kept as history.
+  await connect(`${tag}-rc1`, org.id, { access: null, refresh: null, revokedAt: new Date() });
+  check("revoked connection with no tokens is allowed", true, "disconnect history accepted");
+
+  // D5: a revoked row and a live row on one account coexist; two live rows do not.
+  await connect(`${tag}-rc2`, otherOrg.id, { lastIssue: "ACCOUNT", lastIssueAt: new Date() });
+  check("live connection on an account another org revoked is allowed", true, "revoked + live pair accepted");
+  try {
+    await connect(`${tag}-rc3`, thirdOrg.id);
+    check("a second LIVE connection on one accountId is rejected", false,
+      "INSERT succeeded — the revoke webhook could disconnect an unrelated org");
+  } catch (e) {
+    check("a second LIVE connection on one accountId is rejected",
+      uniqueViolationOn(e, "accountId"), errDetail(e));
+  }
+  // the reconnect path is an UPDATE of the org's one row, and must hit the same wall.
+  try {
+    await prisma.$executeRaw`
+      UPDATE "RazorpayConnection" SET "revokedAt" = NULL, "accessTokenEnc" = 'v1:a', "refreshTokenEnc" = 'v1:r'
+      WHERE id = ${`${tag}-rc1`}`;
+    check("reconnecting onto an account live elsewhere is rejected", false, "UPDATE succeeded");
+  } catch (e) {
+    check("reconnecting onto an account live elsewhere is rejected",
+      uniqueViolationOn(e, "accountId"), errDetail(e));
+  }
+  try {
+    await connect(`${tag}-rc4`, otherOrg.id, { accountId: `${acc}-other` });
+    check("a second connection row for one org is rejected", false, "INSERT succeeded — orgId is not unique");
+  } catch (e) {
+    check("a second connection row for one org is rejected",
+      uniqueViolationOn(e, "orgId"), errDetail(e));
+  }
+  try {
+    await prisma.$executeRaw`
+      UPDATE "RazorpayConnection" SET "accessTokenEnc" = NULL, "refreshTokenEnc" = NULL WHERE id = ${`${tag}-rc2`}`;
+    check("nulling tokens without revoking is rejected", false, "UPDATE succeeded — a live row with no credential");
+  } catch (e) {
+    check("nulling tokens without revoking is rejected",
+      /RazorpayConnection_live_has_tokens/.test(e.message), errDetail(e));
+  }
+  await prisma.$executeRaw`
+    UPDATE "RazorpayConnection" SET "revokedAt" = now(), "accessTokenEnc" = NULL, "refreshTokenEnc" = NULL
+    WHERE id = ${`${tag}-rc2`}`;
+  await connect(`${tag}-rc3`, thirdOrg.id);
+  check("after the live org disconnects, another org may connect the account", true, "partial index frees on revoke");
+
+  const liveIdx = await prisma.$queryRaw`
+    SELECT indexdef FROM pg_indexes
+    WHERE schemaname = current_schema() AND indexname = 'RazorpayConnection_live_account'`;
+  const liveDef = liveIdx[0]?.indexdef ?? "";
+  check("RazorpayConnection_live_account is UNIQUE and partial on revokedAt IS NULL",
+    /UNIQUE/.test(liveDef) && /WHERE \("revokedAt" IS NULL\)/.test(liveDef), liveDef || "MISSING");
+
   // 11. the indexes the crons actually query on. Adding an index is cheap; discovering a
   //     missing one from a sequential scan on a 500k-row table at 3am is not.
   const wanted = [
@@ -306,6 +471,9 @@ try {
     ["Refund_requestKey_key", "refund idempotency"],
     ["Order_org_utr_unique", "one UTR cannot settle two orders"],
     ["Order_orgId_status_paymentClaimedAt_idx", "the UPI verification queue"],
+    ["Order_razorpayOrderId_key", "both Razorpay webhooks find the order by razorpayOrderId"],
+    ["RazorpayConnection_accountId_idx", "the partner revoke webhook names an account"],
+    ["RazorpayConnection_live_account", "one Razorpay account live on one org (D5)"],
   ];
   const rows = await prisma.$queryRaw`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()`;
   const have = new Set(rows.map((r) => r.indexname));
@@ -396,6 +564,9 @@ try {
   const orphanRefunds = await prisma.refund.count({ where: { orgId: org.id } });
   check("deleting an org cascades orders and refunds", orphanOrders === 0 && orphanRefunds === 0,
     `orders left: ${orphanOrders}, refunds left: ${orphanRefunds}`);
+  const orphanConnections = await prisma.razorpayConnection.count({ where: { orgId: org.id } });
+  check("deleting an org cascades its Razorpay connection", orphanConnections === 0,
+    `connections left: ${orphanConnections} (an orphaned OAuth credential)`);
 } finally {
   // startsWith, not equals: the UTR org-scoping check creates a second organization at
   // `${tag}-b`, and an exact-match cleanup would leave it behind on every run.
