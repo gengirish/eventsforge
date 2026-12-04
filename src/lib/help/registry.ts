@@ -120,7 +120,7 @@ export const HELP_ARTICLES = [
     description:
       "Draft an event, add at least one ticket type, then publish. Nothing is visible to the public until that last step.",
     order: 2,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-04",
   },
   {
     id: "organizers/ticket-types-and-capacity",
@@ -130,7 +130,7 @@ export const HELP_ARTICLES = [
     description:
       "Price, capacity, per-order limits, sales windows and meal coupons — and why a ticket type is archived rather than deleted.",
     order: 3,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-04",
   },
   {
     id: "organizers/setting-the-door-pin",
@@ -156,11 +156,11 @@ export const HELP_ARTICLES = [
     id: "organizers/getting-paid-through-razorpay",
     section: "organizers",
     slug: "getting-paid-through-razorpay",
-    title: "Getting paid through Razorpay",
+    title: "The retired Razorpay gateway",
     description:
-      "The gateway rail: instant confirmation, automatic ticket delivery, and how the platform fee and gateway fee affect your payout.",
+      "How the retired IntelliForge Razorpay gateway worked, for events that sold through it before 04/12/2026.",
     order: 6,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-04",
   },
   {
     id: "organizers/connect-razorpay",
@@ -180,7 +180,7 @@ export const HELP_ARTICLES = [
     description:
       "The direct rail: buyers pay your UPI address, the money never passes through us, and you confirm each payment by hand.",
     order: 8,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-04",
   },
   {
     id: "organizers/verifying-a-upi-payment",
@@ -250,7 +250,7 @@ export const HELP_ARTICLES = [
     description:
       "Money we never held cannot be sent back automatically. Ask the buyer where it should go, pay it, then record the transfer.",
     order: 15,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-04",
   },
   {
     id: "organizers/branding-and-organization-settings",
@@ -322,7 +322,7 @@ export const HELP_ARTICLES = [
     description:
       "Some organizers collect payment straight into their own UPI account. You pay, then send them the reference number.",
     order: 2,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-04",
   },
   {
     id: "attendees/where-your-ticket-is",
@@ -352,7 +352,7 @@ export const HELP_ARTICLES = [
     description:
       "Refunds are issued by the organizer, not by us. What to expect, and why you may be asked for your UPI id.",
     order: 5,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-04",
   },
 
   // ── At the door ─────────────────────────────────────────────────────────────

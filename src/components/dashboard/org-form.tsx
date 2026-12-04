@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { AlertTriangle } from "lucide-react";
-import type { FeeBearer, PaymentMode } from "@prisma/client";
+import type { PaymentMode } from "@prisma/client";
 import { api } from "@/components/api-client";
 import {
   Field,
@@ -113,9 +113,6 @@ type Draft = {
   website: string;
   supportEmail: string;
   supportPhone: string;
-  feeBearer: FeeBearer;
-  platformFeeBps: string;
-  platformFeeFlatRupees: string;
   payoutAccountName: string;
   payoutAccountLast4: string;
   payoutIfsc: string;
@@ -137,18 +134,14 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     website: org.website ?? "",
     supportEmail: org.supportEmail ?? "",
     supportPhone: org.supportPhone ?? "",
-    feeBearer: org.finance?.feeBearer ?? "BUYER",
-    platformFeeBps: String(org.finance?.platformFeeBps ?? 0),
-    // Rupees in the input, paise on the wire — the same convention the tier editor uses, so an
-    // organizer never types a number in a unit they do not think in.
-    platformFeeFlatRupees: ((org.finance?.platformFeeFlatPaise ?? 0) / 100).toFixed(2),
     payoutAccountName: org.finance?.payoutAccountName ?? "",
     payoutAccountLast4: org.finance?.payoutAccountLast4 ?? "",
     payoutIfsc: org.finance?.payoutIfsc ?? "",
     payoutVpa: org.finance?.payoutVpa ?? "",
     collectionVpa: org.collectionVpa ?? "",
     collectionVpaName: org.collectionVpaName ?? "",
-    defaultPaymentMode: org.defaultPaymentMode,
+    // GATEWAY is retired for new choices; a leftover default shows as Direct UPI.
+    defaultPaymentMode: org.defaultPaymentMode === "GATEWAY" ? "UPI_VPA" : org.defaultPaymentMode,
     brandColor: org.brandColor ?? "",
   }));
   const [pending, setPending] = useState(false);
@@ -194,9 +187,6 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
       website: draft.website.trim(),
       supportEmail: draft.supportEmail.trim(),
       supportPhone: draft.supportPhone.trim(),
-      feeBearer: draft.feeBearer,
-      platformFeeBps: Number(draft.platformFeeBps || 0),
-      platformFeeFlatPaise: Math.round(Number(draft.platformFeeFlatRupees || 0) * 100),
       payoutAccountName: draft.payoutAccountName.trim(),
       payoutAccountLast4: draft.payoutAccountLast4.trim(),
       payoutIfsc: draft.payoutIfsc.trim(),
@@ -433,75 +423,13 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
         <CardHeader>
           <CardTitle>Fees and payouts</CardTitle>
           <CardDescription>
-            Who absorbs the platform fee, and where settlements are sent.
+            Platform fee status, and where settlements for older events are sent.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <Field
-            id="org-form-fee-bearer"
-            label="Platform fee is paid by"
-            error={fieldErrors.feeBearer}
-          >
-            <SelectInput
-              {...fieldA11y("org-form-fee-bearer", false, fieldErrors.feeBearer)}
-              value={draft.feeBearer}
-              onChange={(e) => set("feeBearer", e.target.value as FeeBearer)}
-              disabled={pending}
-            >
-              <option value="BUYER">The buyer — added on top of the ticket price</option>
-              <option value="ORGANIZER">Us — deducted from the payout</option>
-            </SelectInput>
-          </Field>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field
-              id="org-form-fee-bps"
-              label="Percentage fee (basis points)"
-              hint="300 = 3%. Applies per order."
-              helpTo="organizers/getting-paid-through-razorpay"
-              error={fieldErrors.platformFeeBps}
-            >
-              <Input
-                {...fieldA11y("org-form-fee-bps", false, fieldErrors.platformFeeBps)}
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={2500}
-                step={1}
-                value={draft.platformFeeBps}
-                onChange={(e) => set("platformFeeBps", e.target.value)}
-                disabled={pending}
-              />
-            </Field>
-
-            <Field
-              id="org-form-fee-flat"
-              label="Flat fee per paid ticket (₹)"
-              hint="Charged only on tickets with a price above ₹0."
-              error={fieldErrors.platformFeeFlatRupees}
-            >
-              <Input
-                {...fieldA11y("org-form-fee-flat", false, fieldErrors.platformFeeFlatRupees)}
-                type="number"
-                inputMode="decimal"
-                min={0}
-                max={100}
-                step="0.01"
-                value={draft.platformFeeFlatRupees}
-                onChange={(e) => set("platformFeeFlatRupees", e.target.value)}
-                disabled={pending}
-              />
-            </Field>
-          </div>
-
-          {/*
-            The consequence, stated where the change is made rather than in a doc nobody opens.
-            A fee edit that silently repriced past orders would be the expensive kind of
-            surprise, so the guarantee that it does not is worth a line of UI.
-          */}
-          <p className="text-xs text-[var(--ink-muted)]">
-            Fee changes apply to new orders only. Orders already placed keep the rate they were
-            priced at.
+          <p className="text-sm text-[var(--ink-muted)]">
+            No platform fee is charged on Direct UPI or Your Razorpay account events, so there is
+            nothing to configure here. Rates already applied to older orders are unchanged.
           </p>
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -649,7 +577,6 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               disabled={pending}
             >
               <option value="UPI_VPA">Direct UPI — you confirm each payment by hand</option>
-              <option value="GATEWAY">Razorpay gateway — instant confirmation, platform fee applies</option>
               <option
                 value="RAZORPAY_CONNECT"
                 disabled={

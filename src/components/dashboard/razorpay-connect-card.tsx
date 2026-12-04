@@ -105,7 +105,7 @@ export function RazorpayConnectCard({
         {!connect.configured && !connect.connected ? (
           <p className="text-sm text-[var(--ink-muted)]">
             Connecting your own Razorpay account is not available on this platform yet. Events can
-            still sell through the Razorpay gateway or direct UPI.
+            still sell through direct UPI.
           </p>
         ) : !connect.connected ? (
           <>

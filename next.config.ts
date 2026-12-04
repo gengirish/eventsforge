@@ -30,7 +30,15 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["agentmail", "sharp", "fontkit"],
 
   /**
-   * One front door: `eventsforge.vercel.app` → `eventsforge.intelliforge.tech`.
+   * One front door: `eventsforge.vercel.app` → `eventsforge.app`.
+   *
+   * `eventsforge.app` became canonical on 2026-12-04 (GoDaddy DNS → Vercel; `www` is a 308 to
+   * the apex, configured in the dashboard). `eventsforge.intelliforge.tech` is still attached
+   * and still serves the app directly — deliberately *not* redirected yet. An installed door
+   * scanner keeps its PIN token and its unsent check-in queue in that origin's storage, and a
+   * cross-origin redirect strands both; redirect it only once no event is relying on a
+   * scanner installed from the old host. Its pages already carry canonical tags naming the
+   * new origin, because those are built from `NEXT_PUBLIC_APP_URL`.
    *
    * In code rather than the dashboard's primary-domain toggle, so the rule is reviewable,
    * survives a project being re-created, and cannot silently disagree with
@@ -51,7 +59,7 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         has: [{ type: "host", value: "eventsforge.vercel.app" }],
-        destination: "https://eventsforge.intelliforge.tech/:path*",
+        destination: "https://eventsforge.app/:path*",
         permanent: true,
       },
     ];

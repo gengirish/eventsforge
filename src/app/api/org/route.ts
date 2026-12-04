@@ -1,7 +1,15 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { firstIssueMessage, nullable, orgUpdateSchema } from "@/lib/validations";
+import { NextResponse } from "next/server";
+import type { ApiResponse } from "@/lib/api-response";
+import {
+  GATEWAY_RETIRED_CODE,
+  GATEWAY_RETIRED_MESSAGE,
+  firstIssueMessage,
+  nullable,
+  orgUpdateSchema,
+} from "@/lib/validations";
 import { toOrgDto, type OrgDto } from "@/app/api/_dto";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
 
@@ -39,6 +47,15 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     return apiError(firstIssueMessage(parsed.error), 400);
   }
   const input = parsed.data;
+
+  // GATEWAY (IntelliForge's own Razorpay account) was retired for new choices on 2026-12-04. The
+  // data migration moved every org default off it, so there is no "unchanged" value to tolerate.
+  if (input.defaultPaymentMode === "GATEWAY") {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
+      { status: 409 }
+    );
+  }
 
   // `slug` is absent on purpose: it is the /o/[orgSlug] URL and renaming it breaks every link
   // already shared. Changing it is a support action, not a settings toggle.

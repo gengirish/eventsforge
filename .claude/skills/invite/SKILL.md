@@ -15,7 +15,7 @@ skipping anyone already imported, so running it repeatedly never double-issues.
 ## Run it
 
 ```bash
-NEXT_PUBLIC_APP_URL="https://eventsforge.intelliforge.tech" \
+NEXT_PUBLIC_APP_URL="https://eventsforge.app" \
 npx dotenv -e .env.local -- tsx scripts/import-registrations.ts \
   --csv "<file>.csv" --event "<slug|id>" \
   --settled-externally "razorpay-intelliforge" \

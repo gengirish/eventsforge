@@ -1,6 +1,14 @@
 {/* Sources: src/lib/checkout.ts, src/app/api/webhooks/razorpay/route.ts, src/app/api/checkout/confirm/route.ts, src/components/dashboard/org-form.tsx, src/app/dashboard/billing/page.tsx */}
 
-On the gateway rail the buyer pays Razorpay, Razorpay tells us, and the ticket is issued and
+<Callout tone="note" title="This is the retired IntelliForge gateway">
+The IntelliForge Razorpay gateway, where buyers paid into our Razorpay account, was retired on
+04/12/2026. This page explains how it worked, for events that sold through it before then and
+for reading their payouts. For new events, choose **Direct UPI** or **Your Razorpay account** —
+see <HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" /> and
+<HelpLink to="organizers/connect-razorpay" label="Connect your Razorpay account" />.
+</Callout>
+
+On the gateway rail the buyer paid Razorpay, Razorpay told us, and the ticket was issued and
 emailed without anyone touching it.
 
 ## What happens when someone pays
@@ -41,17 +49,17 @@ There are two, they are taken by different people, and only one of them is yours
 </CardHeader>
 <CardContent>
 
-- **The platform fee** is ours, and you control it in **Settings → Fees and payouts**. It has a
-  percentage part, in basis points, and a flat part charged per paid ticket.
+- **The platform fee** was ours, and was recorded on each order as it was placed. It had a
+  percentage part and a flat part charged per paid ticket. No platform fee is charged on any
+  current rail.
 - **The gateway fee** is Razorpay's, taken on their side, and recorded against each order so your
   reconciliation stays honest.
 
 </CardContent>
 </Card>
 
-**Who pays the platform fee is your choice.** Set it to *the buyer* and it is added on top of the
-ticket price, so they see a slightly higher total. Set it to *us* and it comes out of what you
-receive, leaving the buyer's total exactly the ticket price.
+**Who paid the platform fee was recorded per order.** If it was *the buyer*, it was added on top
+of the ticket price. If it was *us*, it came out of what you received.
 
 Two consequences of how it is calculated, both of which surprise people:
 
@@ -60,14 +68,15 @@ Two consequences of how it is calculated, both of which surprise people:
   that skips the gateway entirely, rather than routing someone to Razorpay to pay a fee on a free
   ticket.
 
-<Callout tone="note" title="Changing fee settings never re-prices an old order">
-Fee settings are recorded onto each order when it is placed. What you see on a past order is what
-was actually charged, whatever the settings say today.
+<Callout tone="note" title="Past orders keep the fee they were charged">
+Fee settings were recorded onto each order when it was placed. What you see on a past order is
+what was actually charged.
 </Callout>
 
 ## Where the money goes
 
-Razorpay settles into your Razorpay account on their own schedule. **Settings → Fees and payouts**
+Payouts for these orders are transferred to the payout details on your organization — see
+<HelpLink to="organizers/when-you-get-paid" label="When you get paid" />. **Settings → Fees and payouts**
 holds the account details shown on your billing page — account name, last four digits, IFSC, and
 optionally a UPI id.
 
@@ -79,5 +88,5 @@ exactly this reason — putting a collection address in the payout field, or the
 mistake here that costs money.
 </Callout>
 
-Refunds on this rail go back through Razorpay automatically — see
+Refunds on these orders still go back through Razorpay automatically — see
 <HelpLink to="organizers/refunds" label="Refunds" />.

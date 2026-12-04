@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { loadDashboard } from "@/components/dashboard/data";
-import { formatPaise } from "@/components/format";
 import { NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { SettlementList } from "@/components/dashboard/settlement-list";
@@ -16,9 +15,8 @@ export const metadata: Metadata = { title: "Billing" };
  * are cut and marked paid behind `ADMIN_SECRET` (PLAN-SETTLEMENT.md D1), because an organizer
  * asserting their own payout landed is an assertion about money they are the interested party in.
  *
- * The fee shown here is what this organization's **gateway** events charge. A `UPI_VPA` event
- * charges no platform fee at all whatever this says, and produces no settlement — the buyer pays
- * the organizer's own VPA and the money never passes through us.
+ * No rail charges a platform fee any more (GATEWAY, which did, was retired 2026-12-04); the
+ * settlement list below is history for events that sold through the old gateway.
  */
 export default async function BillingPage() {
   const state = await loadDashboard();
@@ -40,39 +38,18 @@ export default async function BillingPage() {
     <div className="space-y-6">
       <PageHeader
         title="Billing"
-        description="How the platform fee is calculated on every order you sell, and what has been paid out to you."
+        description="Platform fee status, and what has been paid out to you for older gateway events."
       />
 
       <Card>
         <CardHeader>
           <CardTitle>Platform fee</CardTitle>
           <CardDescription>
-            Set by the platform, not self-serve. Each order stores a snapshot of these values,
-            so changing them never alters an order that has already been placed.
+            No platform fee applies to events sold through Direct UPI or Your Razorpay account.
+            Orders from older events that sold through the IntelliForge Razorpay gateway keep the
+            fee they were priced at.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <dl className="grid gap-4 text-sm sm:grid-cols-3">
-            <div>
-              <dt className="text-muted-foreground">Percentage</dt>
-              <dd className="text-lg font-semibold tabular-nums">
-                {(finance.platformFeeBps / 100).toFixed(2)}%
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Flat, per order</dt>
-              <dd className="text-lg font-semibold tabular-nums">
-                {formatPaise(finance.platformFeeFlatPaise)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Paid by</dt>
-              <dd className="text-lg font-semibold">
-                {finance.feeBearer === "BUYER" ? "The buyer" : "Your organization"}
-              </dd>
-            </div>
-          </dl>
-        </CardContent>
       </Card>
 
       <Card>
@@ -108,8 +85,8 @@ export default async function BillingPage() {
         <CardHeader>
           <CardTitle>Settlements</CardTitle>
           <CardDescription>
-            What has been paid out to you, one entry per bank transfer. Each transfer covers one or
-            more events. Events set to &ldquo;Your Razorpay account&rdquo; are not part of
+            Payout history for older events that sold through the IntelliForge Razorpay gateway,
+            one entry per bank transfer. Each transfer covers one or more events. Events set to &ldquo;Your Razorpay account&rdquo; are not part of
             payouts: Razorpay pays those out to you directly, so they never appear here.
           </CardDescription>
         </CardHeader>

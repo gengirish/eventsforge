@@ -229,7 +229,7 @@ export function EventComposer({
       startTime: start.time,
       endDate: end.date,
       endTime: end.time,
-      paymentMode: orgDefaultPaymentMode,
+      paymentMode: orgDefaultPaymentMode === "GATEWAY" ? "UPI_VPA" : orgDefaultPaymentMode,
       priceRupees: "",
       capacity: "",
       publish: false,
@@ -840,7 +840,7 @@ export function EventComposer({
                 ? "Money goes straight to your UPI id. You confirm each payment by hand."
                 : draft.paymentMode === "RAZORPAY_CONNECT"
                   ? RAZORPAY_CONNECT_LABELS.hint
-                  : "Razorpay confirms instantly. A platform fee applies."
+                  : "Money goes straight to your UPI id. You confirm each payment by hand."
             }
             error={fieldErrors.paymentMode}
           >
@@ -851,7 +851,6 @@ export function EventComposer({
               disabled={pending}
             >
               <option value="UPI_VPA">Direct UPI</option>
-              <option value="GATEWAY">Razorpay gateway</option>
               <option
                 value="RAZORPAY_CONNECT"
                 disabled={!razorpayConnect.configured && draft.paymentMode !== "RAZORPAY_CONNECT"}
