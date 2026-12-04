@@ -777,8 +777,11 @@ as load-bearing.
 
 Owner's decision, for go-to-market: `FREE` / `PARTNER` / `PRO`. **Every org starts on FREE,
 including every org that existed when it shipped** (migration `20261204150000_org_plan`). FREE
-allows **1 live event** (PUBLISHED and `endsAt > now`), **100 seats per event** summed across tiers,
-**no `FILE` questions** and **no Razorpay Connect**. PARTNER (a design partner, free by agreement)
+allows **1 live event** (PUBLISHED and `endsAt > now`), **100 seats per event** summed across tiers
+and **no `FILE` questions**. It also excluded Razorpay Connect until the owner opened Connect to
+**every plan** later the same day ("for now"): `PLAN_LIMITS.FREE.razorpayConnect` is `true`, and
+the whole gate (`paymentModeRefusal()`, `?razorpay=plan_limit`, the composer's greyed option) is
+still wired — flipping that one boolean back restores it. PARTNER (a design partner, free by agreement)
 and PRO are unlimited and kept apart only for reporting. `src/lib/plan-limits.ts` is the pure,
 client-safe half (the numbers and the rules); `src/lib/plans.ts` is the DB half.
 
