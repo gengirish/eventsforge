@@ -1,8 +1,11 @@
-import type { NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
+import type { ApiResponse } from "@/lib/api-response";
 import { Prisma } from "@prisma/client";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
+  GATEWAY_RETIRED_CODE,
+  GATEWAY_RETIRED_MESSAGE,
   eventCreateSchema,
   eventListQuerySchema,
   firstIssueMessage,
@@ -79,12 +82,22 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   // `Event.paymentMode` seeds from `Organization.defaultPaymentMode` when the request does not
   // name one — the column default (`UPI_VPA`) is the *backfill* value for rows written before
   // this setting existed, per the schema note; a live create must read the org's actual
-  // preference, or an organizer who set their default to GATEWAY would still get UPI_VPA events.
+  // preference, or an organizer who set their default to Razorpay Connect would still get UPI_VPA
+  // events. GATEWAY is retired for new choices (2026-12-04): neither an explicit body value nor a
+  // stale org default may create a new event on it.
   const org = await prisma.organization.findUnique({
     where: { id: session.orgId },
     select: { defaultPaymentMode: true },
   });
   if (!org) return apiError("Organization not found", 404);
+
+  const paymentMode = input.paymentMode ?? org.defaultPaymentMode;
+  if (paymentMode === "GATEWAY") {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
+      { status: 409 }
+    );
+  }
 
   try {
     const event = await prisma.event.create({
@@ -93,7 +106,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         orgId: session.orgId,
         slug,
         title: input.title,
-        paymentMode: input.paymentMode ?? org.defaultPaymentMode,
+        paymentMode,
         // Absent leaves the column default (true) — every event before this field existed.
         transfersEnabled: input.transfersEnabled ?? undefined,
         attendeeGroupUrl: nullable(input.attendeeGroupUrl),

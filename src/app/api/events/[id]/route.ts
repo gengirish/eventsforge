@@ -3,7 +3,14 @@ import type { ApiResponse } from "@/lib/api-response";
 import { Prisma, type EventStatus, type PaymentMode } from "@prisma/client";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { eventUpdateSchema, firstIssueMessage, nullable } from "@/lib/validations";
+import {
+  GATEWAY_RETIRED_CODE,
+  GATEWAY_RETIRED_MESSAGE,
+  GATEWAY_RETIRED_PUBLISH_MESSAGE,
+  eventUpdateSchema,
+  firstIssueMessage,
+  nullable,
+} from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
@@ -102,6 +109,28 @@ export const PATCH = withApiErrors(
     // otherwise whatever it already was. Needed below regardless of whether `status` itself is
     // being changed, since a caller can flip `paymentMode` and `status` in the same request.
     const nextPaymentMode: PaymentMode = input.paymentMode ?? current.paymentMode;
+
+    // GATEWAY is retired for new choices (2026-12-04). A straggler still on it sends
+    // `paymentMode: "GATEWAY"` unchanged with every edit, which is accepted; switching ONTO it is
+    // refused. An already-PUBLISHED straggler stays published and keeps selling.
+    if (input.paymentMode === "GATEWAY" && current.paymentMode !== "GATEWAY") {
+      return NextResponse.json<ApiResponse<never>>(
+        { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
+        { status: 409 }
+      );
+    }
+    // Publishing (not already published) onto the retired rail is refused; the organizer must
+    // choose a live rail first. Checked before the tier/VPA checks so the message is the real cause.
+    if (
+      nextStatus === "PUBLISHED" &&
+      current.status !== "PUBLISHED" &&
+      nextPaymentMode === "GATEWAY"
+    ) {
+      return NextResponse.json<ApiResponse<never>>(
+        { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_PUBLISH_MESSAGE },
+        { status: 409 }
+      );
+    }
 
     if (nextStatus === "PUBLISHED" && current.status !== "PUBLISHED") {
       const activeTiers = await prisma.ticketType.count({

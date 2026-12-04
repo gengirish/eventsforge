@@ -174,12 +174,30 @@ const optionalUrl = z
 const optionalText = (max: number) => z.string().trim().max(max).optional().nullable();
 
 /**
- * Which rail collects the money. Mirrors `PaymentMode` in prisma/schema.prisma exactly (all three members;
- * `RAZORPAY_CONNECT` is the organizer's own Razorpay account) —
- * shared between `orgUpdateSchema` (`defaultPaymentMode`, seeds new events only) and the event
- * schemas below (`paymentMode`, the live rail a given event sells on).
+ * Every rail that can appear in the database. Mirrors `PaymentMode` in prisma/schema.prisma
+ * exactly. `GATEWAY` is LEGACY: IntelliForge stopped collecting buyer money into its own Razorpay
+ * account on 2026-12-04 and it is retired for every NEW choice, but historical orders and a few
+ * still-selling stragglers carry it, so this full enum is for reading/echoing stored values only.
  */
 export const paymentModeSchema = z.enum(["UPI_VPA", "GATEWAY", "RAZORPAY_CONNECT"]);
+
+/**
+ * Refusal copy and code for the retired rail. Shared by the routes so the dashboard and e2e
+ * assert one wording.
+ */
+export const GATEWAY_RETIRED_MESSAGE =
+  'The IntelliForge payment gateway is retired. Choose "Direct UPI" or "Your Razorpay account" instead.';
+export const GATEWAY_RETIRED_PUBLISH_MESSAGE =
+  'This event is still on the retired IntelliForge gateway and cannot be published. Choose "Direct UPI" or "Your Razorpay account" as its payment method first.';
+export const GATEWAY_RETIRED_CODE = "GATEWAY_RETIRED";
+
+/*
+ * Both input schemas below (`orgUpdateSchema.defaultPaymentMode`, `eventBase.paymentMode`) accept
+ * the literal `GATEWAY` on purpose: the schema cannot see the stored value, and an edit form
+ * sends its whole field set, so a straggler still on GATEWAY echoes it back unchanged. The ROUTES
+ * decide: event create and org default refuse it outright, event PATCH refuses only a switch
+ * ONTO it. All answer 409 `GATEWAY_RETIRED`.
+ */
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Organization
