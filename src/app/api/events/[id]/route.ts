@@ -1,9 +1,11 @@
-import type { NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
+import type { ApiResponse } from "@/lib/api-response";
 import { Prisma, type EventStatus, type PaymentMode } from "@prisma/client";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { eventUpdateSchema, firstIssueMessage, nullable } from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
+import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
 
@@ -125,6 +127,31 @@ export const PATCH = withApiErrors(
             409
           );
         }
+      }
+    }
+
+    // The Razorpay Connect rail needs a live connection to take a rupee, the same cross-table
+    // invariant as `collectionVpa` above (Event and RazorpayConnection are different tables, so
+    // only application code can state it). It is checked whenever the event WILL BE live on that
+    // rail after this PATCH: publishing one, or moving an already-PUBLISHED one onto it. A DRAFT
+    // may name the rail before the organizer has connected.
+    const willBePublished = (nextStatus ?? current.status) === "PUBLISHED";
+    const enteringConnectRail =
+      nextPaymentMode === "RAZORPAY_CONNECT" &&
+      willBePublished &&
+      (current.status !== "PUBLISHED" || current.paymentMode !== "RAZORPAY_CONNECT");
+    if (enteringConnectRail) {
+      const connection = await getConnectionStatus(session.orgId);
+      if (!connection?.connected) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            code: "GATEWAY_NOT_CONNECTED",
+            error:
+              "This event collects payment through your own Razorpay account, but none is connected. Connect Razorpay under Settings before publishing.",
+          },
+          { status: 409 }
+        );
       }
     }
 

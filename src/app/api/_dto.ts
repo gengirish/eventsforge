@@ -83,6 +83,29 @@ export type OrgDto = {
    * form and imply the values are unset.
    */
   finance: OrgFinanceDto | null;
+  /**
+   * The Razorpay Connect rail (PLAN-RAZORPAY-CONNECT.md). NEVER carries a token, encrypted or
+   * not — by construction, because the loader selects status columns only.
+   */
+  razorpayConnect: RazorpayConnectDto;
+};
+
+/**
+ * `configured` and `connected` are visible to every admin (a MANAGER's "Publish now" needs
+ * them). The rest is `null` below OWNER and whenever the org never connected: the account id
+ * and who connected it are settings-card detail, not something a scanner login needs.
+ * `connected` is false for a revoked row (history), where `issue` may still be set.
+ */
+export type RazorpayConnectDto = {
+  /** The platform has the OAuth app and encryption key set; false hides the Connect button. */
+  configured: boolean;
+  connected: boolean;
+  accountId: string | null;
+  mode: "test" | "live" | null;
+  issue: "AUTH" | "ACCOUNT" | null;
+  refreshExpiresAt: string | null;
+  connectedAt: string | null;
+  connectedByAdminId: string | null;
 };
 
 export type OrgFinanceDto = {
@@ -100,7 +123,11 @@ export type OrgFinanceDto = {
   payoutVpa: string | null;
 };
 
-export function toOrgDto(org: Organization, includeFinance: boolean): OrgDto {
+export function toOrgDto(
+  org: Organization,
+  includeFinance: boolean,
+  razorpayConnect: RazorpayConnectDto
+): OrgDto {
   return {
     id: org.id,
     name: org.name,
@@ -127,6 +154,7 @@ export function toOrgDto(org: Organization, includeFinance: boolean): OrgDto {
           payoutVpa: org.payoutVpa,
         }
       : null,
+    razorpayConnect,
   };
 }
 

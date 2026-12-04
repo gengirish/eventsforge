@@ -32,6 +32,7 @@ import {
   type PromoDto,
 } from "@/app/api/_dto";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
+import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
 
 /**
  * Server-side reads for the dashboard.
@@ -107,7 +108,11 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
     // `finance` is present only for OWNER — the same allowlist GET /api/org applies. The nav
     // reads `org.finance !== null` rather than comparing a role string it assembled itself.
     org: {
-      ...toOrgDto(org, session.role === "OWNER"),
+      ...toOrgDto(
+        org,
+        session.role === "OWNER",
+        await loadRazorpayConnectDto(session.orgId, session.role === "OWNER")
+      ),
       collectionVpa: org.collectionVpa,
       collectionVpaName: org.collectionVpaName,
       defaultPaymentMode: org.defaultPaymentMode,

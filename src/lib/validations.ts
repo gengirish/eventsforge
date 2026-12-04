@@ -174,11 +174,12 @@ const optionalUrl = z
 const optionalText = (max: number) => z.string().trim().max(max).optional().nullable();
 
 /**
- * Which rail collects the money. Mirrors `PaymentMode` in prisma/schema.prisma exactly —
+ * Which rail collects the money. Mirrors `PaymentMode` in prisma/schema.prisma exactly (all three members;
+ * `RAZORPAY_CONNECT` is the organizer's own Razorpay account) —
  * shared between `orgUpdateSchema` (`defaultPaymentMode`, seeds new events only) and the event
  * schemas below (`paymentMode`, the live rail a given event sells on).
  */
-export const paymentModeSchema = z.enum(["UPI_VPA", "GATEWAY"]);
+export const paymentModeSchema = z.enum(["UPI_VPA", "GATEWAY", "RAZORPAY_CONNECT"]);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Organization

@@ -3,6 +3,7 @@ import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { firstIssueMessage, nullable, orgUpdateSchema } from "@/lib/validations";
 import { toOrgDto, type OrgDto } from "@/app/api/_dto";
+import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
 
 /**
  * GET  /api/org — the caller's organization. Any admin; finance fields OWNER-only.
@@ -20,7 +21,13 @@ export const GET = withApiErrors(async (): Promise<Response> => {
   });
   if (!org) return apiError("Organization not found", 404);
 
-  return apiOk<OrgDto>(toOrgDto(org, session.role === "OWNER"));
+  return apiOk<OrgDto>(
+    toOrgDto(
+      org,
+      session.role === "OWNER",
+      await loadRazorpayConnectDto(session.orgId, session.role === "OWNER")
+    )
+  );
 });
 
 export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => {
@@ -64,6 +71,9 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       payoutVpa: nullable(input.payoutVpa),
       collectionVpa: nullable(input.collectionVpa),
       collectionVpaName: nullable(input.collectionVpaName),
+      // RAZORPAY_CONNECT is accepted here without a live connection: this only seeds the rail
+      // for events created later (always DRAFT). The invariant is enforced where it bites, at
+      // publish in PATCH /api/events/[id], so an org can pick its default before connecting.
       defaultPaymentMode: input.defaultPaymentMode,
       // Independent of payoutVpa/collectionVpa above — its own column, its own input field,
       // never sharing a variable with either. See the comment on `brandColor` in
@@ -72,5 +82,5 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     },
   });
 
-  return apiOk<OrgDto>(toOrgDto(org, true));
+  return apiOk<OrgDto>(toOrgDto(org, true, await loadRazorpayConnectDto(session.orgId, true)));
 });
