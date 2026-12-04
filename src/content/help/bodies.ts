@@ -10,6 +10,7 @@ import TicketTypesAndCapacity from "./organizers/ticket-types-and-capacity.mdx";
 import SettingTheDoorPin from "./organizers/setting-the-door-pin.mdx";
 import ChoosingHowBuyersPay from "./organizers/choosing-how-buyers-pay.mdx";
 import GettingPaidThroughRazorpay from "./organizers/getting-paid-through-razorpay.mdx";
+import ConnectRazorpay from "./organizers/connect-razorpay.mdx";
 import GettingPaidToYourUpiId from "./organizers/getting-paid-to-your-upi-id.mdx";
 import VerifyingAUpiPayment from "./organizers/verifying-a-upi-payment.mdx";
 import WhenYouGetPaid from "./organizers/when-you-get-paid.mdx";
@@ -60,6 +61,7 @@ export const HELP_BODIES: Record<HelpArticleId, MdxBody> = {
   "organizers/setting-the-door-pin": SettingTheDoorPin,
   "organizers/choosing-how-buyers-pay": ChoosingHowBuyersPay,
   "organizers/getting-paid-through-razorpay": GettingPaidThroughRazorpay,
+  "organizers/connect-razorpay": ConnectRazorpay,
   "organizers/getting-paid-to-your-upi-id": GettingPaidToYourUpiId,
   "organizers/verifying-a-upi-payment": VerifyingAUpiPayment,
   "organizers/when-you-get-paid": WhenYouGetPaid,

@@ -109,7 +109,8 @@ export default async function BillingPage() {
           <CardTitle>Settlements</CardTitle>
           <CardDescription>
             What has been paid out to you, one entry per bank transfer. Each transfer covers one or
-            more events.
+            more events. Events set to &ldquo;Your Razorpay account&rdquo; are not part of
+            payouts: Razorpay pays those out to you directly, so they never appear here.
           </CardDescription>
         </CardHeader>
         <CardContent>

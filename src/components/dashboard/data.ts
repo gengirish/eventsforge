@@ -10,7 +10,8 @@ import {
 } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { isGatewayRefundable } from "@/lib/checkout";
+import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
+import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
 import {
@@ -514,14 +515,20 @@ export type OrderDetail = {
    * never shown to the buyer. */
   verificationNote: string | null;
   /**
-   * Whether `Order.razorpayPaymentId` is a real gateway reference — `isGatewayRefundable()`
-   * verbatim, computed here rather than shipping `razorpayPaymentId` itself to the client (it is
+   * Whether a refund on this order can be executed by us at all — `refundExecutorFor()` is not
+   * `OFFLINE`, computed here rather than shipping `razorpayPaymentId` itself to the client (it is
    * an internal id, not display data). This is what `RefundPanel` uses to decide whether a
    * `FAILED` refund is a transient gateway failure worth retrying, or the offline rail's terminal
    * state, where retrying would just reproduce the identical refusal. It is an order-level fact
-   * — set once, at payment, never revisited — so every refund on the order shares it.
+   * so every refund on the order shares it. (For a connected order it can change if the host reconnects another account.)
    */
   gatewayRefundable: boolean;
+  /**
+   * Who would execute a refund on this order — `refundExecutorFor()` verbatim, so the panel can
+   * say "from your Razorpay account" for `CONNECTED` and not claim a connected order whose host
+   * has since switched accounts is auto-refundable (that one is `OFFLINE`).
+   */
+  refundExecutor: RefundExecutor;
 };
 
 export type OrderListResult = {
@@ -719,6 +726,13 @@ export async function loadOrder(
   });
   if (!order) return null;
 
+  // Only a connected-rail order depends on the org's live connection; skip the read otherwise.
+  const liveAccountId =
+    order.paymentModeSnapshot === "RAZORPAY_CONNECT"
+      ? await getConnectionStatus(session.orgId).then((c) => (c?.connected ? c.accountId : null))
+      : null;
+  const refundExecutor = refundExecutorFor(order, liveAccountId);
+
   const priceByTier = new Map(order.items.map((i) => [i.ticketTypeId, i.unitPricePaise]));
 
   return {
@@ -745,7 +759,8 @@ export async function loadOrder(
     paymentClaimedAt: order.paymentClaimedAt ? order.paymentClaimedAt.toISOString() : null,
     verifiedAt: order.verifiedAt ? order.verifiedAt.toISOString() : null,
     verificationNote: order.verificationNote,
-    gatewayRefundable: isGatewayRefundable(order.razorpayPaymentId),
+    gatewayRefundable: refundExecutor !== "OFFLINE",
+    refundExecutor,
     eventId: order.event.id,
     eventTitle: order.event.title,
     eventSlug: order.event.slug,

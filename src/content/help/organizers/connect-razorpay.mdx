@@ -1,0 +1,91 @@
+{/* Sources: src/components/dashboard/razorpay-connect-card.tsx, src/lib/razorpay-connect.ts, src/lib/razorpay-oauth.ts, src/app/api/org/razorpay/connect/route.ts, src/app/api/org/razorpay/callback/route.ts, src/app/api/org/razorpay/route.ts, src/lib/checkout.ts, src/lib/refunds.ts, src/components/dashboard/event-composer.tsx, src/components/dashboard/order-money-card.tsx */}
+
+**Your Razorpay account** is the third way an event can take payment. Buyers pay through Razorpay
+exactly as they do on the gateway rail, but the money lands in **your own Razorpay account**
+instead of ours. You connect the account once, then choose it per event.
+
+## What connecting does
+
+You approve EventsForge on Razorpay's own consent page. From then on, orders for events on this
+rail are created inside your Razorpay account, and Razorpay pays you out on its own schedule. We
+never hold the money, and we never see your Razorpay password.
+
+<Callout tone="note" title="Only an owner can connect">
+Connecting and disconnecting are owner-only, in **Settings → Payments → Razorpay**. Other team
+members can still see whether an account is connected when they publish an event.
+</Callout>
+
+## Connecting
+
+<Steps>
+<Step title="Open Settings">
+Go to **Settings** and find **Razorpay** under **Payments**. If you see that online payments to
+your own account are not available yet, there is nothing to click — the platform has not switched
+this on.
+</Step>
+<Step title="Press Connect Razorpay">
+You are taken to Razorpay. Sign in, or sign up for a Razorpay account right there, and approve
+the request.
+</Step>
+<Step title="Come back">
+Razorpay returns you to Settings with a message saying it worked. The card now shows your account
+id and whether it is a test or a live account.
+</Step>
+</Steps>
+
+An account can be connected to one organization at a time. If Razorpay says the account is
+already in use, disconnect it from the other organization first.
+
+## Using it on an event
+
+Pick **Your Razorpay account** under **How buyers pay** when you create or edit an event. You can
+also make it the default for new events in Settings.
+
+An event on this rail **cannot be published until an account is connected**. The composer disables
+**Publish now** and says why; publishing from the event page is refused with the same reason.
+
+## What a buyer and an organizer see
+
+- **Buyers** see the normal Razorpay window and get their ticket by email within seconds.
+- **No platform fee is charged on this rail.** The buyer pays the ticket price and nothing more
+  from us.
+- **Orders** show *Paid directly to your Razorpay account*, with no net for us to settle.
+- **Billing** does not list these sales as payouts, because there is no transfer from us to you.
+  Razorpay's own dashboard is where your balance and payouts live.
+
+## Refunds
+
+A refund on this rail is sent **from your own Razorpay account**, using the connection. Your
+Razorpay balance must be able to cover it.
+
+If you have since disconnected, or connected a *different* Razorpay account, we cannot refund a
+payment the old account took. The refund is recorded as a liability instead: refund it from
+Razorpay's dashboard, then mark it settled. See <HelpLink to="organizers/refunds" label="Refunds" />.
+
+## When Settings asks you to act
+
+<Card>
+<CardHeader>
+<CardTitle>The messages on the Razorpay card</CardTitle>
+</CardHeader>
+<CardContent>
+
+- **Reconnect** — Razorpay stopped accepting the connection (you revoked it on their side, or it
+  has not been renewed for months). Press it and approve again. Until you do, buyers cannot check
+  out on your events on this rail.
+- **Finish activating your Razorpay account** — Razorpay refused to take payments because the
+  account is not fully activated. Complete Razorpay's own verification, then try again.
+- **Disconnect** — removes the connection. It is refused while a published event that is still on
+  sale uses this rail, because that event would stop selling in the middle of a sale. Unpublish
+  or finish those events first.
+
+</CardContent>
+</Card>
+
+<Callout tone="warning" title="If you disconnect on Razorpay's side">
+Revoking EventsForge from Razorpay's dashboard has the same effect as an expired connection: events
+on this rail refuse new checkouts until you reconnect.
+</Callout>
+
+Related: <HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" /> and
+<HelpLink to="organizers/when-you-get-paid" label="When you get paid" />.

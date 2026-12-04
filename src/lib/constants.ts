@@ -223,3 +223,59 @@ export const UNLIMITED_CAPACITY = 1_000_000;
  * "142,000 available" tells an attendee nothing they did not already know.
  */
 export const UNLIMITED_CAPACITY_FLOOR = 100_000;
+
+// ── Razorpay Connect (PLAN-RAZORPAY-CONNECT.md) ────────────────────────────────────────────────
+
+/**
+ * What `GET /api/org/razorpay/callback` redirects back with: `/dashboard/settings?razorpay=<x>`.
+ * The URL carries only this enum; every sentence is ours, never anything from the query string.
+ */
+export const RAZORPAY_CONNECT_OUTCOMES = {
+  connected: { tone: "success", text: "Razorpay account connected." },
+  denied: {
+    tone: "info",
+    text: "Razorpay was not connected: the request was declined on Razorpay's page.",
+  },
+  invalid_state: {
+    tone: "error",
+    text: "That connection attempt expired or came from another browser. Press Connect Razorpay to start again.",
+  },
+  owner_only: {
+    tone: "error",
+    text: "Only an owner of this organization can connect a Razorpay account.",
+  },
+  account_in_use: {
+    tone: "error",
+    text: "That Razorpay account is already connected to another organization. Disconnect it there first, or use a different account.",
+  },
+  not_configured: {
+    tone: "error",
+    text: "Connecting a Razorpay account is not available on this platform yet.",
+  },
+  rate_limited: {
+    tone: "error",
+    text: "Too many connection attempts. Wait a few minutes and try again.",
+  },
+  error: {
+    tone: "error",
+    text: "Something went wrong while connecting Razorpay. Nothing was saved; try again.",
+  },
+} as const;
+
+export type RazorpayConnectOutcome = keyof typeof RAZORPAY_CONNECT_OUTCOMES;
+
+/** Reconnect is offered once the refresh token has this long (or less) left. */
+export const RAZORPAY_RECONNECT_WINDOW_DAYS = 30;
+
+/** Where an organizer finishes Razorpay's own account activation (KYC). */
+export const RAZORPAY_DASHBOARD_URL = "https://dashboard.razorpay.com";
+
+/** The "How buyers pay" choice for the connected rail, one label per surface density. */
+export const RAZORPAY_CONNECT_LABELS = {
+  short: "Your Razorpay account",
+  long: "Your Razorpay account — money goes straight to your Razorpay balance, no platform fee",
+  hint: "Buyers pay through Razorpay into your own account. Refunds are sent from it too.",
+  unavailable: "Your Razorpay account (not available yet)",
+  notConnected:
+    "Connect your Razorpay account in Settings to publish on this rail (owners only).",
+} as const;

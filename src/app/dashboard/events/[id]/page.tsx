@@ -185,7 +185,14 @@ export default async function EventPage({ params, searchParams }: Props) {
 
       <ScannerPinCard event={event} />
 
-      <EventForm event={event} orgHasCollectionVpa={Boolean(state.org.collectionVpa)} />
+      <EventForm
+        event={event}
+        orgHasCollectionVpa={Boolean(state.org.collectionVpa)}
+        razorpayConnect={{
+          configured: state.org.razorpayConnect.configured,
+          connected: state.org.razorpayConnect.connected,
+        }}
+      />
 
       {/* Last on the page on purpose — the two irreversible-ish actions sit below everything an
           organizer came here to do, not beside the publish button they press every day. */}

@@ -66,6 +66,10 @@ export default async function NewEventPage() {
         orgName={state.org.name}
         orgDefaultPaymentMode={state.org.defaultPaymentMode}
         orgHasCollectionVpa={Boolean(state.org.collectionVpa)}
+        razorpayConnect={{
+          configured: state.org.razorpayConnect.configured,
+          connected: state.org.razorpayConnect.connected,
+        }}
         {...defaultWindow()}
       />
     </div>

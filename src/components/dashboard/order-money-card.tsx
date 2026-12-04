@@ -61,6 +61,9 @@ function Line({
 export function OrderMoneyCard({ order }: { order: OrderDetail }) {
   const buyerBears = order.feeBearerSnapshot === "BUYER";
   const isDirectUpi = order.paymentMode === "UPI_VPA";
+  // The connected rail: the buyer paid the organizer's own Razorpay account. Like direct UPI,
+  // nothing passes through IntelliForge, so there is no platform fee, no net owed and no payout.
+  const isConnected = order.paymentMode === "RAZORPAY_CONNECT";
   const settled = order.status === "PAID";
 
   const net = organizerNetPaise({
@@ -78,8 +81,14 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
       <CardHeader>
         <CardTitle>Money</CardTitle>
         <CardDescription>
-          Priced at {ratePart} plus any flat per-ticket component, the rate stored on this order
-          when it was placed. Changing your fee settings never re-prices it.
+          {isConnected ? (
+            "This order was paid on the “Your Razorpay account” rail. No platform fee applies to it."
+          ) : (
+            <>
+              Priced at {ratePart} plus any flat per-ticket component, the rate stored on this
+              order when it was placed. Changing your fee settings never re-prices it.
+            </>
+          )}
         </CardDescription>
       </CardHeader>
 
@@ -103,7 +112,21 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
         <div>
           <p className="label-caps mb-1 text-[var(--ink-faint)]">What reaches you</p>
 
-          {isDirectUpi ? (
+          {isConnected ? (
+            <div className="space-y-2 py-1">
+              <p className="text-sm text-[var(--ink-muted)]">
+                Paid directly to your Razorpay account. This money never passed through
+                IntelliForge, so there is no net for us to settle — Razorpay pays it out to you
+                on its own schedule, after its own fee.
+              </p>
+              {order.refundedPaise > 0 ? (
+                <p className="text-sm text-[var(--ink-muted)]">
+                  {formatPaise(order.refundedPaise)} has been refunded — refunds on this rail
+                  come out of your own Razorpay account.
+                </p>
+              ) : null}
+            </div>
+          ) : isDirectUpi ? (
             /*
               The direct-UPI rail never routes money through IntelliForge — the buyer paid the
               organizer's own VPA. There is no settlement to compute and reporting a "net" here

@@ -20,6 +20,7 @@ import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { OrgWithCollection } from "@/components/dashboard/data";
 import { optionalPhoneSchema, orgUpdateSchema } from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
+import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
 
 /**
  * Organization profile and payout settings. `PUT /api/org`, OWNER only.
@@ -649,6 +650,16 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
             >
               <option value="UPI_VPA">Direct UPI — you confirm each payment by hand</option>
               <option value="GATEWAY">Razorpay gateway — instant confirmation, platform fee applies</option>
+              <option
+                value="RAZORPAY_CONNECT"
+                disabled={
+                  !org.razorpayConnect.configured && draft.defaultPaymentMode !== "RAZORPAY_CONNECT"
+                }
+              >
+                {org.razorpayConnect.configured || draft.defaultPaymentMode === "RAZORPAY_CONNECT"
+                  ? RAZORPAY_CONNECT_LABELS.long
+                  : RAZORPAY_CONNECT_LABELS.unavailable}
+              </option>
             </SelectInput>
           </Field>
 

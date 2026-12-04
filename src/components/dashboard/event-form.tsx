@@ -21,7 +21,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { EventWithPaymentMode } from "@/components/dashboard/data";
-import { CATEGORIES, CITIES, DEFAULT_TIMEZONE } from "@/lib/constants";
+import { CATEGORIES, CITIES, DEFAULT_TIMEZONE, RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
+import { HelpLink } from "@/components/help/help-link";
 import { eventUpdateSchema } from "@/lib/validations";
 
 /**
@@ -97,12 +98,16 @@ type FieldErrors = Partial<Record<keyof Draft, string>>;
 export function EventForm({
   event,
   orgHasCollectionVpa = false,
+  razorpayConnect = { configured: false, connected: false },
 }: {
   event: EventWithPaymentMode;
   /** Whether `Organization.collectionVpa` is set. Publishing a UPI_VPA event with none configured
    * is refused server-side; this only warns *before* that refusal, at the point the organizer is
    * choosing the rail rather than after they hit "Publish" at the top of the page. */
   orgHasCollectionVpa?: boolean;
+  /** `OrgDto.razorpayConnect`'s every-admin fields. Publishing a `RAZORPAY_CONNECT` event with no
+   * live connection is a 409 `GATEWAY_NOT_CONNECTED`; this warns at the point of choosing. */
+  razorpayConnect?: { configured: boolean; connected: boolean };
 }) {
   const router = useRouter();
   const [draft, setDraft] = useState<Draft>(() => draftFrom(event));
@@ -500,6 +505,14 @@ export function EventForm({
             >
               <option value="UPI_VPA">Direct UPI — money goes straight to you, you confirm each payment by hand</option>
               <option value="GATEWAY">Razorpay gateway — instant confirmation, a platform fee applies</option>
+              <option
+                value="RAZORPAY_CONNECT"
+                disabled={!razorpayConnect.configured && draft.paymentMode !== "RAZORPAY_CONNECT"}
+              >
+                {razorpayConnect.configured || draft.paymentMode === "RAZORPAY_CONNECT"
+                  ? RAZORPAY_CONNECT_LABELS.long
+                  : RAZORPAY_CONNECT_LABELS.unavailable}
+              </option>
             </SelectInput>
             {draft.paymentMode === "UPI_VPA" && !orgHasCollectionVpa ? (
               <p
@@ -508,6 +521,15 @@ export function EventForm({
               >
                 Your organization has no collection UPI id set — add one in Settings before
                 publishing, or this event cannot be published on the direct-UPI rail.
+              </p>
+            ) : null}
+            {draft.paymentMode === "RAZORPAY_CONNECT" && !razorpayConnect.connected ? (
+              <p
+                role="alert"
+                className="mt-1.5 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-3 py-2 text-xs text-[var(--warning)]"
+              >
+                {RAZORPAY_CONNECT_LABELS.notConnected}{" "}
+                <HelpLink to="organizers/connect-razorpay" label="How connecting works" />
               </p>
             ) : null}
           </Field>

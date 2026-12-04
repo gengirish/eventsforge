@@ -353,7 +353,7 @@ export default async function EventPage({ params }: Props) {
                   Gated on the rail and on there being something to pay for: a free event, or one
                   collecting through the organizer's own VPA, never opens Razorpay at all.
                 */}
-                {event.paymentMode === "GATEWAY" &&
+                {(event.paymentMode === "GATEWAY" || event.paymentMode === "RAZORPAY_CONNECT") &&
                 event.tiers.some((t) => t.pricePaise > 0) ? (
                   <>
                     <link rel="preconnect" href="https://checkout.razorpay.com" />
