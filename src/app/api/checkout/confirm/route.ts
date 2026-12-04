@@ -218,10 +218,20 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     return apiError("This order requires a payment reference to confirm", 400);
   }
 
-  // The gateway order id must match the one *we* attached to this order. Without this check a
-  // caller could present a genuine, correctly-signed payment for a different (cheaper) order
-  // and have it confirm this one.
-  if (order.razorpayOrderId && order.razorpayOrderId !== rzpOrderId) {
+  // Only a Razorpay-rail order can be confirmed with a Razorpay payment. A `UPI_VPA` order is
+  // settled by a human through `verifyUpiPayment()` and never carries a `razorpayOrderId`, so
+  // letting it through to the checks below meant ANY genuine platform payment — a ₹1 ticket
+  // bought on the attacker's own event — could confirm somebody else's ₹5,000 UPI order, and
+  // the same payment could be replayed onto as many orders as they liked.
+  if (order.paymentModeSnapshot !== "GATEWAY" && order.paymentModeSnapshot !== "RAZORPAY_CONNECT") {
+    return apiError("This order is not paid through the payment gateway", 409);
+  }
+
+  // The gateway order id must match the one *we* attached to this order — strictly. It used to
+  // be skipped when `razorpayOrderId` was NULL, which is exactly the order a caller must not be
+  // able to name: without an attached Razorpay order, Checkout was never opened for it, so no
+  // genuine payment for it can exist.
+  if (!order.razorpayOrderId || order.razorpayOrderId !== rzpOrderId) {
     return apiError("That payment does not belong to this order", 409);
   }
 
@@ -241,6 +251,11 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     return await shape(connected.paid);
   }
 
+  // The amount the gateway reports, when we asked it. Passed to `markOrderPaid()` so its
+  // `AMOUNT_MISMATCH` guard applies; on the signature path the Razorpay order's own fixed amount
+  // is what the signature binds.
+  let fetchedAmountPaise: number | undefined;
+
   let verified = false;
   if (signature && verifyPaymentSignatureFromEnv(rzpOrderId, rzpPaymentId, signature)) {
     verified = true;
@@ -259,9 +274,10 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     }
     const payment = fetched.value;
     // Belt and braces: the gateway's own record has to agree about which order it paid.
-    verified =
-      payment.status === "captured" &&
-      (!payment.orderId || payment.orderId === rzpOrderId);
+    // `payment.orderId` must be present: a captured payment with no order (a payment link, a
+    // dashboard charge) used to pass here, so any such pay_ id confirmed any order.
+    verified = payment.status === "captured" && payment.orderId === rzpOrderId;
+    fetchedAmountPaise = payment.amountPaise;
   }
 
   if (!verified) {
@@ -274,7 +290,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     await markOrderPaid({
       orderId: order.id,
       reason: "CLIENT",
-      payment: { razorpayPaymentId: rzpPaymentId },
+      payment: { razorpayPaymentId: rzpPaymentId, amountPaise: fetchedAmountPaise },
       fulfill: true,
     })
   );
