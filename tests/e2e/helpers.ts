@@ -177,6 +177,14 @@ export async function seedOrg(options: {
   /** Seeds new events only. Every `SeedEvent` states its own rail, so this changes nothing here
    *  and exists for specs asserting on the settings surface itself. */
   defaultPaymentMode?: "GATEWAY" | "UPI_VPA" | "RAZORPAY_CONNECT";
+  /**
+   * `Organization.plan`. **Defaults to PRO here, deliberately not to the column's FREE.** Every
+   * org starts on FREE in the product (2026-12-04), and FREE caps an event at 100 seats, one live
+   * event, no FILE questions and no Razorpay Connect — so a fixture that inherited it would be
+   * refused `PLAN_LIMIT` one step before whatever a spec set out to test, the same way an unstated
+   * `paymentMode` once rerouted specs into the UPI branch. A spec about the limits passes `FREE`.
+   */
+  plan?: "FREE" | "PARTNER" | "PRO";
   events?: SeedEvent[];
 }): Promise<{
   orgId: string;
@@ -197,6 +205,7 @@ export async function seedOrg(options: {
       collectionVpa: options.collectionVpa,
       collectionVpaName: options.collectionVpaName,
       ...(options.defaultPaymentMode ? { defaultPaymentMode: options.defaultPaymentMode } : {}),
+      plan: options.plan ?? "PRO",
     },
     select: { id: true, slug: true },
   });

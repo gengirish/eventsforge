@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/components/dashboard/event-danger-zone.tsx, src/app/api/events/[id]/route.ts, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/components/dashboard/field-editor.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts, src/components/dashboard/duplicate-event.tsx, src/app/api/events/[id]/duplicate/route.ts, src/lib/event-duplicate.ts */}
+{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/components/dashboard/event-danger-zone.tsx, src/app/api/events/[id]/route.ts, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/components/dashboard/field-editor.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts, src/components/dashboard/duplicate-event.tsx, src/app/api/events/[id]/duplicate/route.ts, src/lib/event-duplicate.ts, src/lib/plan-limits.ts */}
 
 Creating an event is one screen. You give it a name, a start and an end, a price and a capacity,
 and press one button — and what comes out is an event that already has something to sell.
@@ -28,7 +28,8 @@ it, so set it before you set the times.
 **Ticket price** — leave it blank for a free event. Type a number in rupees for a paid one.
 </Step>
 <Step>
-**Capacity** — leave it blank for unlimited, or type the number of tickets you have.
+**Capacity** — leave it blank for unlimited, or type the number of tickets you have. On the Free
+plan a blank box means <Num>100</Num>, the most one event can hold on that plan.
 </Step>
 <Step>
 **How buyers pay** — the payment rail for this event. It starts from your organization default
@@ -61,6 +62,10 @@ The chip at the top right decides what happens when you press the button.
 organization has no collection UPI id yet. That is not a bug: an event cannot sell to an address
 that has not been set. Add one under Settings, or switch the event to Your Razorpay account. See
 <HelpLink to="organizers/getting-paid-to-your-upi-id" label="Getting paid to your own UPI id" />.
+
+On the Free plan it also greys out while you already have a published event that has not ended:
+that plan allows one at a time. Unpublish the other, wait for it to end, or ask IntelliForge to
+move you to a larger plan. Publishing from the event page is refused for the same reason.
 
 ## The venue pin
 

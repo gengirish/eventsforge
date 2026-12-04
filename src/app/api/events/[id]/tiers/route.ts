@@ -8,6 +8,8 @@ import {
   tierUpdateSchema,
 } from "@/lib/validations";
 import { tierCapacityConflictMessage, toTierDto, type TierDto } from "@/app/api/_dto";
+import { planLimitResponse } from "@/app/api/_plan";
+import { checkTierSeats } from "@/lib/plans";
 
 /**
  * POST  /api/events/[id]/tiers — create a TicketType. MANAGER+.
@@ -47,6 +49,16 @@ export const POST = withApiErrors(
 
     const event = await findOwnedEvent(eventId, session.orgId);
     if (!event) return apiError("Event not found", 404);
+
+    // Plan limit: seats per event, summed across tiers. Enforced here, where the tier is sized,
+    // so a FREE event sells out at its ceiling instead of refusing a buyer at checkout.
+    const seatRefusal = await checkTierSeats({
+      orgId: session.orgId,
+      eventId: event.id,
+      tierId: null,
+      next: { quantityTotal: input.quantityTotal, archived: false },
+    });
+    if (seatRefusal) return planLimitResponse(seatRefusal);
 
     const tier = await prisma.ticketType.create({
       data: {
@@ -92,9 +104,31 @@ export const PATCH = withApiErrors(
 
     const existing = await prisma.ticketType.findFirst({
       where: { id: input.id, eventId: event.id },
-      select: { id: true, quantityHeld: true, quantitySold: true },
+      select: {
+        id: true,
+        quantityHeld: true,
+        quantitySold: true,
+        quantityTotal: true,
+        archivedAt: true,
+      },
     });
     if (!existing) return apiError("Ticket type not found", 404);
+
+    // Plan limit: resizing or unarchiving a tier changes the event's committed seats. A change
+    // that does not raise them (a shrink, a rename, an archive) is always accepted, so an event
+    // that was over the cap when its org landed on FREE can still be edited.
+    if (input.quantityTotal !== undefined || input.archived !== undefined) {
+      const seatRefusal = await checkTierSeats({
+        orgId: session.orgId,
+        eventId: event.id,
+        tierId: existing.id,
+        next: {
+          quantityTotal: input.quantityTotal ?? existing.quantityTotal,
+          archived: input.archived ?? existing.archivedAt !== null,
+        },
+      });
+      if (seatRefusal) return planLimitResponse(seatRefusal);
+    }
 
     if (input.quantityTotal !== undefined) {
       // One conditional UPDATE, the same shape as the hold in CLAUDE.md "Inventory": Postgres

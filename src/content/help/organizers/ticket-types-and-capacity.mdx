@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx */}
+{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx, src/lib/plan-limits.ts */}
 
 A ticket type is a thing someone can buy: a price, a capacity, and the rules around both.
 
@@ -16,7 +16,8 @@ A ticket type is a thing someone can buy: a price, a capacity, and the rules aro
 - **Price** — in rupees. Use <Num>0</Num> for a free ticket; a free order skips payment
   entirely and issues immediately.
 - **Capacity** — how many exist. Sold and held seats count against it. Leave it blank for
-  unlimited.
+  unlimited — except on the Free plan, which allows up to <Num>100</Num> seats per event across
+  all its ticket types, so every type needs a number. **Billing** shows your plan.
 - **Min / max per order** — a minimum is for things that only make sense in pairs; a maximum is
   the usual defence against one person taking the room.
 - **Sales start / end** — optional, and **per ticket type**. Outside the window the type shows as
@@ -128,6 +129,14 @@ A Razorpay checkout holds seats for <Num>10</Num> minutes, which is plenty for a
 UPI order holds them for up to <Num>3</Num> hours, because a human has to read a bank statement
 before the ticket exists. Either way the hold never outlives the event.
 </Callout>
+
+## On the Free plan
+
+An organization on the Free plan can sell up to <Num>100</Num> seats per event, counted across all of
+its ticket types — an archived type still counts the tickets it already sold. Adding a type, raising a
+capacity or restoring an archived type past that is refused with the reason. Lowering a capacity is
+always allowed, so an event that was larger before your organization moved to the Free plan keeps
+selling and stays editable. To raise the limit, ask IntelliForge to move you to a larger plan.
 
 ## What "unlimited" really means
 

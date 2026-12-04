@@ -15,6 +15,8 @@ import { isValidVpa } from "@/lib/upi";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
+import { planLimitResponse } from "@/app/api/_plan";
+import { checkPublish, loadOrgPlan, paymentModeRefusal } from "@/lib/plans";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
 
 /**
@@ -139,6 +141,24 @@ export const PATCH = withApiErrors(
       if (activeTiers === 0) {
         return apiError("Add at least one ticket type before publishing", 409);
       }
+    }
+
+    // Plan limits (src/lib/plans.ts) — checked where the organizer configures, never at checkout.
+    // Switching ONTO Razorpay Connect is a plan decision whatever the status; an event already on
+    // it echoes the value back unchanged with every edit, and that stays accepted. Publishing
+    // checks every limit at once, since it is the moment a draft becomes reachable by buyers.
+    if (input.paymentMode !== undefined && input.paymentMode !== current.paymentMode) {
+      const refusal = paymentModeRefusal(await loadOrgPlan(session.orgId), input.paymentMode);
+      if (refusal) return planLimitResponse(refusal);
+    }
+    if (nextStatus === "PUBLISHED" && current.status !== "PUBLISHED") {
+      const refusal = await checkPublish({
+        orgId: session.orgId,
+        eventId: current.id,
+        paymentMode: nextPaymentMode,
+        endsAt,
+      });
+      if (refusal) return planLimitResponse(refusal);
     }
 
     // A UPI_VPA event whose organization has no usable collection VPA cannot take a single

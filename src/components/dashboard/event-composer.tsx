@@ -188,6 +188,7 @@ export function EventComposer({
   orgDefaultPaymentMode = "UPI_VPA",
   orgHasCollectionVpa = false,
   razorpayConnect = { configured: false, connected: false },
+  plan = { maxSeatsPerEvent: null, liveEventsFull: false, razorpayConnect: true },
   defaultStartsAt,
   defaultEndsAt,
 }: {
@@ -204,6 +205,12 @@ export function EventComposer({
    *  cross-table rule as `collectionVpa`, and pre-empted the same way. `configured: false` means
    *  the platform has no OAuth app at all, so the choice is offered disabled with its reason. */
   razorpayConnect?: { configured: boolean; connected: boolean };
+  /** The org's plan limits that this screen can run into (src/lib/plan-limits.ts), pre-empted
+   *  for the same reason as the two above: the server refuses with `PLAN_LIMIT` (409) either
+   *  way, and a refusal on call 2 or 3 strands a half-created event. `liveEventsFull` is computed
+   *  on the server, because counting live events needs the clock and the database. Omitted means
+   *  unlimited. */
+  plan?: { maxSeatsPerEvent: number | null; liveEventsFull: boolean; razorpayConnect: boolean };
   /** The prefilled window, as ISO instants computed on the server — see `splitInstant`. Two
    *  empty date boxes are a worse first impression than a sensible guess, and the guess costs
    *  nothing to overwrite. */
@@ -229,7 +236,11 @@ export function EventComposer({
       startTime: start.time,
       endDate: end.date,
       endTime: end.time,
-      paymentMode: orgDefaultPaymentMode === "GATEWAY" ? "UPI_VPA" : orgDefaultPaymentMode,
+      paymentMode:
+        orgDefaultPaymentMode === "GATEWAY" ||
+        (orgDefaultPaymentMode === "RAZORPAY_CONNECT" && !plan.razorpayConnect)
+          ? "UPI_VPA"
+          : orgDefaultPaymentMode,
       priceRupees: "",
       capacity: "",
       publish: false,
@@ -270,7 +281,9 @@ export function EventComposer({
   const upiBlocked = draft.paymentMode === "UPI_VPA" && !orgHasCollectionVpa;
   /** Likewise a connected-rail event with no live Razorpay connection. */
   const connectBlocked = draft.paymentMode === "RAZORPAY_CONNECT" && !razorpayConnect.connected;
-  const publishBlocked = upiBlocked || connectBlocked;
+  /** And publishing past the plan's live-event cap. */
+  const planBlocked = plan.liveEventsFull;
+  const publishBlocked = upiBlocked || connectBlocked || planBlocked;
   const publish = draft.publish && !publishBlocked;
 
   /**
@@ -325,11 +338,20 @@ export function EventComposer({
     }
 
     // ── Capacity. Empty is unlimited — see `UNLIMITED_CAPACITY` for what that really writes. ─
+    // On a capped plan, empty means the plan's ceiling instead — the same "empty is the default"
+    // rule, with the plan supplying the default. This is the event's first tier, so its capacity
+    // IS the event's committed seats.
+    const seatCap = plan.maxSeatsPerEvent;
     const capacityRaw = draft.capacity.trim();
-    let quantityTotal = UNLIMITED_CAPACITY;
+    let quantityTotal = seatCap ?? UNLIMITED_CAPACITY;
     if (capacityRaw !== "") {
       if (!/^\d+$/.test(capacityRaw)) {
-        next.capacity = "Enter a whole number of tickets, or leave it blank for unlimited";
+        next.capacity =
+          seatCap === null
+            ? "Enter a whole number of tickets, or leave it blank for unlimited"
+            : `Enter a whole number of tickets, up to ${seatCap}`;
+      } else if (seatCap !== null && Number(capacityRaw) > seatCap) {
+        next.capacity = `Your plan allows up to ${seatCap} seats per event`;
       } else if (Number(capacityRaw) < 1) {
         // Zod allows 0, but a tier created at zero is an event that is sold out before it opens.
         next.capacity = "An event needs at least one ticket";
@@ -511,9 +533,11 @@ export function EventComposer({
             </BareSelect>
             {publishBlocked ? (
               <p id="event-visibility-hint" className="text-xs text-[var(--warning)]">
-                {connectBlocked
-                  ? RAZORPAY_CONNECT_LABELS.notConnected
-                  : "Add a collection UPI id in Settings to publish on the direct-UPI rail."}
+                {planBlocked
+                  ? "Your plan allows one published event at a time, and you already have one that has not ended."
+                  : connectBlocked
+                    ? RAZORPAY_CONNECT_LABELS.notConnected
+                    : "Add a collection UPI id in Settings to publish on the direct-UPI rail."}
               </p>
             ) : null}
           </div>
@@ -816,7 +840,11 @@ export function EventComposer({
             id="event-capacity"
             label="Capacity"
             icon={<Users className="size-4" />}
-            hint="Total tickets. Leave blank for unlimited."
+            hint={
+              plan.maxSeatsPerEvent === null
+                ? "Total tickets. Leave blank for unlimited."
+                : `Total tickets. Your plan allows up to ${plan.maxSeatsPerEvent} per event.`
+            }
             error={fieldErrors.capacity}
           >
             <input
@@ -824,7 +852,7 @@ export function EventComposer({
               inputMode="numeric"
               value={draft.capacity}
               onChange={(e) => set("capacity", e.target.value)}
-              placeholder="Unlimited"
+              placeholder={plan.maxSeatsPerEvent === null ? "Unlimited" : String(plan.maxSeatsPerEvent)}
               disabled={pending}
               className={cn(bareInputRight, "numeric w-28")}
             />
@@ -853,11 +881,16 @@ export function EventComposer({
               <option value="UPI_VPA">Direct UPI</option>
               <option
                 value="RAZORPAY_CONNECT"
-                disabled={!razorpayConnect.configured && draft.paymentMode !== "RAZORPAY_CONNECT"}
+                disabled={
+                  (!razorpayConnect.configured || !plan.razorpayConnect) &&
+                  draft.paymentMode !== "RAZORPAY_CONNECT"
+                }
               >
-                {razorpayConnect.configured || draft.paymentMode === "RAZORPAY_CONNECT"
-                  ? RAZORPAY_CONNECT_LABELS.short
-                  : RAZORPAY_CONNECT_LABELS.unavailable}
+                {!plan.razorpayConnect && draft.paymentMode !== "RAZORPAY_CONNECT"
+                  ? `${RAZORPAY_CONNECT_LABELS.short} (not in your plan)`
+                  : razorpayConnect.configured || draft.paymentMode === "RAZORPAY_CONNECT"
+                    ? RAZORPAY_CONNECT_LABELS.short
+                    : RAZORPAY_CONNECT_LABELS.unavailable}
               </option>
             </BareSelect>
           </OptionRow>

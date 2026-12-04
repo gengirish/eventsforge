@@ -1,4 +1,4 @@
-{/* Sources: src/lib/registration-forms.ts, src/lib/blob.ts, src/lib/registration-uploads.ts, src/app/api/checkout/upload/route.ts, src/app/api/orders/[id]/files/[fieldId]/route.ts, src/components/public/registration-fields.tsx, src/components/public/registration-file-upload.ts, src/components/dashboard/registration-answers.tsx */}
+{/* Sources: src/lib/registration-forms.ts, src/lib/blob.ts, src/lib/registration-uploads.ts, src/app/api/checkout/upload/route.ts, src/app/api/orders/[id]/files/[fieldId]/route.ts, src/components/public/registration-fields.tsx, src/components/public/registration-file-upload.ts, src/components/dashboard/registration-answers.tsx, src/lib/plan-limits.ts */}
 
 Some events need a document, not an answer. A trek needs a medical declaration, a workshop needs
 proof of student status, a venue with an age limit needs an ID. A registration field of type
@@ -64,6 +64,13 @@ themselves, and their file replaces the original holder's.
 That is on purpose rather than an oversight. A t-shirt size belonging to someone who is not coming
 is merely wrong; an ID or a medical form belonging to them is worse than useless at the door. See
 <HelpLink to="organizers/transferring-a-ticket">Transferring a ticket</HelpLink>.
+
+## On the Free plan
+
+File questions are not included in the Free plan: **File upload** is greyed out when you add a
+question, and an event carrying one cannot be published. A File question that already exists keeps
+working, so nothing that is live stops collecting. To add one, ask IntelliForge to move you to a
+larger plan.
 
 ## If uploads are not switched on
 

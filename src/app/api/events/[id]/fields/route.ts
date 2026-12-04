@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
+import { planLimitResponse } from "@/app/api/_plan";
+import { fieldTypeRefusal, loadOrgPlan } from "@/lib/plans";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { firstIssueMessage, nullable } from "@/lib/validations";
@@ -147,6 +149,10 @@ export const POST = withApiErrors(
     const tierError = await rejectForeignTiers(event.id, input.ticketTypeIds);
     if (tierError) return apiError(tierError, 400);
 
+    // Plan limit: FILE questions (they spend Blob storage on attendee uploads).
+    const planRefusal = fieldTypeRefusal(await loadOrgPlan(session.orgId), input.type);
+    if (planRefusal) return planLimitResponse(planRefusal);
+
     // Appended to the end unless the caller places it. Two fields sharing a `sortOrder` is not
     // an error — `sortFields()` breaks the tie by id so the order stays total either way.
     let sortOrder = input.sortOrder;
@@ -201,7 +207,7 @@ export const PATCH = withApiErrors(
 
     return isReorder
       ? reorderFields(raw, event.id)
-      : updateField(raw, event.id);
+      : updateField(raw, event.id, session.orgId);
   }
 );
 
@@ -238,7 +244,7 @@ async function reorderFields(raw: unknown, eventId: string): Promise<Response> {
   return apiOk<{ fields: FormFieldDef[] }>({ fields: rows.map(toFormFieldDef) });
 }
 
-async function updateField(raw: unknown, eventId: string): Promise<Response> {
+async function updateField(raw: unknown, eventId: string, orgId: string): Promise<Response> {
   const parsed = fieldUpdateSchema.safeParse(raw);
   if (!parsed.success) return apiError(firstIssueMessage(parsed.error), 400);
   const input = parsed.data;
@@ -252,6 +258,12 @@ async function updateField(raw: unknown, eventId: string): Promise<Response> {
   if (tierError) return apiError(tierError, 400);
 
   const current = toFormFieldDef(existing);
+
+  // Plan limit: turning a question INTO a file upload. An existing FILE question stays editable.
+  if (input.type !== undefined && input.type !== current.type) {
+    const planRefusal = fieldTypeRefusal(await loadOrgPlan(orgId), input.type);
+    if (planRefusal) return planLimitResponse(planRefusal);
+  }
 
   // The guards only matter once answers exist, so the count is the cheap first question. A
   // form still being built is fully editable.

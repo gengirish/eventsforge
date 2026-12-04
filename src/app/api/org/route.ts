@@ -12,6 +12,8 @@ import {
 } from "@/lib/validations";
 import { toOrgDto, type OrgDto } from "@/app/api/_dto";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
+import { planLimitResponse } from "@/app/api/_plan";
+import { paymentModeRefusal } from "@/lib/plans";
 
 /**
  * GET  /api/org — the caller's organization. Any admin; finance fields OWNER-only.
@@ -55,6 +57,20 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
       { status: 409 }
     );
+  }
+
+  // Plan limit: choosing Razorpay Connect as the default rail. Only a *change* is checked — the
+  // settings form sends its whole field set, so an org downgraded while defaulting to Connect
+  // must still be able to save its other settings.
+  if (input.defaultPaymentMode === "RAZORPAY_CONNECT") {
+    const current = await prisma.organization.findUnique({
+      where: { id: session.orgId },
+      select: { plan: true, defaultPaymentMode: true },
+    });
+    if (current && current.defaultPaymentMode !== "RAZORPAY_CONNECT") {
+      const refusal = paymentModeRefusal(current.plan, "RAZORPAY_CONNECT");
+      if (refusal) return planLimitResponse(refusal);
+    }
   }
 
   // `slug` is absent on purpose: it is the /o/[orgSlug] URL and renaming it breaks every link

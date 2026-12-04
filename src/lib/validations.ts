@@ -1430,3 +1430,24 @@ export const inviteCreateSchema = z.object({
     .optional(),
 });
 export type InviteCreateInput = z.infer<typeof inviteCreateSchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Organization plans — POST /api/admin/orgs/plan (ADMIN_SECRET)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The operator names an org by **slug or id**, exactly one: the slug is what an operator reads off
+ * `/o/[orgSlug]`, the id is what a script or the database hands them. Accepting both under one key
+ * would let a slug that happens to look like a cuid resolve to a different org.
+ */
+export const orgPlanSetSchema = z
+  .object({
+    orgId: z.string().trim().min(1).max(64).optional(),
+    orgSlug: z.string().trim().min(1).max(80).optional(),
+    plan: z.enum(["FREE", "PARTNER", "PRO"]),
+  })
+  .refine((v) => (v.orgId === undefined) !== (v.orgSlug === undefined), {
+    message: "Name the organization by orgId or orgSlug, not both",
+  });
+
+export type OrgPlanSetInput = z.infer<typeof orgPlanSetSchema>;

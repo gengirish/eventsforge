@@ -46,6 +46,17 @@ enum FeeBearer {
   ORGANIZER
 }
 
+/// What an organization may configure (src/lib/plans.ts holds the limits). FREE is capped;
+/// PARTNER (a design partner, free by agreement) and PRO (paying) are unlimited today and kept
+/// apart so the dashboard and reporting can tell them apart. Changed only by the platform
+/// operator through `POST /api/admin/orgs/plan`, never by the organizer: OWNER is the
+/// organizer's role, and an OWNER-editable plan is a self-granted upgrade.
+enum OrgPlan {
+  FREE
+  PARTNER
+  PRO
+}
+
 /// Which rail the money travels on. Snapshotted onto each Order, like FeeBearer, because
 /// an organizer who switches rails mid-sale must not retroactively change how an order that
 /// has already been paid is understood.
@@ -335,6 +346,15 @@ model Organization {
   /// account they have not been onboarded to. `Event.paymentMode` is what checkout reads;
   /// this only seeds it at creation, so changing this never moves a live event.
   defaultPaymentMode PaymentMode @default(UPI_VPA)
+
+  /// Limits are enforced where the organizer CONFIGURES (publish, tier capacity, field type,
+  /// connecting Razorpay), never where a buyer checks out: a plan change must never refuse a
+  /// cart on a page that is already live. A downgrade therefore unpublishes nothing; it
+  /// refuses the next change that would exceed the plan. Every org starts on FREE, including
+  /// the ones that existed when this shipped (owner's decision, 2026-12-04).
+  plan          OrgPlan   @default(FREE)
+  /// When the operator last changed `plan`. NULL means never changed since creation.
+  planUpdatedAt DateTime? @db.Timestamptz(3)
 
   verified  Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamptz(3)

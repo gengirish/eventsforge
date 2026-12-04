@@ -18,6 +18,8 @@ import {
   type EventDto,
   type EventListDto,
 } from "@/app/api/_dto";
+import { planLimitResponse } from "@/app/api/_plan";
+import { paymentModeRefusal } from "@/lib/plans";
 
 /**
  * GET  /api/events — org-scoped list. MANAGER+.
@@ -87,7 +89,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   // stale org default may create a new event on it.
   const org = await prisma.organization.findUnique({
     where: { id: session.orgId },
-    select: { defaultPaymentMode: true },
+    select: { defaultPaymentMode: true, plan: true },
   });
   if (!org) return apiError("Organization not found", 404);
 
@@ -98,6 +100,10 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
       { status: 409 }
     );
   }
+  // Plan limit: a FREE org cannot start an event on Razorpay Connect — explicitly, or through a
+  // default set while it was on a larger plan. Refused rather than silently moved to UPI.
+  const planRefusal = paymentModeRefusal(org.plan, paymentMode);
+  if (planRefusal) return planLimitResponse(planRefusal);
 
   try {
     const event = await prisma.event.create({

@@ -156,6 +156,7 @@ export default async function EventPage({ params, searchParams }: Props) {
         // An age floor is only enforceable when some live question is marked as the date of
         // birth; the tier editor says so rather than letting the gap surface at a gate.
         hasDateOfBirthField={Object.values(form.semantics).includes("DATE_OF_BIRTH")}
+        seatCap={state.org.planLimits.maxSeatsPerEvent}
       />
 
       {/* Directly under the tiers, because a question is routinely scoped to one of them and
@@ -167,6 +168,7 @@ export default async function EventPage({ params, searchParams }: Props) {
         answerCounts={form.answerCounts}
         semantics={form.semantics}
         optionLimits={form.optionLimits}
+        fileQuestions={state.org.planLimits.fileQuestions}
       />
 
       {/* Under the questions, because an invite has to answer them, and above promos because a
