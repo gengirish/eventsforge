@@ -146,8 +146,10 @@ export type SeedEvent = {
    * So the fixture states the rail rather than inheriting one. `GATEWAY` is the default because
    * every spec written before the UPI rail assumed it; `upi.spec.ts` asks for `UPI_VPA` and pairs
    * it with a `collectionVpa` on the org, which is the only combination that can actually sell.
+   * `razorpay-connect.spec.ts` asks for `RAZORPAY_CONNECT` and seeds the org's
+   * `RazorpayConnection` row (or deliberately does not) itself.
    */
-  paymentMode?: "GATEWAY" | "UPI_VPA";
+  paymentMode?: "GATEWAY" | "UPI_VPA" | "RAZORPAY_CONNECT";
   tiers?: SeedTier[];
 };
 
@@ -174,7 +176,7 @@ export async function seedOrg(options: {
   collectionVpaName?: string;
   /** Seeds new events only. Every `SeedEvent` states its own rail, so this changes nothing here
    *  and exists for specs asserting on the settings surface itself. */
-  defaultPaymentMode?: "GATEWAY" | "UPI_VPA";
+  defaultPaymentMode?: "GATEWAY" | "UPI_VPA" | "RAZORPAY_CONNECT";
   events?: SeedEvent[];
 }): Promise<{
   orgId: string;
@@ -349,7 +351,14 @@ export async function seedTicket(opts: {
    * which is right for a free order and wrong as a stand-in for a gateway sale.
    */
   razorpayPaymentId?: string | null;
-  paymentModeSnapshot?: "GATEWAY" | "UPI_VPA";
+  /**
+   * A connected-rail order (`RAZORPAY_CONNECT`) that went through Checkout carries both of these:
+   * the CHECK `Order_connect_account` refuses a connected order with a gateway order id but no
+   * account, so a realistic fixture sets them together.
+   */
+  razorpayOrderId?: string | null;
+  razorpayAccountId?: string | null;
+  paymentModeSnapshot?: "GATEWAY" | "UPI_VPA" | "RAZORPAY_CONNECT";
   buyerPhone?: string | null;
   attendeePhone?: string | null;
 }): Promise<SeededTicket> {
@@ -370,6 +379,8 @@ export async function seedTicket(opts: {
       paidAt: new Date(),
       buyerPhone: opts.buyerPhone ?? null,
       razorpayPaymentId: opts.razorpayPaymentId ?? null,
+      razorpayOrderId: opts.razorpayOrderId ?? null,
+      razorpayAccountId: opts.razorpayAccountId ?? null,
       ...(opts.paymentModeSnapshot ? { paymentModeSnapshot: opts.paymentModeSnapshot } : {}),
     },
     select: { id: true },
