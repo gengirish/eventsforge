@@ -9,7 +9,7 @@ import { firstIssueMessage, orgPlanSetSchema } from "@/lib/validations";
 /**
  * POST /api/admin/orgs/plan — move an organization onto a plan. `ADMIN_SECRET`.
  *
- *   curl -X POST https://eventsforge.app/api/admin/orgs/plan \
+ *   curl -X POST https://www.eventsforge.app/api/admin/orgs/plan \
  *     -H "Authorization: Bearer $ADMIN_SECRET" -H 'content-type: application/json' \
  *     -d '{"orgSlug":"some-run-club","plan":"PARTNER"}'
  *
