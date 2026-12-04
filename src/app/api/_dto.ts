@@ -85,7 +85,7 @@ export type OrgDto = {
   finance: OrgFinanceDto | null;
   /**
    * The Razorpay Connect rail (PLAN-RAZORPAY-CONNECT.md). NEVER carries a token, encrypted or
-   * not — by construction, because the loader selects status columns only.
+   * not - by construction, because the loader selects status columns only.
    */
   razorpayConnect: RazorpayConnectDto;
 };
