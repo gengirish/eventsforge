@@ -35,7 +35,23 @@ import {
   validatePromoCode,
   type PromoFailureReason,
 } from "@/lib/promo";
-import { createRazorpayOrder, getRazorpayKeyId, isRazorpayConfigured } from "@/lib/razorpay";
+import {
+  captureConnectedPayment,
+  classifyConnectedRefusal,
+  createConnectedOrder,
+  createRazorpayOrder,
+  fetchConnectedPayment,
+  getRazorpayKeyId,
+  isRazorpayConfigured,
+  type RazorpayPayment,
+} from "@/lib/razorpay";
+import {
+  clearIssue,
+  getConnectCreds,
+  getConnectionStatus,
+  recordIssue,
+  type ConnectCredsFailure,
+} from "@/lib/razorpay-connect";
 
 /**
  * Checkout — the money path. BLUEPRINT.md §4.2, §4.6, §4.7, §5.1;
@@ -299,6 +315,13 @@ function requireNonNegativeInt(value: number, what: string): number {
  *    is zeroed with it — `platformFeeBpsSnapshot` means "what this order was actually charged",
  *    and recording 300 while charging nothing would make `order-money-card.tsx` lie about it.
  *
+ *  - **Only `GATEWAY` collects a fee. Every other rail is zero, including ones not invented yet.**
+ *    The test is `=== "GATEWAY"`, never `!== "UPI_VPA"`. `RAZORPAY_CONNECT` is the reason: there
+ *    the buyer pays into the host's OWN Razorpay account, so exactly as on `UPI_VPA` nothing passes
+ *    through IntelliForge and a fee under `feeBearer: BUYER` would be an overcharge handed to the
+ *    host (PLAN-RAZORPAY-CONNECT.md, trap 1 and D1). A denylist made that rail fee-collectible by
+ *    default; an allowlist makes the next rail fee-free until somebody decides otherwise.
+ *
  * `gatewayFeePaise` is always 0 here. Razorpay reports its cut only on capture, so it is filled
  * in by whichever confirmation path carries the payment entity, and it never affects
  * `totalPaise` — the buyer does not pay the gateway's fee, the platform does.
@@ -309,11 +332,14 @@ export function computeOrderMoney(
   requestedDiscountPaise = 0
 ): OrderMoney {
   // Validated first and zeroed second, deliberately: a corrupt fee configuration must still
-  // throw on a UPI_VPA event rather than being masked by the rail that ignores it.
+  // throw on a UPI_VPA or RAZORPAY_CONNECT event rather than being masked by the rail that
+  // ignores it.
   const configuredBps = requireNonNegativeInt(fees.platformFeeBps, "platformFeeBps");
   const configuredFlat = requireNonNegativeInt(fees.platformFeeFlatPaise, "platformFeeFlatPaise");
 
-  const feeIsCollectible = fees.paymentMode !== "UPI_VPA";
+  // An ALLOWLIST of one. See the doc comment: a rail added later charges nothing until someone
+  // decides it should, which is the opposite of how `!== "UPI_VPA"` behaved.
+  const feeIsCollectible = fees.paymentMode === "GATEWAY";
   const bps = feeIsCollectible ? configuredBps : 0;
   const flat = feeIsCollectible ? configuredFlat : 0;
 
@@ -541,6 +567,14 @@ export type CreateOrderFailureReason =
    * able to say so — "add your UPI id in Settings" is actionable, "not on sale" is not.
    */
   | "UPI_NOT_CONFIGURED"
+  /**
+   * The event sells through the organizer's own Razorpay account (`RAZORPAY_CONNECT`) and the
+   * organization has no LIVE connection: never connected, disconnected, or revoked from
+   * Razorpay's side. The `UPI_NOT_CONFIGURED` of the third rail, for the same reasons: refused
+   * before a seat is held, gated on there being money to collect, and its own reason because it
+   * is the organizer's to fix ("reconnect Razorpay in Settings"). 409 at `/api/checkout/hold`.
+   */
+  | "GATEWAY_NOT_CONNECTED"
   | "ORDER_WRITE_FAILED";
 
 export type PendingOrderSummary = {
@@ -924,11 +958,37 @@ export async function createPendingOrder(
     };
   }
 
+  // The same refusal for the third rail: an event selling through the organizer's own Razorpay
+  // account, whose organization has no live connection, cannot take money. Same place, same
+  // gating on there being something to collect (a ₹0 connected cart is a free cart like any
+  // other and never reaches Razorpay), and before `takeHold()` so nothing is reserved.
+  //
+  // A cheap status read, deliberately NOT `getConnectCreds()`: that may refresh tokens under a
+  // row lock with a network call inside, and this runs on the public, DoS-shaped hold endpoint.
+  // A token that turns out to be dead is caught one step later by `attachRazorpayOrder()`, which
+  // does need real credentials. `lastIssue` is NOT a refusal here: it is a hint recorded from a
+  // past refusal, and only a later successful call can clear it, so refusing on it would make the
+  // flag permanent.
+  if (paymentMode === "RAZORPAY_CONNECT" && money.totalPaise > 0) {
+    const connection = await getConnectionStatus(event.orgId);
+    if (!connection?.connected) {
+      return {
+        ok: false,
+        reason: "GATEWAY_NOT_CONNECTED",
+        message: "This organizer's Razorpay account is not connected, so tickets cannot be sold right now",
+      };
+    }
+  }
+
   // 4. The seats. All-or-nothing across tiers; a rollback inside takeHold returns everything.
   //
   // The TTL is the one thing the rail changes about the hold. `takeHold()` already takes
   // `ttlMinutes`; nothing in `src/lib/inventory.ts` needs to know this rail exists, and it must
   // not — the three counters and the reap are its alone.
+  //
+  // `RAZORPAY_CONNECT` takes the gateway TTL, not the UPI one: Razorpay Checkout confirms in
+  // seconds through a webhook, and the long UPI window exists only because a human has to read
+  // a bank app on that rail.
   const held = await takeHold({
     eventId: event.id,
     items: lines.map((l) => ({ ticketTypeId: l.ticketTypeId, quantity: l.quantity })),
@@ -1112,12 +1172,55 @@ async function releaseHoldQuietly(holdId: string): Promise<void> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type AttachRazorpayResult =
-  | { ok: true; razorpayOrderId: string; amountPaise: number; keyId: string | null; alreadyAttached: boolean }
+  | {
+      ok: true;
+      razorpayOrderId: string;
+      amountPaise: number;
+      /**
+       * The Razorpay Checkout `key` for THIS order. On `GATEWAY` the platform's publishable key
+       * id; on `RAZORPAY_CONNECT` the host's OAuth `publicToken` (`rzp_(test|live)_oauth_…`) for
+       * the account the order was created in. Opening Checkout with the wrong one fails, because
+       * the order id only exists in one account.
+       */
+      keyId: string | null;
+      alreadyAttached: boolean;
+    }
   | {
       ok: false;
-      reason: "ORDER_NOT_FOUND" | "ORDER_NOT_PENDING" | "FREE_ORDER" | "NOT_CONFIGURED" | "GATEWAY_ERROR";
+      reason:
+        | "ORDER_NOT_FOUND"
+        | "ORDER_NOT_PENDING"
+        | "FREE_ORDER"
+        | "NOT_CONFIGURED"
+        | "GATEWAY_ERROR"
+        /**
+         * `RAZORPAY_CONNECT` only: no usable connection for the organization (never connected,
+         * revoked, refresh token expired), or a DIFFERENT Razorpay account is connected now than
+         * the one this order was already created in. The host must reconnect. 409.
+         */
+        | "GATEWAY_NOT_CONNECTED"
+        /**
+         * `RAZORPAY_CONNECT` only: Razorpay refused to create the order in the host's account
+         * (HTTP 401 → `AUTH`, 400/403 → `ACCOUNT`, most likely KYC not finished). Recorded on
+         * the connection via `recordIssue()` so the settings card can say what to fix. 409.
+         */
+        | "GATEWAY_ACCOUNT_REFUSED";
       message: string;
     };
+
+/** Buyer-facing text for a connected-rail credential failure. Never names a token or a reason code. */
+function connectedCredsMessage(reason: ConnectCredsFailure | "ACCOUNT_CHANGED"): string {
+  switch (reason) {
+    case "NOT_CONNECTED":
+    case "REFRESH_EXPIRED":
+    case "ACCOUNT_CHANGED":
+      return "This organizer's Razorpay account is not connected, so this payment cannot be taken right now";
+    case "NOT_CONFIGURED":
+      return "Payments are not configured";
+    case "REFRESH_FAILED":
+      return "Could not reach Razorpay. Please try again in a moment";
+  }
+}
 
 /**
  * Create (or return) the Razorpay order for a PENDING order.
@@ -1132,9 +1235,25 @@ export type AttachRazorpayResult =
 export async function attachRazorpayOrder(orderId: string): Promise<AttachRazorpayResult> {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    select: { id: true, status: true, reference: true, totalPaise: true, razorpayOrderId: true, eventId: true },
+    select: {
+      id: true,
+      orgId: true,
+      status: true,
+      reference: true,
+      totalPaise: true,
+      razorpayOrderId: true,
+      razorpayAccountId: true,
+      paymentModeSnapshot: true,
+      eventId: true,
+    },
   });
   if (!order) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+
+  // The third rail never touches the platform key pair. Decided by the SNAPSHOT, never by
+  // `Event.paymentMode`, for the reason the hold route gives: the rail was fixed when the order
+  // was written. Everything below this branch is the GATEWAY path, unchanged.
+  if (order.paymentModeSnapshot === "RAZORPAY_CONNECT") return attachConnectedOrder(order);
+
   if (order.razorpayOrderId) {
     return {
       ok: true,
@@ -1201,6 +1320,315 @@ export async function attachRazorpayOrder(orderId: string): Promise<AttachRazorp
     keyId: getRazorpayKeyId(),
     alreadyAttached: false,
   };
+}
+
+/**
+ * `attachRazorpayOrder()` on the `RAZORPAY_CONNECT` rail: the Razorpay order is created in the
+ * HOST's account, as the host, with their OAuth access token. PLAN-RAZORPAY-CONNECT.md, "Money
+ * path".
+ *
+ * Three properties the GATEWAY branch does not need:
+ *
+ *  - **`razorpayOrderId` and `razorpayAccountId` are written by ONE conditional UPDATE.** The CHECK
+ *    `Order_connect_account` forbids a connected order carrying a gateway order id without the
+ *    account that holds it, and the account is what the partner webhook scopes on and what a
+ *    refund must be sent to. Two statements could commit the first without the second.
+ *  - **The Checkout key is the host's `publicToken`**, not the platform key id.
+ *  - **An already-attached order is only re-offered against the SAME account.** A host who
+ *    disconnected and connected a different Razorpay account cannot have Checkout opened against
+ *    an order id that lives in the old one; that is refused as `GATEWAY_NOT_CONNECTED`.
+ *
+ * A Razorpay refusal (401 / 400 / 403) is recorded on the connection with `recordIssue()`, and a
+ * success clears it. Never throws; every failure is a typed refusal the hold route maps to a 409,
+ * 502 or 503 with a message a buyer can read.
+ */
+async function attachConnectedOrder(order: {
+  id: string;
+  orgId: string;
+  status: OrderStatus;
+  reference: string;
+  totalPaise: number;
+  razorpayOrderId: string | null;
+  razorpayAccountId: string | null;
+  eventId: string;
+}): Promise<AttachRazorpayResult> {
+  if (!order.razorpayOrderId) {
+    if (order.status !== "PENDING") {
+      return { ok: false, reason: "ORDER_NOT_PENDING", message: "This order is no longer open" };
+    }
+    if (order.totalPaise === 0) {
+      return {
+        ok: false,
+        reason: "FREE_ORDER",
+        message: "A ₹0 order does not use Razorpay — confirm it directly",
+      };
+    }
+  }
+
+  const creds = await getConnectCreds(order.orgId);
+  if (!creds.ok) {
+    return {
+      ok: false,
+      reason:
+        creds.reason === "NOT_CONFIGURED"
+          ? "NOT_CONFIGURED"
+          : creds.reason === "REFRESH_FAILED"
+            ? "GATEWAY_ERROR"
+            : "GATEWAY_NOT_CONNECTED",
+      message: connectedCredsMessage(creds.reason),
+    };
+  }
+
+  // Already attached (a retried /hold for the same order). Hand back the key of the account that
+  // holds this order, and only if it is still the connected one.
+  if (order.razorpayOrderId) {
+    if (order.razorpayAccountId !== creds.accountId) {
+      return {
+        ok: false,
+        reason: "GATEWAY_NOT_CONNECTED",
+        message: connectedCredsMessage("ACCOUNT_CHANGED"),
+      };
+    }
+    return {
+      ok: true,
+      razorpayOrderId: order.razorpayOrderId,
+      amountPaise: order.totalPaise,
+      keyId: creds.publicToken,
+      alreadyAttached: true,
+    };
+  }
+
+  const gateway = await createConnectedOrder(creds, {
+    amountPaise: order.totalPaise,
+    receipt: order.reference,
+    notes: { orderId: order.id, eventId: order.eventId, reference: order.reference },
+  });
+  if (!gateway.ok) {
+    const issue = classifyConnectedRefusal(gateway.status);
+    if (issue) {
+      await recordIssue(order.orgId, issue);
+      return {
+        ok: false,
+        reason: "GATEWAY_ACCOUNT_REFUSED",
+        message:
+          issue === "AUTH"
+            ? "This organizer's Razorpay account needs to be reconnected before tickets can be sold"
+            : "This organizer's Razorpay account cannot accept payments yet",
+      };
+    }
+    return { ok: false, reason: "GATEWAY_ERROR", message: gateway.message };
+  }
+  await clearIssue(order.orgId);
+
+  // ONE statement for both columns — see the doc comment and `Order_connect_account`.
+  const updated = await prisma.order.updateMany({
+    where: { id: order.id, razorpayOrderId: null, status: "PENDING" },
+    data: { razorpayOrderId: gateway.value.id, razorpayAccountId: creds.accountId },
+  });
+  if (updated.count === 0) {
+    // Another request attached one first. Return theirs if it lives in the account we hold a key
+    // for; ours is an orphan Razorpay order in the host's account, which costs nothing and
+    // expires on Razorpay's side.
+    const fresh = await prisma.order.findUnique({
+      where: { id: order.id },
+      select: { razorpayOrderId: true, razorpayAccountId: true },
+    });
+    if (fresh?.razorpayOrderId && fresh.razorpayAccountId === creds.accountId) {
+      return {
+        ok: true,
+        razorpayOrderId: fresh.razorpayOrderId,
+        amountPaise: order.totalPaise,
+        keyId: creds.publicToken,
+        alreadyAttached: true,
+      };
+    }
+    if (fresh?.razorpayOrderId) {
+      return {
+        ok: false,
+        reason: "GATEWAY_NOT_CONNECTED",
+        message: connectedCredsMessage("ACCOUNT_CHANGED"),
+      };
+    }
+    return { ok: false, reason: "ORDER_NOT_PENDING", message: "This order is no longer open" };
+  }
+
+  return {
+    ok: true,
+    razorpayOrderId: gateway.value.id,
+    amountPaise: order.totalPaise,
+    keyId: creds.publicToken,
+    alreadyAttached: false,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Connected-rail confirmation — the client fallback for RAZORPAY_CONNECT
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ConfirmConnectedFailureReason =
+  /** No such order. 404. */
+  | "ORDER_NOT_FOUND"
+  /** The order is not on the `RAZORPAY_CONNECT` rail. The route never sends one here. 409. */
+  | "WRONG_RAIL"
+  /** The Razorpay order id presented is not the one attached to this order (or none is). 409. */
+  | "ORDER_MISMATCH"
+  /** We could not obtain the host's credentials right now. The webhook will still settle it. 502. */
+  | "ACCOUNT_UNAVAILABLE"
+  /** The host is now connected to a different account than the one holding this payment. 409. */
+  | "ACCOUNT_MISMATCH"
+  /** The host's account has no such payment. 404. */
+  | "PAYMENT_NOT_FOUND"
+  /** Razorpay could not be asked, or refused the call. 502. */
+  | "GATEWAY_ERROR"
+  /** Razorpay's own record is not `captured` (after a capture attempt, for `authorized`). 400. */
+  | "NOT_CAPTURED"
+  /** Razorpay's own record names a different order, amount or currency. 409. */
+  | "PAYMENT_MISMATCH";
+
+export type ConfirmConnectedResult =
+  | { ok: true; paid: MarkOrderPaidResult }
+  | { ok: false; reason: ConfirmConnectedFailureReason; message: string };
+
+/**
+ * The connected rail's half of `POST /api/checkout/confirm`.
+ *
+ * **The Checkout HMAC is not used at all.** Razorpay's documentation disagrees about which secret
+ * signs the Checkout callback for an OAuth-created order, and the platform secret certainly does
+ * not, so a signature here proves nothing either way. Instead the payment is fetched FROM THE
+ * HOST'S ACCOUNT with their token, and Razorpay's own record must say:
+ *
+ *     status = captured, order_id = Order.razorpayOrderId, amount = Order.totalPaise, currency INR
+ *
+ * The server's read is the proof; nothing in the request body is believed except as an id to look
+ * up. An `authorized` payment is captured first (with the host's token, for the order's full
+ * amount) and then RE-FETCHED; only a `captured` answer proceeds.
+ *
+ * Fetched with the account snapshotted on the order (`razorpayAccountId`), and refused when the
+ * organization is now connected to a different account: our token cannot read the other one, and
+ * the partner webhook (scoped by `account_id`, needing no token) is what settles that payment.
+ *
+ * Funnels into `markOrderPaid()` like every other path, with the captured amount passed through so
+ * its `AMOUNT_MISMATCH` guard is a second line behind the check here.
+ */
+export async function confirmConnectedPayment(input: {
+  orderId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+}): Promise<ConfirmConnectedResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: input.orderId },
+    select: {
+      id: true,
+      orgId: true,
+      status: true,
+      totalPaise: true,
+      razorpayOrderId: true,
+      razorpayAccountId: true,
+      paymentModeSnapshot: true,
+    },
+  });
+  if (!order) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+  if (order.paymentModeSnapshot !== "RAZORPAY_CONNECT") {
+    return { ok: false, reason: "WRONG_RAIL", message: "This order is not paid through a connected account" };
+  }
+  // Strict: on this rail an order with no attached gateway order cannot be confirmed by the
+  // client at all, so "the ids match" can never be satisfied vacuously.
+  if (!order.razorpayOrderId || order.razorpayOrderId !== input.razorpayOrderId) {
+    return { ok: false, reason: "ORDER_MISMATCH", message: "That payment does not belong to this order" };
+  }
+
+  const creds = await getConnectCreds(order.orgId);
+  if (!creds.ok) {
+    return {
+      ok: false,
+      reason: "ACCOUNT_UNAVAILABLE",
+      message:
+        "We could not confirm this payment with the organizer's Razorpay account right now. " +
+        "If you were charged, your tickets will arrive once it is confirmed.",
+    };
+  }
+  if (creds.accountId !== order.razorpayAccountId) {
+    return {
+      ok: false,
+      reason: "ACCOUNT_MISMATCH",
+      message:
+        "The organizer's Razorpay account changed after this checkout started. If you were " +
+        "charged, your tickets will arrive once the payment is confirmed.",
+    };
+  }
+
+  const fetched = await fetchConnectedPayment(creds, input.razorpayPaymentId);
+  if (!fetched.ok) {
+    if (fetched.reason === "NOT_FOUND") {
+      return { ok: false, reason: "PAYMENT_NOT_FOUND", message: "That payment could not be found" };
+    }
+    const issue = classifyConnectedRefusal(fetched.status);
+    if (issue === "AUTH") await recordIssue(order.orgId, issue);
+    return {
+      ok: false,
+      reason: "GATEWAY_ERROR",
+      message:
+        "Could not reach the payment gateway. Your tickets will arrive shortly if the payment succeeded.",
+    };
+  }
+
+  // Which order, how much, which currency: checked on the first read so nothing is captured for
+  // a payment that belongs elsewhere, and again on the final one below.
+  const mismatch = connectedPaymentMismatch(fetched.value, order);
+  if (mismatch) return { ok: false, reason: "PAYMENT_MISMATCH", message: mismatch };
+
+  let payment: RazorpayPayment = fetched.value;
+  if (payment.status === "authorized" && order.status === "PENDING") {
+    // Money held, not taken. Capture it as the host, then trust only a fresh read.
+    await captureConnectedPayment(creds, { paymentId: payment.id, amountPaise: order.totalPaise });
+    const refetched = await fetchConnectedPayment(creds, payment.id);
+    if (!refetched.ok) {
+      return {
+        ok: false,
+        reason: "GATEWAY_ERROR",
+        message:
+          "Could not reach the payment gateway. Your tickets will arrive shortly if the payment succeeded.",
+      };
+    }
+    payment = refetched.value;
+  }
+
+  const finalMismatch = connectedPaymentMismatch(payment, order);
+  if (finalMismatch) return { ok: false, reason: "PAYMENT_MISMATCH", message: finalMismatch };
+  if (payment.status !== "captured") {
+    // Fail closed. The partner webhook settles it if it is real.
+    return { ok: false, reason: "NOT_CAPTURED", message: "This payment could not be verified" };
+  }
+
+  const paid = await markOrderPaid({
+    orderId: order.id,
+    reason: "CLIENT",
+    payment: {
+      razorpayPaymentId: payment.id,
+      method: payment.method,
+      gatewayFeePaise: payment.feePaise,
+      amountPaise: payment.amountPaise,
+    },
+    fulfill: true,
+  });
+  return { ok: true, paid };
+}
+
+/** Null when Razorpay's record of a payment agrees with the order on order id, amount and currency. */
+function connectedPaymentMismatch(
+  payment: RazorpayPayment,
+  order: { razorpayOrderId: string | null; totalPaise: number }
+): string | null {
+  if (!payment.orderId || payment.orderId !== order.razorpayOrderId) {
+    return "That payment does not belong to this order";
+  }
+  if (payment.amountPaise !== order.totalPaise) {
+    return "The paid amount does not match this order";
+  }
+  if (payment.currency !== "INR") {
+    return "The payment currency does not match this order";
+  }
+  return null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

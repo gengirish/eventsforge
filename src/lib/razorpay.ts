@@ -211,6 +211,12 @@ export type RazorpayPayment = {
   feePaise: number | null;
   email: string | null;
   contact: string | null;
+  /**
+   * ISO currency from the payment entity. Optional so existing literals stay valid; `toPayment()`
+   * always sets it. Read by the connected-rail confirm, which must see `INR` from Razorpay's own
+   * record rather than assume it.
+   */
+  currency?: string | null;
 };
 
 /**
@@ -635,6 +641,7 @@ export function toPayment(entity: Record<string, unknown>): RazorpayPayment {
     feePaise: num(entity.fee),
     email: str(entity.email),
     contact: str(entity.contact),
+    currency: str(entity.currency),
   };
 }
 

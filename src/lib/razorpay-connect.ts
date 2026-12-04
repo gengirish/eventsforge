@@ -144,7 +144,44 @@ export async function getConnectCreds(orgId: string, now: Date = new Date()): Pr
   return refreshed;
 }
 
-async function refreshUnderLock(orgId: string, now: Date): Promise<ConnectCreds> {
+/**
+ * True when a refresh is due: the access token is about to lapse, or (only when the caller asks,
+ * via `renewWithinMs`) the REFRESH token is inside that window. Both halves become false once a
+ * refresh has happened, because a refresh moves both expiries forward — which is what keeps the
+ * re-read-after-lock below from refreshing twice when two callers race.
+ */
+function refreshDue(
+  row: { accessExpiresAt: Date; refreshExpiresAt: Date },
+  now: Date,
+  renewWithinMs?: number
+): boolean {
+  if (needsRefresh(row.accessExpiresAt, now)) return true;
+  return (
+    renewWithinMs !== undefined && row.refreshExpiresAt.getTime() - now.getTime() < renewWithinMs
+  );
+}
+
+/**
+ * Renew a connection whose refresh token expires within `withinMs`, so a host with a quiet season
+ * does not silently lose online payments at the 180-day mark (PLAN-RAZORPAY-CONNECT.md, the
+ * optional sweep). Same lock, same re-read, same rotation safety as an on-demand refresh; a
+ * connection a concurrent caller already renewed is returned as-is, not refreshed again.
+ *
+ * Unlike `getConnectCreds()` it never falls back to the old access token on failure: the caller is
+ * the reconcile sweep, which wants to know that the renewal did not happen.
+ */
+export async function renewIfRefreshExpiring(
+  orgId: string,
+  withinMs: number,
+  now: Date = new Date()
+): Promise<ConnectCreds> {
+  const row = await prisma.razorpayConnection.findUnique({ where: { orgId } });
+  if (!isLive(row)) return { ok: false, reason: "NOT_CONNECTED" };
+  if (!isSecretBoxConfigured()) return { ok: false, reason: "NOT_CONFIGURED" };
+  return refreshUnderLock(orgId, now, withinMs);
+}
+
+async function refreshUnderLock(orgId: string, now: Date, renewWithinMs?: number): Promise<ConnectCreds> {
   const cfg = razorpayOauthConfig();
   if (!cfg) return { ok: false, reason: "NOT_CONFIGURED" };
   try {
@@ -153,7 +190,7 @@ async function refreshUnderLock(orgId: string, now: Date): Promise<ConnectCreds>
       // Re-read AFTER the lock: another caller may have refreshed while we waited.
       const row = await tx.razorpayConnection.findUnique({ where: { orgId } });
       if (!isLive(row)) return { ok: false, reason: "NOT_CONNECTED" };
-      if (!needsRefresh(row.accessExpiresAt, now)) {
+      if (!refreshDue(row, now, renewWithinMs)) {
         return credsFrom(row, decryptSecret(row.accessTokenEnc, accessTokenAad(orgId)));
       }
       if (row.refreshExpiresAt.getTime() <= now.getTime()) {

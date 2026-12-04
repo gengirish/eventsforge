@@ -1,6 +1,11 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, withApiErrors } from "@/lib/auth";
-import { markOrderPaid, type MarkOrderPaidFailureReason } from "@/lib/checkout";
+import {
+  confirmConnectedPayment,
+  markOrderPaid,
+  type ConfirmConnectedFailureReason,
+  type MarkOrderPaidFailureReason,
+} from "@/lib/checkout";
 import { prisma } from "@/lib/prisma";
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import {
@@ -34,6 +39,13 @@ import { checkoutConfirmSchema, firstIssueMessage } from "@/lib/validations";
  * A request with neither is refused. `markOrderPaid()` independently re-checks the captured
  * amount against `Order.totalPaise`, so a valid signature over a short payment still mints
  * nothing.
+ *
+ * **On the `RAZORPAY_CONNECT` rail only the second way exists.** The payment lives in the
+ * organizer's own Razorpay account, the platform secret did not sign anything about it, and
+ * Razorpay's docs disagree about which secret signs an OAuth Checkout callback — so the signature
+ * is ignored entirely and `confirmConnectedPayment()` re-fetches the payment from the host's
+ * account with their token and requires `captured`, this order's `razorpayOrderId`, the full
+ * amount and INR. Decided by `Order.paymentModeSnapshot`, never by anything in the body.
  *
  * The single exception is a ₹0 order, which never reached a gateway to have a signature. Its
  * proof is the order row itself: `totalPaise === 0` is a server-side fact, and
@@ -136,6 +148,19 @@ const STATUS_BY_REASON: Record<MarkOrderPaidFailureReason, number> = {
   WRITE_FAILED: 500,
 };
 
+/** `confirmConnectedPayment()` refusal → status. Nothing was minted on any of these. */
+const CONNECTED_STATUS_BY_REASON: Record<ConfirmConnectedFailureReason, number> = {
+  ORDER_NOT_FOUND: 404,
+  WRONG_RAIL: 409,
+  ORDER_MISMATCH: 409,
+  ACCOUNT_UNAVAILABLE: 502,
+  ACCOUNT_MISMATCH: 409,
+  PAYMENT_NOT_FOUND: 404,
+  GATEWAY_ERROR: 502,
+  NOT_CAPTURED: 400,
+  PAYMENT_MISMATCH: 409,
+};
+
 export const POST = withApiErrors(async (req: NextRequest): Promise<Response> => {
   const ip = getClientIp(req);
   if (!(await rateLimitAsync(ip, CONFIRM_RATE_LIMIT, CONFIRM_RATE_WINDOW_MS))) {
@@ -153,7 +178,13 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   // the hold, the mint — is markOrderPaid()'s, working from its own read.
   const order = await prisma.order.findUnique({
     where: { id: input.orderId },
-    select: { id: true, status: true, totalPaise: true, razorpayOrderId: true },
+    select: {
+      id: true,
+      status: true,
+      totalPaise: true,
+      razorpayOrderId: true,
+      paymentModeSnapshot: true,
+    },
   });
   if (!order) return apiError("Order not found", 404);
 
@@ -192,6 +223,22 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   // and have it confirm this one.
   if (order.razorpayOrderId && order.razorpayOrderId !== rzpOrderId) {
     return apiError("That payment does not belong to this order", 409);
+  }
+
+  // ── The connected rail. No HMAC; the host's own account is asked. ───────────
+  if (order.paymentModeSnapshot === "RAZORPAY_CONNECT") {
+    const connected = await confirmConnectedPayment({
+      orderId: order.id,
+      razorpayOrderId: rzpOrderId,
+      razorpayPaymentId: rzpPaymentId,
+    });
+    if (!connected.ok) {
+      return Response.json(
+        { success: false, error: connected.message, reason: connected.reason },
+        { status: CONNECTED_STATUS_BY_REASON[connected.reason] }
+      );
+    }
+    return await shape(connected.paid);
   }
 
   let verified = false;

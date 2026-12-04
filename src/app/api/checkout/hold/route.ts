@@ -1,9 +1,11 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, withApiErrors } from "@/lib/auth";
+import type { PaymentMode } from "@prisma/client";
 import {
   attachRazorpayOrder,
   createPendingOrder,
   getUpiPaymentInstruction,
+  type AttachRazorpayResult,
   type CreateOrderFailureReason,
   type OrderMoney,
 } from "@/lib/checkout";
@@ -55,10 +57,18 @@ type HoldDto = {
   requiresPayment: boolean;
   promo: { code: string; discountPaise: number } | null;
   /**
-   * Present only when payment is required *and* this order was placed on the gateway rail
-   * (`PendingOrderSummary.paymentModeSnapshot === "GATEWAY"`) *and* the gateway is configured.
-   * `keyId` is the publishable key the browser needs to open Razorpay Checkout; the secret never
-   * leaves the server.
+   * The rail this order was placed on — `PendingOrderSummary.paymentModeSnapshot`, verbatim.
+   * `GATEWAY` and `RAZORPAY_CONNECT` both open Razorpay Checkout from `razorpay` below; `UPI_VPA`
+   * renders `upi`. Reported so the browser does not have to re-derive it from the event.
+   */
+  paymentMode: PaymentMode;
+  /**
+   * Present only when payment is required *and* this order was placed on a Razorpay rail —
+   * `GATEWAY` (IntelliForge's merchant account) or `RAZORPAY_CONNECT` (the organizer's own
+   * account). `keyId` is the Checkout `key`: the platform's publishable key id on `GATEWAY`, the
+   * host's OAuth `publicToken` (`rzp_(test|live)_oauth_…`) on `RAZORPAY_CONNECT`. Both are public
+   * by design; no secret or access token ever leaves the server. The browser opens Checkout the
+   * same way for both; only the key differs.
    *
    * Exactly one of `razorpay` / `upi` is non-null when `requiresPayment` is true — the rail was
    * decided once, at order creation, and snapshotted onto the order, so this branch reads that
@@ -85,6 +95,8 @@ type HoldDto = {
  * caller may reasonably retry with a smaller cart, which is exactly what 409 means and 400
  * does not.
  */
+type AttachFailureReason = Extract<AttachRazorpayResult, { ok: false }>["reason"];
+
 const STATUS_BY_REASON: Record<CreateOrderFailureReason, number> = {
   EMPTY_REQUEST: 400,
   INVALID_QUANTITY: 400,
@@ -116,7 +128,26 @@ const STATUS_BY_REASON: Record<CreateOrderFailureReason, number> = {
   // The request is well formed and the cart is fine; the configuration on the other side is
   // missing, so this is a 409 like every other "not right now" refusal above, not a 400.
   UPI_NOT_CONFIGURED: 409,
+  // The third rail's equivalent: the event sells through the organizer's own Razorpay account
+  // and the organization has no live connection. Refused before any seat is held.
+  GATEWAY_NOT_CONNECTED: 409,
   ORDER_WRITE_FAILED: 500,
+};
+
+/**
+ * `attachRazorpayOrder()` failure → status. The order is written and the seats are held by the
+ * time this runs; only the gateway handshake failed.
+ *
+ *   - `NOT_CONFIGURED` 503: this deploy cannot talk to Razorpay at all.
+ *   - `GATEWAY_NOT_CONNECTED` / `GATEWAY_ACCOUNT_REFUSED` 409: the ORGANIZER's Razorpay account is
+ *     disconnected, revoked or not yet able to accept payments. Nothing a retry fixes; the
+ *     organizer has to act. Same posture as `UPI_NOT_CONFIGURED`.
+ *   - everything else 502: Razorpay or the network failed; a retry may work.
+ */
+const ATTACH_STATUS: Partial<Record<AttachFailureReason, number>> = {
+  NOT_CONFIGURED: 503,
+  GATEWAY_NOT_CONNECTED: 409,
+  GATEWAY_ACCOUNT_REFUSED: 409,
 };
 
 export const POST = withApiErrors(async (req: NextRequest): Promise<Response> => {
@@ -177,25 +208,34 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   // would silently route an organizer's takings through a merchant account they were never
   // onboarded to — exactly what `createPendingOrder()`'s own `UPI_NOT_CONFIGURED` guard exists
   // to prevent one step upstream of here.
+  //
+  // Three rails, three explicit branches. A rail this switch does not name is refused rather
+  // than falling into whichever branch happened to be the `else` — that is how a connected order
+  // would have been handed UPI instructions addressed to an organizer's VPA.
   let razorpay: HoldDto["razorpay"] = null;
   let upi: HoldDto["upi"] = null;
+  const rail = result.order.paymentModeSnapshot;
   if (result.requiresPayment) {
-    if (result.order.paymentModeSnapshot === "GATEWAY") {
+    if (rail === "GATEWAY" || rail === "RAZORPAY_CONNECT") {
+      // One call for both Razorpay rails: `attachRazorpayOrder()` reads the order's own snapshot
+      // and creates the Razorpay order in the right account with the right credentials. On
+      // `RAZORPAY_CONNECT` that is the host's account and `keyId` is their `publicToken`.
       const attached = await attachRazorpayOrder(result.order.id);
       if (!attached.ok) {
         // The seats are held and the order is written; only the gateway handshake failed. Report
         // it rather than unwinding — the hold expires on its own, and a buyer who retries gets
         // the same gateway order back because `attachRazorpayOrder` is idempotent on
         // `Order.razorpayOrderId`.
-        const status = attached.reason === "NOT_CONFIGURED" ? 503 : 502;
-        return apiError(attached.message, status);
+        return failure(attached.message, ATTACH_STATUS[attached.reason] ?? 502, {
+          reason: attached.reason,
+        });
       }
       razorpay = {
         orderId: attached.razorpayOrderId,
         amountPaise: attached.amountPaise,
         keyId: attached.keyId,
       };
-    } else {
+    } else if (rail === "UPI_VPA") {
       const instruction = await getUpiPaymentInstruction(result.order.id);
       if (!instruction.ok) {
         // Same posture as the gateway branch: the order is written and the seats are held, only
@@ -213,6 +253,10 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         amountPaise: instruction.instruction.amountPaise,
         reference: instruction.instruction.reference,
       };
+    } else {
+      // Exhaustive today; a fourth enum member lands here until somebody gives it a branch.
+      const unhandled: never = rail;
+      return apiError(`Unsupported payment rail ${String(unhandled)}`, 500);
     }
   }
 
@@ -224,6 +268,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
       money: result.order.money,
       ticketCount: result.order.ticketCount,
       requiresPayment: result.requiresPayment,
+      paymentMode: rail,
       promo: result.promo
         ? { code: result.promo.code, discountPaise: result.promo.discountPaise }
         : null,
