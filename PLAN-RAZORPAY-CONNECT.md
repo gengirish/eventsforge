@@ -1,6 +1,7 @@
 # PLAN — Connect Razorpay (each host's own Razorpay account)
 
-> **STATUS: PLAN, 2026-12-03. No code written.** Ported from awaazos, where the same feature
+> **STATUS: BUILT 2026-12-04 (T1–T7 on `feat/razorpay-connect`); T0 and the rollout are not done, so
+> no real money has crossed this rail.** Planned 2026-12-03. Ported from awaazos, where the same feature
 > was built and went live on 2026-10-30 (`docs/RAZORPAY_PARTNER_PLAN.md`, `lib/razorpay-oauth.ts`,
 > `lib/storefront-razorpay.ts`, `app/api/vendor/payments/razorpay/{connect,callback}`,
 > `app/api/webhooks/razorpay-partner`). This plan uses awaazos's mechanism and changes what

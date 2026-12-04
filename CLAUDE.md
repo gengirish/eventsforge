@@ -46,6 +46,7 @@ under `src/`:
 | Approximate option caps | `RegistrationField.optionLimits`, counted at validation |
 | Settlement ledger | `src/lib/settlements.ts`, `api/admin/settlements[/settle]`, `api/org/settlements`, `settlement-list.tsx`, `/dashboard/billing` |
 | Platform-operator guard | `requireAdminSecret()` in `src/lib/auth.ts` — the first `/api/admin/*` guard |
+| Razorpay Connect rail (**built, not yet proven with money**) | `src/lib/{secret-box,razorpay-oauth,razorpay-connect,razorpay-webhook-events}.ts`, `api/org/razorpay/{connect,callback}`, `DELETE api/org/razorpay`, `api/webhooks/razorpay-partner`, `razorpay-connect-card.tsx` — see below |
 | Manifest | `api/events/[id]/manifest`, `.../manifest/delta` — signed, `ISSUED` only; delta carries revocations **and renames** |
 | External imports | `scripts/import-registrations.ts`, the `/invite` skill |
 | Comp invites | `src/lib/invites.ts`, `api/events/[id]/invites`, `invite-panel.tsx`, `TicketType.inviteOnly` |
@@ -78,6 +79,43 @@ Both halves are proven in production, not merely built:
   manifest ships a *truncated* 24-char HMAC and a QR carries the full 43-char digest, and the
   scanner compared them with `!==`, so it refused **every genuine ticket**. Its unit test
   passed throughout, because the fixture used the same string on both sides.
+
+### The third rail — `RAZORPAY_CONNECT` (built 2026-12-04, unproven)
+
+[PLAN-RAZORPAY-CONNECT.md](PLAN-RAZORPAY-CONNECT.md) is the design and the record of every decision.
+An organizer connects their **own** Razorpay account through IntelliForge's Technology Partner OAuth
+app; orders are created in, paid into and refunded from that account with the host's token. Built,
+reviewed adversarially, unit- and e2e-tested with every integration blank — and **no real payment has
+crossed it**, because the partner app (plan step T0) does not exist yet. Treat it as the UPI rail was
+before 2026-08-18: correct on paper. Rollout steps 1–5 in the plan are what changes that.
+
+The rules a later edit must not break (each has a test that fails without it):
+
+- **Only `GATEWAY` collects a platform fee** — `computeOrderMoney()` tests `=== "GATEWAY"`, never
+  `!== "UPI_VPA"`, so any future rail is fee-free until somebody decides otherwise.
+- **The rail is decided from `paymentModeSnapshot`, never from the `pay_` prefix.** A connected
+  `pay_` id refunded with platform keys fails; `refundExecutorFor()` is the one definition.
+- **`razorpayOrderId` and `razorpayAccountId` are written in one UPDATE** (`Order_connect_account`).
+  The partner webhook and every refund match on the snapshotted account, so a host who reconnects a
+  different account gets those older orders' refunds as offline liabilities, not as misdirected calls.
+- **An acknowledged offline refund on a connected order is born `FAILED`**, so a later reconnect
+  cannot auto-send money the organizer already returned by hand.
+- **Every caller that knows money was captured passes `paymentCaptured: true` to `markOrderPaid()`**:
+  a capture on a FAILED/CANCELLED order (a retry after `payment.failed`) is then recorded and refunded
+  instead of dropped. This applies to `GATEWAY` too.
+- **`WebhookEvent.error` starting `ACKNOWLEDGED: ` is never re-run**; any other unprocessed failure is
+  re-claimed on Razorpay's retry (both webhooks share `ingestEvent()`).
+- **Settlement is untouched** — its `= 'GATEWAY'` claim already excludes the rail, and a test proves it.
+- **Token refresh is serialised by `SELECT … FOR UPDATE` on the connection row**; refresh tokens rotate,
+  so two concurrent refreshes would lock the host out. A refresh response that carries both tokens is
+  always stored, whatever else it omits.
+- A test-mode connection is refused for sale and publish in production unless
+  `ALLOW_TEST_RAZORPAY_IN_PROD=1`.
+
+**The confirm route binds a payment to its order strictly** (fix `f74d2c6`, also shipped alone on
+`fix/confirm-payment-binding`): only a Razorpay-rail order is confirmable, `razorpayOrderId` must match
+exactly, a fetched payment must name the order, and the gateway's amount reaches `markOrderPaid()`.
+Before it, any genuinely signed ₹1 platform payment confirmed any organizer's direct-UPI order.
 
 **Not built at all — do not assume these exist when a doc comment names them:**
 the `retry-delivery` and `mark-paid` endpoints `src/lib/checkout.ts` refers to by name; PDF
