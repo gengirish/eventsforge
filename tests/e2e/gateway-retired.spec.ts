@@ -398,15 +398,12 @@ test("once a straggler switches to Direct UPI it cannot switch back onto the gat
 });
 
 /*
- * FIXME — PRODUCT BUG, observed 2026-12-04: the PATCH answers 200 and the event ends PUBLISHED on
- * UPI_VPA in an org with no collection VPA — a live page whose every paid cart is refused
- * `UPI_NOT_CONFIGURED`. `src/app/api/events/[id]/route.ts:149` checks the collection VPA only
- * inside the DRAFT→PUBLISHED branch (line 135); the Connect rail has the equivalent check for an
- * already-published event (`enteringConnectRail`, line 169) and UPI_VPA does not. Before the
- * retirement this was a corner; now every straggler is exactly this org shape and the retired
- * alert invites the switch. Un-fixme when the route refuses it.
+ * Found 2026-12-04 while writing this spec: the route used to check the collection VPA only on
+ * DRAFT→PUBLISHED, so a live straggler could be switched onto Direct UPI in an org with no VPA —
+ * a published page refusing every paid cart. The check now runs whenever the event will be live
+ * on UPI after the PATCH (`enteringUpiRail`, mirroring `enteringConnectRail`).
  */
-test.fixme("a published straggler cannot be switched onto Direct UPI while its org has no collection VPA", async ({
+test("a published straggler cannot be switched onto Direct UPI while its org has no collection VPA", async ({
   request,
 }) => {
   // The migration leaves exactly these events on GATEWAY because moving them onto UPI_VPA with no

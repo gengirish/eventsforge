@@ -80,6 +80,28 @@ Both halves are proven in production, not merely built:
   scanner compared them with `!==`, so it refused **every genuine ticket**. Its unit test
   passed throughout, because the fixture used the same string on both sides.
 
+### `GATEWAY` is retired for new choices (2026-12-04)
+
+The owner's decision: **IntelliForge no longer collects buyer money into its own Razorpay merchant
+account.** New events sell on `UPI_VPA` or `RAZORPAY_CONNECT`. Migration
+`20261204120000_retire_gateway_rail` moved every `GATEWAY` event and org default to `UPI_VPA`, except
+a published, not-ended event whose org had no usable collection VPA: that one stays on `GATEWAY` and
+keeps selling (a "straggler"), because moving it would leave a live page that refuses every cart.
+`node --env-file=.env.local scripts/retire-gateway.mjs` lists the stragglers and the legacy gateway
+back-office still open; `--execute` moves each straggler once its org has a VPA.
+
+- **The refusal is at the write boundary, never at checkout.** `GATEWAY_RETIRED` (409) on create,
+  on switching onto it, on publishing a non-published one, and on an org default. Echoing an unchanged
+  `GATEWAY` on a straggler PATCH is accepted (the edit form sends its whole field set). `/hold` is
+  untouched so stragglers sell, and every legacy path — platform webhook, confirm, refunds, settlement,
+  reconcile — stays, because money for older orders is still in IntelliForge's account.
+- A duplicated straggler lands on `UPI_VPA` (`event-duplicate.ts`).
+- Moving an **already-published** event onto UPI now requires a collection VPA, like publishing one
+  (`enteringUpiRail`). It used to be unchecked, and it is the exact switch a straggler is told to make.
+- **No rail charges a platform fee any more** — only `GATEWAY` ever did. The fee fields are gone from
+  the settings form; `PUT /api/org` still accepts them and they still snapshot onto any straggler order.
+- The enum value, `Order.paymentModeSnapshot`'s `GATEWAY` default and every historical order keep it.
+
 ### The third rail — `RAZORPAY_CONNECT` (built 2026-12-04, unproven)
 
 [PLAN-RAZORPAY-CONNECT.md](PLAN-RAZORPAY-CONNECT.md) is the design and the record of every decision.
