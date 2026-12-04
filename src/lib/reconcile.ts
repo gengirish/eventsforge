@@ -1,6 +1,17 @@
 import { cancelPendingOrder, fulfillOrder, markOrderPaid } from "@/lib/checkout";
 import { prisma } from "@/lib/prisma";
-import { fetchRazorpayOrderPayments, isRazorpayConfigured } from "@/lib/razorpay";
+import {
+  classifyConnectedRefusal,
+  fetchConnectedOrderPayments,
+  fetchRazorpayOrderPayments,
+  isRazorpayConfigured,
+} from "@/lib/razorpay";
+import {
+  getConnectCreds,
+  recordIssue,
+  renewIfRefreshExpiring,
+  type ConnectCreds,
+} from "@/lib/razorpay-connect";
 
 /**
  * The recovery sweep behind `GET /api/cron/reconcile-orders`.
@@ -16,11 +27,19 @@ import { fetchRazorpayOrderPayments, isRazorpayConfigured } from "@/lib/razorpay
  * stays lost" is the live state of the system rather than a hypothetical. Restore a schedule
  * before selling to a paying audience — CLAUDE.md, "Crons are switched off".
  *
- * Three sweeps, deliberately in this order, each isolated from the others:
+ * Six sweeps, deliberately in this order, each isolated from the others:
  *
- *   1. `recoverPayments()`   — asks Razorpay whether a stale PENDING order was in fact paid.
- *   2. `retryDeliveries()`   — re-sends tickets for a PAID order whose email never went out.
- *   3. `auditUpiClaims()`    — reports UPI claims a human has left unverified. Mints nothing.
+ *   1.  `recoverPayments()`          — asks Razorpay whether a stale PENDING order was in fact paid.
+ *   1b. `recoverConnectedPayments()` — the same question for the `RAZORPAY_CONNECT` rail, asked
+ *                                      of each HOST's own account with their token.
+ *   2.  `retryDeliveries()`          — re-sends tickets for a PAID order whose email never went out.
+ *   3.  `auditUpiClaims()`           — reports UPI claims a human has left unverified. Mints nothing.
+ *   4.  `releaseAbandonedPromos()`   — hands back redemptions held by abandoned carts.
+ *   5.  `renewExpiringConnections()` — renews Razorpay connections whose refresh token is near
+ *                                      its 180-day end. Touches no order.
+ *
+ * Sweeps 2-4 key on order STATUS, not on the rail, so they already cover connected orders: a
+ * connected order is PAID / PENDING / promo-holding exactly like any other.
  *
  * Recovery runs before delivery on purpose: an order this sweep recovers in step 1 is minted with
  * `fulfill` on, and if that delivery fails it is already in step 2's candidate set on the same
@@ -96,6 +115,16 @@ export const PROMO_RELEASE_GRACE_MS = 30 * 60_000;
 
 export const RECONCILE_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 
+/**
+ * Renew a Razorpay connection once its refresh token has less than this left.
+ *
+ * Refresh tokens live 180 days and a host who sells nothing for that long would otherwise find
+ * online payments silently gone on their next event. Thirty days of daily ticks is thirty chances
+ * before it matters, and the settings card already starts asking for a reconnect at the same
+ * threshold — so a renewal that keeps failing is visible there too.
+ */
+export const CONNECTION_RENEW_WINDOW_MS = 30 * 24 * 60 * 60_000;
+
 /** Orders examined per sweep per tick. Bounded so one tick cannot run past the function limit. */
 export const RECONCILE_BATCH_LIMIT = 100;
 
@@ -133,7 +162,16 @@ export type ReconcileAlertKind =
    */
   | "UPI_CLAIM_ORPHANED"
   /** An abandoned promo order could not be cancelled. The redemption is still held. */
-  | "PROMO_RELEASE_FAILED";
+  | "PROMO_RELEASE_FAILED"
+  /**
+   * A PENDING connected order could not be asked about: the organizer has no usable connection,
+   * or is now connected to a different account than the one holding the order. Untouched. The
+   * partner webhook (which needs no token) can still settle it; otherwise a human must look in
+   * that Razorpay account.
+   */
+  | "CONNECTED_ACCOUNT_UNAVAILABLE"
+  /** A Razorpay connection near its refresh-token expiry could not be renewed. No order involved. */
+  | "CONNECTION_RENEW_FAILED";
 
 export type ReconcileAlert = {
   kind: ReconcileAlertKind;
@@ -172,6 +210,22 @@ export type ReconcileResult = {
   promosReleased: number;
   /** True when Razorpay is unset, so the payment sweep did not run. Not an error. */
   gatewaySkipped: boolean;
+  /** PENDING `RAZORPAY_CONNECT` orders old enough to ask the host's account about. */
+  connectedPaymentsScanned: number;
+  /** ...flipped PENDING -> PAID from the host account's own view. */
+  connectedPaymentsRecovered: number;
+  /** ...asked and answered: no captured payment. */
+  connectedPaymentsUnpaid: number;
+  /** ...already flipped by somebody else. Nothing re-issued. */
+  connectedPaymentsAlreadyPaid: number;
+  /** ...captured but unmintable — escalated by `markOrderPaid()` and alerted. */
+  connectedPaymentsUnfulfillable: number;
+  /** ...not asked: no usable connection, a different account connected now, or the lookup failed. */
+  connectedPaymentsSkipped: number;
+  /** Live connections found inside `CONNECTION_RENEW_WINDOW_MS` of their refresh-token expiry. */
+  connectionsDueForRenewal: number;
+  /** ...renewed (by this tick, or by a concurrent caller a moment earlier). */
+  connectionsRenewed: number;
   /** Everything a human needs to look at, bounded to keep one bad tick's log readable. */
   alerts: ReconcileAlert[];
   durationMs: number;
@@ -186,11 +240,14 @@ export type ReconcileOptions = {
   limit?: number;
   /** Skip a sweep entirely. Used by tests and by a targeted manual invocation. */
   promoReleaseGraceMs?: number;
+  connectionRenewWindowMs?: number;
   skip?: {
     payments?: boolean;
+    connectedPayments?: boolean;
     deliveries?: boolean;
     upiClaims?: boolean;
     abandonedPromos?: boolean;
+    connectionRenewal?: boolean;
   };
 };
 
@@ -215,10 +272,18 @@ type PaymentSweepState = Pick<
   | "gatewaySkipped"
 >;
 
+/**
+ * Orders a payment sweep could NOT ask the gateway about on this tick. Their payment state is
+ * unknown, so `releaseAbandonedPromos()` must not cancel them on the same tick: a cancel would make
+ * `markOrderPaid()` refuse a payment that may already have been captured.
+ */
+type UnknownPaymentState = Set<string>;
+
 async function recoverPayments(
   now: Date,
   opts: Required<Pick<ReconcileOptions, "paymentGraceMs" | "lookbackMs" | "limit">>,
-  alerts: ReconcileAlert[]
+  alerts: ReconcileAlert[],
+  unknown: UnknownPaymentState
 ): Promise<PaymentSweepState> {
   const state: PaymentSweepState = {
     paymentsScanned: 0,
@@ -264,6 +329,7 @@ async function recoverPayments(
       // Untouched, and deliberately not counted as unpaid — "we could not ask" and "we asked and
       // the answer was no" are different facts, and conflating them is how a gateway outage gets
       // recorded as a wave of abandoned carts.
+      unknown.add(order.id);
       pushAlert(alerts, {
         kind: "GATEWAY_LOOKUP_FAILED",
         orderId: order.id,
@@ -293,6 +359,9 @@ async function recoverPayments(
         // the number.
         amountPaise: captured.amountPaise,
       },
+      // Razorpay just said `captured`. An order closed between this sweep's read and the claim
+      // gets the payment recorded and refunded rather than dropped.
+      paymentCaptured: true,
       now,
     });
 
@@ -315,6 +384,163 @@ async function recoverPayments(
       orgId: order.orgId,
       detail:
         `captured ${captured.id} (${captured.amountPaise}p) but ${result.reason}: ${result.message}` +
+        (result.escalation?.refundId ? ` — refund ${result.escalation.refundId} queued` : ""),
+    });
+  }
+
+  return state;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1b. The same, on the RAZORPAY_CONNECT rail — asked of each host's own account
+// ─────────────────────────────────────────────────────────────────────────────
+
+type ConnectedSweepState = Pick<
+  ReconcileResult,
+  | "connectedPaymentsScanned"
+  | "connectedPaymentsRecovered"
+  | "connectedPaymentsUnpaid"
+  | "connectedPaymentsAlreadyPaid"
+  | "connectedPaymentsUnfulfillable"
+  | "connectedPaymentsSkipped"
+>;
+
+/**
+ * `recoverPayments()` for the connected rail. That sweep filters `paymentModeSnapshot = 'GATEWAY'`
+ * and asks with the PLATFORM keys, which cannot see a payment in a host's account — so without
+ * this, a connected order whose partner webhook was lost and whose buyer closed the tab stays
+ * PENDING for ever while the host holds the money.
+ *
+ * Every rule in this module's header holds here unchanged: **only `captured` counts**, and the
+ * recovery goes through `markOrderPaid()` (whose conditional claim is the real guard), never a
+ * mint of its own. Two more, specific to this rail:
+ *
+ *  - **Asked with the host's credentials, per organization** (`getConnectCreds()`, cached for the
+ *    tick so twenty orders of one org cost one credential read and at most one refresh).
+ *  - **Only the account that holds the order.** A host who reconnected a different Razorpay
+ *    account cannot be asked about an order in the old one; such an order is skipped and alerted,
+ *    never looked up with the wrong token.
+ *
+ * Independent of `isRazorpayConfigured()`: this rail needs no platform key pair at all.
+ */
+async function recoverConnectedPayments(
+  now: Date,
+  opts: Required<Pick<ReconcileOptions, "paymentGraceMs" | "lookbackMs" | "limit">>,
+  alerts: ReconcileAlert[],
+  unknown: UnknownPaymentState
+): Promise<ConnectedSweepState> {
+  const state: ConnectedSweepState = {
+    connectedPaymentsScanned: 0,
+    connectedPaymentsRecovered: 0,
+    connectedPaymentsUnpaid: 0,
+    connectedPaymentsAlreadyPaid: 0,
+    connectedPaymentsUnfulfillable: 0,
+    connectedPaymentsSkipped: 0,
+  };
+
+  const candidates = await prisma.order.findMany({
+    where: {
+      status: "PENDING",
+      paymentModeSnapshot: "RAZORPAY_CONNECT",
+      razorpayOrderId: { not: null },
+      createdAt: {
+        lte: new Date(now.getTime() - opts.paymentGraceMs),
+        gte: new Date(now.getTime() - opts.lookbackMs),
+      },
+    },
+    orderBy: { createdAt: "asc" },
+    take: opts.limit,
+    select: {
+      id: true,
+      reference: true,
+      orgId: true,
+      razorpayOrderId: true,
+      razorpayAccountId: true,
+    },
+  });
+  state.connectedPaymentsScanned = candidates.length;
+
+  const credsByOrg = new Map<string, ConnectCreds>();
+
+  for (const order of candidates) {
+    if (!order.razorpayOrderId) continue;
+
+    let creds = credsByOrg.get(order.orgId);
+    if (!creds) {
+      creds = await getConnectCreds(order.orgId);
+      credsByOrg.set(order.orgId, creds);
+    }
+
+    if (!creds.ok || creds.accountId !== order.razorpayAccountId) {
+      state.connectedPaymentsSkipped += 1;
+      unknown.add(order.id);
+      pushAlert(alerts, {
+        kind: "CONNECTED_ACCOUNT_UNAVAILABLE",
+        orderId: order.id,
+        reference: order.reference,
+        orgId: order.orgId,
+        detail: !creds.ok
+          ? `no usable Razorpay connection (${creds.reason}); not asked`
+          : `connected account ${creds.accountId} is not the account holding this order ` +
+            `(${order.razorpayAccountId ?? "none recorded"}); not asked`,
+      });
+      continue;
+    }
+
+    const lookup = await fetchConnectedOrderPayments(creds, order.razorpayOrderId);
+    if (!lookup.ok) {
+      // "Could not ask" is not "asked and unpaid" — same distinction as the platform sweep.
+      if (classifyConnectedRefusal(lookup.status, "other") === "AUTH") await recordIssue(order.orgId, "AUTH");
+      state.connectedPaymentsSkipped += 1;
+      unknown.add(order.id);
+      pushAlert(alerts, {
+        kind: "GATEWAY_LOOKUP_FAILED",
+        orderId: order.id,
+        reference: order.reference,
+        orgId: order.orgId,
+        detail:
+          `connected account ${creds.accountId}: ${lookup.reason} ` +
+          `(HTTP ${lookup.status ?? "none"}): ${lookup.message}`,
+      });
+      continue;
+    }
+
+    // Only `captured`. Authorized is money held, not taken.
+    const captured = lookup.value.find((payment) => payment.status === "captured");
+    if (!captured) {
+      state.connectedPaymentsUnpaid += 1;
+      continue;
+    }
+
+    const result = await markOrderPaid({
+      orderId: order.id,
+      reason: "RECONCILE",
+      payment: {
+        razorpayPaymentId: captured.id,
+        method: captured.method,
+        gatewayFeePaise: captured.feePaise,
+        // `AMOUNT_MISMATCH` is the guard against a partial capture minting a full order.
+        amountPaise: captured.amountPaise,
+      },
+      paymentCaptured: true,
+      now,
+    });
+
+    if (result.ok) {
+      if (result.alreadyPaid) state.connectedPaymentsAlreadyPaid += 1;
+      else state.connectedPaymentsRecovered += 1;
+      continue;
+    }
+
+    state.connectedPaymentsUnfulfillable += 1;
+    pushAlert(alerts, {
+      kind: "PAYMENT_UNFULFILLABLE",
+      orderId: order.id,
+      reference: order.reference,
+      orgId: order.orgId,
+      detail:
+        `captured ${captured.id} (${captured.amountPaise}p) in connected account ` +
+        `${creds.accountId} but ${result.reason}: ${result.message}` +
         (result.escalation?.refundId ? ` — refund ${result.escalation.refundId} queued` : ""),
     });
   }
@@ -510,7 +736,7 @@ type PromoSweepState = Pick<ReconcileResult, "promosScanned" | "promosReleased">
  *
  * ── What it may and may not touch ──────────────────────────────────────────────────────────
  *
- * Three rules, each of which is the difference between a compensation and an incident:
+ * Four rules, each of which is the difference between a compensation and an incident:
  *
  *  1. **Only orders that hold a redemption.** `promoCodeId: { not: null }` — this sweep exists to
  *     free a scarce resource, and an abandoned order without a code is holding nothing. Cancelling
@@ -526,6 +752,10 @@ type PromoSweepState = Pick<ReconcileResult, "promosScanned" | "promosReleased">
  *     order out of the verification queue that `auditUpiClaims()` exists to surface, and leave
  *     real money against an order nobody will ever look at again.
  *
+ *  4. **Never an order a payment sweep could not ask about on this same tick** (a gateway lookup
+ *     that failed, or a connected org with no usable connection). Its payment state is unknown,
+ *     not "abandoned"; the next tick that CAN ask decides.
+ *
  * The write is `cancelPendingOrder()`, which is already the one definition of "give this order's
  * resources back": its conditional UPDATE on `status: PENDING` means a payment landing in the
  * same instant wins and this becomes a no-op, and `releaseHoldForOrder()` inside it is harmless
@@ -534,7 +764,9 @@ type PromoSweepState = Pick<ReconcileResult, "promosScanned" | "promosReleased">
 async function releaseAbandonedPromos(
   now: Date,
   opts: Required<Pick<ReconcileOptions, "promoReleaseGraceMs" | "lookbackMs" | "limit">>,
-  alerts: ReconcileAlert[]
+  alerts: ReconcileAlert[],
+  /** Orders a payment sweep skipped this tick. Never cancelled here; see `UnknownPaymentState`. */
+  unknown: UnknownPaymentState
 ): Promise<PromoSweepState> {
   const state: PromoSweepState = { promosScanned: 0, promosReleased: 0 };
 
@@ -553,6 +785,9 @@ async function releaseAbandonedPromos(
       // transaction, so a missing hold is a shape this code does not understand, and cancelling
       // on a shape you do not understand is how a sweep becomes an incident.
       hold: { is: { expiresAt: { lt: cutoff } } },
+      // Rule 4. Not an order whose payment this tick could not establish: "we could not ask" is
+      // not "abandoned", and cancelling it would refuse a payment that may already be captured.
+      ...(unknown.size > 0 ? { id: { notIn: [...unknown] } } : {}),
     },
     orderBy: { createdAt: "asc" },
     take: opts.limit,
@@ -591,6 +826,64 @@ async function releaseAbandonedPromos(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 5. Razorpay connections nearing their refresh-token expiry
+// ─────────────────────────────────────────────────────────────────────────────
+
+type RenewalSweepState = Pick<ReconcileResult, "connectionsDueForRenewal" | "connectionsRenewed">;
+
+/**
+ * Renew live connections whose refresh token ends within `CONNECTION_RENEW_WINDOW_MS`.
+ *
+ * Refresh tokens rotate and live 180 days; a host who sells nothing in that time would otherwise
+ * discover a dead connection on the day they open sales. This rides the existing daily tick (no
+ * new cron: `vercel.json` stays two entries on one schedule) and touches no order.
+ *
+ * Only tokens that have NOT yet expired are attempted: an expired one cannot be renewed, only
+ * reconnected, and retrying it every day would just repeat the same alert.
+ * `renewIfRefreshExpiring()` takes the same row lock and re-read as an on-demand refresh, so this
+ * sweep racing a buyer's checkout refreshes once, not twice.
+ */
+async function renewExpiringConnections(
+  now: Date,
+  opts: { windowMs: number; limit: number },
+  alerts: ReconcileAlert[]
+): Promise<RenewalSweepState> {
+  const state: RenewalSweepState = { connectionsDueForRenewal: 0, connectionsRenewed: 0 };
+
+  const due = await prisma.razorpayConnection.findMany({
+    where: {
+      revokedAt: null,
+      accessTokenEnc: { not: null },
+      refreshTokenEnc: { not: null },
+      refreshExpiresAt: { gt: now, lte: new Date(now.getTime() + opts.windowMs) },
+    },
+    orderBy: { refreshExpiresAt: "asc" },
+    take: opts.limit,
+    select: { orgId: true, accountId: true, refreshExpiresAt: true },
+  });
+  state.connectionsDueForRenewal = due.length;
+
+  for (const connection of due) {
+    const renewed = await renewIfRefreshExpiring(connection.orgId, opts.windowMs, now);
+    if (renewed.ok) {
+      state.connectionsRenewed += 1;
+      continue;
+    }
+    pushAlert(alerts, {
+      kind: "CONNECTION_RENEW_FAILED",
+      orderId: "",
+      reference: `razorpay:${connection.accountId}`,
+      orgId: connection.orgId,
+      detail:
+        `could not renew the Razorpay connection (${renewed.reason}); its refresh token ends ` +
+        `${connection.refreshExpiresAt.toISOString()} and the organizer must reconnect after that`,
+    });
+  }
+
+  return state;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Run every sweep. Never throws for a *per-order* problem; a sweep that cannot even run its own
@@ -607,6 +900,7 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
   const limit = options.limit ?? RECONCILE_BATCH_LIMIT;
   const lookbackMs = options.lookbackMs ?? RECONCILE_LOOKBACK_MS;
   const alerts: ReconcileAlert[] = [];
+  const unknownPaymentState: UnknownPaymentState = new Set();
 
   const payments = options.skip?.payments
     ? {
@@ -620,7 +914,26 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
     : await recoverPayments(
         now,
         { paymentGraceMs: options.paymentGraceMs ?? PAYMENT_GRACE_MS, lookbackMs, limit },
-        alerts
+        alerts,
+        unknownPaymentState
+      );
+
+  // Right after the platform sweep and before deliveries, for the same reason: a connected order
+  // recovered here whose delivery then fails is in the delivery sweep's set on this same tick.
+  const connected = options.skip?.connectedPayments
+    ? {
+        connectedPaymentsScanned: 0,
+        connectedPaymentsRecovered: 0,
+        connectedPaymentsUnpaid: 0,
+        connectedPaymentsAlreadyPaid: 0,
+        connectedPaymentsUnfulfillable: 0,
+        connectedPaymentsSkipped: 0,
+      }
+    : await recoverConnectedPayments(
+        now,
+        { paymentGraceMs: options.paymentGraceMs ?? PAYMENT_GRACE_MS, lookbackMs, limit },
+        alerts,
+        unknownPaymentState
       );
 
   const deliveries = options.skip?.deliveries
@@ -653,11 +966,22 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
           lookbackMs,
           limit,
         },
+        alerts,
+        unknownPaymentState
+      );
+
+  const renewals = options.skip?.connectionRenewal
+    ? { connectionsDueForRenewal: 0, connectionsRenewed: 0 }
+    : await renewExpiringConnections(
+        now,
+        { windowMs: options.connectionRenewWindowMs ?? CONNECTION_RENEW_WINDOW_MS, limit },
         alerts
       );
 
   return {
     ...payments,
+    ...connected,
+    ...renewals,
     ...deliveries,
     ...claims,
     ...promos,

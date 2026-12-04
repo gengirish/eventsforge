@@ -5,4 +5,8 @@
  */
 export type ApiResponse<T> =
   | { success: true; data: T }
-  | { success: false; error: string };
+  /**
+   * `code` is present only where a client must branch on the refusal rather than show it
+   * (e.g. `GATEWAY_NOT_CONNECTED`, `CONNECTED_EVENTS_LIVE`). `error` stays the human sentence.
+   */
+  | { success: false; error: string; code?: string };

@@ -55,6 +55,16 @@ type ReconcileOrdersDto = {
   promosReleased: number;
   /** True when Razorpay is unset and the payment sweep was skipped. A configuration, not a fault. */
   gatewaySkipped: boolean;
+  /** The `RAZORPAY_CONNECT` rail's recovery, asked of each host's own account. */
+  connectedPaymentsScanned: number;
+  connectedPaymentsRecovered: number;
+  connectedPaymentsUnpaid: number;
+  connectedPaymentsAlreadyPaid: number;
+  connectedPaymentsUnfulfillable: number;
+  connectedPaymentsSkipped: number;
+  /** Razorpay connections near their refresh-token expiry, and how many were renewed. */
+  connectionsDueForRenewal: number;
+  connectionsRenewed: number;
   alerts: ReconcileAlert[];
   durationMs: number;
 };
@@ -97,9 +107,14 @@ async function handle(req: NextRequest): Promise<Response> {
 
     // A quiet tick logs nothing. This runs 96 times a day and a log line per tick is how the one
     // that matters gets scrolled past.
-    if (result.paymentsRecovered > 0 || result.deliveriesRecovered > 0) {
+    if (
+      result.paymentsRecovered > 0 ||
+      result.connectedPaymentsRecovered > 0 ||
+      result.deliveriesRecovered > 0
+    ) {
       console.log(
-        `[cron/reconcile-orders] recovered ${result.paymentsRecovered} payment(s) and ` +
+        `[cron/reconcile-orders] recovered ${result.paymentsRecovered} payment(s), ` +
+          `${result.connectedPaymentsRecovered} connected-account payment(s) and ` +
           `${result.deliveriesRecovered} delivery(s) in ${result.durationMs}ms ` +
           `(scanned ${result.paymentsScanned} pending, ${result.deliveriesScanned} undelivered)`
       );
@@ -107,9 +122,10 @@ async function handle(req: NextRequest): Promise<Response> {
 
     // Money taken for tickets that cannot be issued. The single loudest thing this sweep can
     // find, and the reason it exists at error level rather than folded into the line above.
-    if (result.paymentsUnfulfillable > 0 || result.upiClaimsOrphaned > 0) {
+    const unfulfillable = result.paymentsUnfulfillable + result.connectedPaymentsUnfulfillable;
+    if (unfulfillable > 0 || result.upiClaimsOrphaned > 0) {
       console.error(
-        `[cron/reconcile-orders] MONEY WITHOUT TICKETS: ${result.paymentsUnfulfillable} captured ` +
+        `[cron/reconcile-orders] MONEY WITHOUT TICKETS: ${unfulfillable} captured ` +
           `payment(s) could not be fulfilled and ${result.upiClaimsOrphaned} UPI claim(s) have ` +
           `lost their hold. Each is a buyer who paid and cannot be admitted; refunds are queued ` +
           `for the former, the latter need a human today.`
@@ -121,6 +137,17 @@ async function handle(req: NextRequest): Promise<Response> {
         `[cron/reconcile-orders] NEEDS A HUMAN: ${result.deliveriesAbandoned} order(s) have ` +
           `exhausted automatic delivery retries and ${result.upiClaimsStale} UPI claim(s) are ` +
           `waiting on verification.`
+      );
+    }
+
+    // Connected orders nobody could ask about, and connections about to lapse. Each alert below
+    // names which; this says there are some.
+    const unrenewed = result.connectionsDueForRenewal - result.connectionsRenewed;
+    if (result.connectedPaymentsSkipped > 0 || unrenewed > 0) {
+      console.error(
+        `[cron/reconcile-orders] CONNECTED ACCOUNTS: ${result.connectedPaymentsSkipped} pending ` +
+          `connected order(s) could not be checked and ${unrenewed} Razorpay connection(s) ` +
+          `near expiry could not be renewed.`
       );
     }
 
@@ -146,6 +173,14 @@ async function handle(req: NextRequest): Promise<Response> {
         promosScanned: result.promosScanned,
         promosReleased: result.promosReleased,
         gatewaySkipped: result.gatewaySkipped,
+        connectedPaymentsScanned: result.connectedPaymentsScanned,
+        connectedPaymentsRecovered: result.connectedPaymentsRecovered,
+        connectedPaymentsUnpaid: result.connectedPaymentsUnpaid,
+        connectedPaymentsAlreadyPaid: result.connectedPaymentsAlreadyPaid,
+        connectedPaymentsUnfulfillable: result.connectedPaymentsUnfulfillable,
+        connectedPaymentsSkipped: result.connectedPaymentsSkipped,
+        connectionsDueForRenewal: result.connectionsDueForRenewal,
+        connectionsRenewed: result.connectionsRenewed,
         alerts: result.alerts,
         durationMs: result.durationMs,
       },

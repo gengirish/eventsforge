@@ -60,6 +60,9 @@ const FAILURE_STATUS: Record<InviteFailureReason, number> = {
   PROMO_INVALID: 400,
   // Well-formed, but not right now.
   TIER_NOT_FREE: 409,
+  // Unreachable in practice — an invite tier is ₹0 and a free cart never needs a connection —
+  // but `createPendingOrder()` can name it, and this map is exhaustive on purpose.
+  GATEWAY_NOT_CONNECTED: 409,
   ALREADY_INVITED: 409,
   EVENT_ENDED: 409,
   REGISTRATION_CLOSED: 409,

@@ -30,6 +30,7 @@ import {
   CATEGORIES,
   CITIES,
   DEFAULT_TIMEZONE,
+  RAZORPAY_CONNECT_LABELS,
   UNLIMITED_CAPACITY,
 } from "@/lib/constants";
 import { eventCreateSchema, slugify, tierCreateSchema } from "@/lib/validations";
@@ -186,6 +187,7 @@ export function EventComposer({
   orgName,
   orgDefaultPaymentMode = "UPI_VPA",
   orgHasCollectionVpa = false,
+  razorpayConnect = { configured: false, connected: false },
   defaultStartsAt,
   defaultEndsAt,
 }: {
@@ -197,6 +199,11 @@ export function EventComposer({
    *  be published — a cross-table invariant enforced in `PATCH /api/events/[id]`. Rather than
    *  let the third call earn that 409, the publish option disables itself and says why. */
   orgHasCollectionVpa?: boolean;
+  /** `OrgDto.razorpayConnect`'s two fields every admin may see. A `RAZORPAY_CONNECT` event with
+   *  no live connection cannot be published (`GATEWAY_NOT_CONNECTED`, 409) — the same shape of
+   *  cross-table rule as `collectionVpa`, and pre-empted the same way. `configured: false` means
+   *  the platform has no OAuth app at all, so the choice is offered disabled with its reason. */
+  razorpayConnect?: { configured: boolean; connected: boolean };
   /** The prefilled window, as ISO instants computed on the server — see `splitInstant`. Two
    *  empty date boxes are a worse first impression than a sensible guess, and the guess costs
    *  nothing to overwrite. */
@@ -260,7 +267,10 @@ export function EventComposer({
   const slugPreview = useMemo(() => slugify(draft.title), [draft.title]);
 
   /** Publishing a UPI event with no collection VPA is refused server-side. Pre-empt it. */
-  const publishBlocked = draft.paymentMode === "UPI_VPA" && !orgHasCollectionVpa;
+  const upiBlocked = draft.paymentMode === "UPI_VPA" && !orgHasCollectionVpa;
+  /** Likewise a connected-rail event with no live Razorpay connection. */
+  const connectBlocked = draft.paymentMode === "RAZORPAY_CONNECT" && !razorpayConnect.connected;
+  const publishBlocked = upiBlocked || connectBlocked;
   const publish = draft.publish && !publishBlocked;
 
   /**
@@ -501,7 +511,9 @@ export function EventComposer({
             </BareSelect>
             {publishBlocked ? (
               <p id="event-visibility-hint" className="text-xs text-[var(--warning)]">
-                Add a collection UPI id in Settings to publish on the direct-UPI rail.
+                {connectBlocked
+                  ? RAZORPAY_CONNECT_LABELS.notConnected
+                  : "Add a collection UPI id in Settings to publish on the direct-UPI rail."}
               </p>
             ) : null}
           </div>
@@ -826,7 +838,9 @@ export function EventComposer({
             hint={
               draft.paymentMode === "UPI_VPA"
                 ? "Money goes straight to your UPI id. You confirm each payment by hand."
-                : "Razorpay confirms instantly. A platform fee applies."
+                : draft.paymentMode === "RAZORPAY_CONNECT"
+                  ? RAZORPAY_CONNECT_LABELS.hint
+                  : "Razorpay confirms instantly. A platform fee applies."
             }
             error={fieldErrors.paymentMode}
           >
@@ -838,6 +852,14 @@ export function EventComposer({
             >
               <option value="UPI_VPA">Direct UPI</option>
               <option value="GATEWAY">Razorpay gateway</option>
+              <option
+                value="RAZORPAY_CONNECT"
+                disabled={!razorpayConnect.configured && draft.paymentMode !== "RAZORPAY_CONNECT"}
+              >
+                {razorpayConnect.configured || draft.paymentMode === "RAZORPAY_CONNECT"
+                  ? RAZORPAY_CONNECT_LABELS.short
+                  : RAZORPAY_CONNECT_LABELS.unavailable}
+              </option>
             </BareSelect>
           </OptionRow>
         </ComposerPanel>

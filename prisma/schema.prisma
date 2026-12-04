@@ -60,9 +60,26 @@ enum FeeBearer {
 /// Money never touches the IntelliForge merchant account on this rail. There is consequently
 /// nothing to refund THROUGH -- a UPI_VPA refund is the organizer sending money back by hand,
 /// the same shape `isGatewayRefundable()` already refuses for `manual_...` payments.
+///
+/// RAZORPAY_CONNECT is the third rail (PLAN-RAZORPAY-CONNECT.md). The organizer connects their
+/// OWN Razorpay account through IntelliForge's Technology Partner app (OAuth); orders are created
+/// in that account with the host's access token, and the buyer's money settles straight into the
+/// host's Razorpay balance. It is NOT Razorpay Route or a sub-merchant model -- the money never
+/// passes through the IntelliForge merchant account. Consequences, each the reason it is a new
+/// value rather than a reuse of GATEWAY:
+///   - no platform fee: there is no point at which one could be deducted (same as UPI_VPA);
+///   - not settled by us: `cutSettlement()` claims `= 'GATEWAY'` in SQL, so these orders never
+///     enter a batch that would pay the host money they already hold;
+///   - refunds execute with the HOST's token against `Order.razorpayAccountId`, never with the
+///     platform keys, even though the payment id still starts `pay_`.
+/// The connection itself lives in `RazorpayConnection`.
+///
+/// Appended, never reordered: `ALTER TYPE ... ADD VALUE` cannot be used in the transaction that
+/// adds it, which is why migration 20261204090000 adds the value alone. See that file.
 enum PaymentMode {
   UPI_VPA
   GATEWAY
+  RAZORPAY_CONNECT
 }
 
 enum EventStatus {
@@ -332,6 +349,10 @@ model Organization {
   notifications NotificationLog[]
   settlements   Settlement[]
   transfers     TicketTransfer[]
+
+  /// The org's Razorpay OAuth connection for the RAZORPAY_CONNECT rail, if it ever connected one.
+  /// A row with `revokedAt` set is history, not a live connection.
+  razorpayConnection RazorpayConnection?
 
   @@index([slug])
 }
@@ -734,10 +755,29 @@ model Order {
   promoCodeId String?
   promoCode   PromoCode? @relation(fields: [promoCodeId], references: [id], onDelete: SetNull)
 
-  razorpayOrderId   String?   @unique
+  /// `@unique` is also the partner webhook's access path: it finds the order by this id and then
+  /// requires `razorpayAccountId` to equal the event's top-level `account_id`.
+  razorpayOrderId   String? @unique
   razorpayPaymentId String?
-  paidAt            DateTime? @db.Timestamptz(3)
-  paymentMethod     String?
+
+  /// The host Razorpay account (`acc_...`) that took this payment, on the RAZORPAY_CONNECT rail.
+  /// Snapshotted when the Razorpay order is attached -- written in the same conditional UPDATE as
+  /// `razorpayOrderId` -- and never re-derived from the org's current `RazorpayConnection`,
+  /// because a host may disconnect and reconnect a DIFFERENT account. A refund must go to the
+  /// account that holds the money (a mismatch becomes an offline liability, never a call with the
+  /// wrong token), and the partner webhook matches on it so one host's event cannot mark another
+  /// host's order paid.
+  ///
+  /// NULL on every GATEWAY and UPI_VPA order. `Order_connect_account` (raw SQL, migration
+  /// 20261204090100_razorpay_connect) makes it mandatory once a connected order has a Razorpay
+  /// order attached:
+  ///   CHECK ("paymentModeSnapshot" <> 'RAZORPAY_CONNECT'
+  ///          OR "razorpayOrderId" IS NULL OR "razorpayAccountId" IS NOT NULL)
+  /// A connected order with a Razorpay order and no account is one nobody can refund or match.
+  razorpayAccountId String?
+
+  paidAt        DateTime? @db.Timestamptz(3)
+  paymentMethod String?
 
   // ── Direct UPI collection ───────────────────────────────────────────────────────────
   //
@@ -1319,4 +1359,73 @@ model TicketTransfer {
   @@index([orgId, status])
   @@index([eventId, status])
   @@index([claimToken])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Razorpay Connect: the host's own Razorpay account, via partner OAuth
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One Razorpay OAuth connection per organization, for the RAZORPAY_CONNECT rail
+/// (PLAN-RAZORPAY-CONNECT.md). Orders on that rail are created in the HOST's Razorpay account
+/// with `accessTokenEnc`, and the money settles into their balance, never into ours.
+///
+/// A FOURTH exposure class, distinct from all three VPA columns:
+///   - `Organization.payoutVpa` is ours-to-them, OWNER-only;
+///   - `Organization.collectionVpa` is theirs, printed publicly;
+///   - `Refund.buyerVpa` is the buyer's PII, shown to the paying organizer only;
+///   - these tokens NEVER leave the server and are NEVER logged. They are not returned by any
+///     DTO, not rendered to any role (OWNER included), and are stored only as AES-256-GCM
+///     ciphertext. `publicToken` is the exception and is public by design: it is the Checkout
+///     `key` every buyer's browser receives.
+///
+/// **One row per org, ever** (`orgId @unique`). Disconnect keeps the row as history: it sets
+/// `revokedAt` and nulls both token columns. Reconnecting UPDATEs that same row -- overwriting
+/// `accountId`, the tokens and the expiries, and clearing `revokedAt` -- so the history kept is
+/// only the LATEST disconnect, not a full log. That is deliberate and sufficient: the account
+/// that took any given payment is snapshotted on `Order.razorpayAccountId`, which is the record
+/// a refund needs. Do not add a second history table to recover the rest.
+///
+/// Raw-SQL constraints (migration 20261204090100_razorpay_connect), invisible here:
+///   RazorpayConnection_live_has_tokens     a row with revokedAt NULL carries both tokens
+///   RazorpayConnection_mode_valid          mode IN ('test','live')
+///   RazorpayConnection_last_issue_valid    lastIssue NULL or IN ('AUTH','ACCOUNT')
+///   RazorpayConnection_last_issue_complete lastIssue and lastIssueAt written together
+///   RazorpayConnection_live_account        PARTIAL UNIQUE (accountId) WHERE revokedAt IS NULL
+/// The last is D5: one Razorpay account may be live on only one org, so the revoke webhook
+/// (which names an account, not an org) can never disconnect an unrelated organization. The
+/// plain @@index([accountId]) below is what Prisma sees; do not "tidy" the raw one away.
+model RazorpayConnection {
+  id    String       @id @default(cuid())
+  orgId String       @unique
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  /// `acc_...`, the host's Razorpay account id from the token response.
+  accountId   String
+  /// "test" | "live", derived from the public token prefix. CHECKed in SQL.
+  mode        String
+  /// `rzp_(test|live)_oauth_...`: the Checkout `key`. Public by design.
+  publicToken String
+
+  /// AES-256-GCM (`src/lib/secret-box.ts`), AAD = "rzp:access:<orgId>". NULL only once revoked.
+  accessTokenEnc   String?
+  /// AES-256-GCM, AAD = "rzp:refresh:<orgId>". Refresh tokens ROTATE on use, so a refresh must
+  /// happen under `SELECT ... FOR UPDATE` on this row and re-read after the lock.
+  refreshTokenEnc  String?
+  accessExpiresAt  DateTime @db.Timestamptz(3)
+  /// Past this the host must reconnect.
+  refreshExpiresAt DateTime @db.Timestamptz(3)
+
+  /// A bare id with no relation, like `Order.verifiedByAdminId`: the record of who connected a
+  /// payment account must survive that admin leaving the org.
+  connectedByAdminId String
+  connectedAt        DateTime  @default(now()) @db.Timestamptz(3)
+  /// Set by disconnect or by the `account.app.authorization_revoked` webhook. The row is kept.
+  revokedAt          DateTime? @db.Timestamptz(3)
+
+  /// "AUTH" (Razorpay refused the token: revoked/expired, reconnect) | "ACCOUNT" (Razorpay
+  /// refused the account: most likely KYC not finished). Paired with `lastIssueAt` by CHECK.
+  lastIssue   String?
+  lastIssueAt DateTime? @db.Timestamptz(3)
+
+  @@index([accountId])
 }

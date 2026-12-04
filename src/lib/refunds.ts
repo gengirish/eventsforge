@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
-import { Prisma, type FeeBearer, type OrderStatus, type RefundStatus } from "@prisma/client";
+import {
+  Prisma,
+  type FeeBearer,
+  type OrderStatus,
+  type PaymentMode,
+  type RefundStatus,
+} from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   releaseSoldSeats,
@@ -9,7 +15,17 @@ import {
   type VoidSkipReason,
 } from "@/lib/inventory";
 import { isGatewayRefundable } from "@/lib/checkout";
-import { createRazorpayRefund } from "@/lib/razorpay";
+import {
+  classifyConnectedRefusal,
+  createConnectedRefund,
+  createRazorpayRefund,
+} from "@/lib/razorpay";
+import {
+  clearIssue,
+  getConnectCreds,
+  getConnectionStatus,
+  recordIssue,
+} from "@/lib/razorpay-connect";
 import { isValidVpa } from "@/lib/upi";
 
 /**
@@ -486,6 +502,93 @@ const FAILURE_MESSAGES: Record<VoidAndQueueFailureReason, string> = {
 };
 
 /**
+ * `GATEWAY_UNREFUNDABLE` for a `RAZORPAY_CONNECT` order. Same refusal, same acknowledgement, a
+ * different instruction: the money sits in the organizer's OWN Razorpay account, so the way to
+ * return it is their Razorpay dashboard, not a bank transfer to a UPI address.
+ */
+const CONNECTED_UNREFUNDABLE_MESSAGE =
+  "This order was paid into a Razorpay account that is not connected to EventsForge any more " +
+  "(disconnected, or a different account is connected now), so it cannot send this refund. " +
+  "Refunding here will void the tickets and free the seats; refund the payment from your " +
+  "Razorpay dashboard, then mark this refund settled. Confirm to continue.";
+
+/** The terminal offline-liability text `processRefund()` writes on a connected refund it cannot send. */
+const CONNECTED_OFFLINE_MESSAGE =
+  "Paid into a Razorpay account that is not connected to EventsForge any more — EventsForge " +
+  "cannot return this money. Refund it from your Razorpay dashboard, then mark this refund settled.";
+
+/**
+ * Marks a `Refund.error` written after a connected refund was SENT and no clear answer came back
+ * (a timeout, a reset, a 5xx). Razorpay may have created the refund anyway; the request carried
+ * `notes.refundId`, which is how the organizer can find it.
+ */
+const CONNECTED_ATTEMPT_UNKNOWN_MARKER = "[sent to Razorpay, outcome unknown]";
+
+/**
+ * The offline-liability text when an earlier attempt may already have moved the money. Paying by
+ * hand without looking first is how a buyer gets refunded twice.
+ */
+function connectedOfflineAfterAttemptMessage(refundId: string): string {
+  return (
+    "An earlier attempt to send this refund through Razorpay got no clear answer, so it may " +
+    "already have gone through. Before refunding by hand, check your Razorpay dashboard for a " +
+    `refund carrying the note refundId=${refundId}; if there is one, mark this refund settled ` +
+    "with its id instead of paying again. " +
+    CONNECTED_OFFLINE_MESSAGE
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Which rail returns the money — PLAN-RAZORPAY-CONNECT.md, trap 2
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Who can actually execute a refund on this order, decided by the RAIL FIRST.
+ *
+ *   - `PLATFORM`   `GATEWAY` with a real `pay_` id: IntelliForge's key pair, `createRazorpayRefund()`.
+ *   - `CONNECTED`  `RAZORPAY_CONNECT` with a real `pay_` id AND a live connection to the very
+ *                  account that holds the payment: the host's token, `createConnectedRefund()`.
+ *   - `OFFLINE`    everything else: a human returns the money (offline liability).
+ *
+ * Why the rail and not the id: a connected payment id also starts with `pay_`, so the old
+ * `isGatewayRefundable()`-only test sent it to the PLATFORM keys, which answer "no such payment".
+ * And why the account: a host may disconnect and connect a different Razorpay account, and the
+ * new account's token cannot refund a payment the old one holds.
+ *
+ * `liveAccountId` is the account of the organization's LIVE connection, or null. Pure, so the
+ * dashboard and both call sites below can share one answer.
+ */
+export type RefundExecutor = "PLATFORM" | "CONNECTED" | "OFFLINE";
+
+export function refundExecutorFor(
+  order: {
+    paymentModeSnapshot: PaymentMode;
+    razorpayPaymentId: string | null;
+    razorpayAccountId: string | null;
+  },
+  liveAccountId: string | null
+): RefundExecutor {
+  if (!isGatewayRefundable(order.razorpayPaymentId)) return "OFFLINE";
+  switch (order.paymentModeSnapshot) {
+    case "GATEWAY":
+      return "PLATFORM";
+    case "RAZORPAY_CONNECT":
+      return liveAccountId !== null && order.razorpayAccountId === liveAccountId
+        ? "CONNECTED"
+        : "OFFLINE";
+    case "UPI_VPA":
+      // The buyer paid the organizer's VPA; no gateway ever held this money, whatever id it carries.
+      return "OFFLINE";
+  }
+}
+
+/** The account of the org's live Razorpay connection, or null. A cheap read; never refreshes. */
+async function liveConnectedAccountId(orgId: string): Promise<string | null> {
+  const status = await getConnectionStatus(orgId);
+  return status?.connected ? status.accountId : null;
+}
+
+/**
  * `RefundStatus` literals for the raw statements below.
  *
  * `Prisma.raw` over hardcoded strings behind a `Record<RefundStatus, …>` — never over anything
@@ -504,7 +607,9 @@ const REFUND_STATUS_SQL: Record<RefundStatus, Prisma.Sql> = {
 class RefundRollback extends Error {
   constructor(
     readonly reason: VoidAndQueueFailureReason,
-    readonly skipped?: RefundTicketSkip[]
+    readonly skipped?: RefundTicketSkip[],
+    /** Overrides `FAILURE_MESSAGES[reason]` when one reason needs rail-specific wording. */
+    readonly overrideMessage?: string
   ) {
     super(reason);
     this.name = "RefundRollback";
@@ -513,12 +618,13 @@ class RefundRollback extends Error {
 
 function fail(
   reason: VoidAndQueueFailureReason,
-  skipped?: RefundTicketSkip[]
+  skipped?: RefundTicketSkip[],
+  overrideMessage?: string
 ): { ok: false; reason: VoidAndQueueFailureReason; message: string; skipped?: RefundTicketSkip[] } {
   return {
     ok: false,
     reason,
-    message: FAILURE_MESSAGES[reason],
+    message: overrideMessage ?? FAILURE_MESSAGES[reason],
     ...(skipped && skipped.length > 0 ? { skipped } : {}),
   };
 }
@@ -538,6 +644,10 @@ type OrderRow = {
   platformFeePaise: number;
   feeBearerSnapshot: FeeBearer;
   razorpayPaymentId: string | null;
+  /** The rail. Decides which credentials, if any, can return the money. */
+  paymentModeSnapshot: PaymentMode;
+  /** `RAZORPAY_CONNECT` only: the host account that holds the payment. */
+  razorpayAccountId: string | null;
 };
 
 type TicketRow = {
@@ -561,7 +671,8 @@ type OrderSnapshot = {
 
 const ORDER_COLUMNS = Prisma.sql`
   "id", "orgId", "eventId", "reference", "status", "totalPaise", "refundedPaise",
-  "platformFeePaise", "feeBearerSnapshot", "razorpayPaymentId"
+  "platformFeePaise", "feeBearerSnapshot", "razorpayPaymentId", "paymentModeSnapshot",
+  "razorpayAccountId"
 `;
 
 /**
@@ -1036,6 +1147,12 @@ export async function voidAndQueueRefund(
     return { ok: true, refund: existing, alreadyQueued: true, quote: null, voided: null, order: null };
   }
 
+  // The org's live Razorpay connection, read BEFORE the transaction: it is the one input to the
+  // "can this money actually go back" decision that lives outside the order, and nothing that is
+  // not needed belongs inside the lock window. A connection that changes between this read and
+  // the drain is re-checked by `processRefund()`, which turns it into an offline liability.
+  const liveAccountId = await liveConnectedAccountId(input.orgId);
+
   try {
     return await prisma.$transaction(async (tx) => {
       // 1 + 2. Locked read. Everything the decision needs, before any lock that a buyer waits on.
@@ -1054,12 +1171,21 @@ export async function voidAndQueueRefund(
       //
       //     A ₹0 refund is a bookkeeping row for a void on a free order and never touches the
       //     gateway, so it is exempt.
-      if (
-        quote.amountPaise > 0 &&
-        !isGatewayRefundable(snapshot.order.razorpayPaymentId) &&
-        !input.acknowledgeOfflineRefund
-      ) {
-        throw new RefundRollback("GATEWAY_UNREFUNDABLE");
+      //
+      //     Decided by the RAIL first (`refundExecutorFor`): a connected order whose account is
+      //     no longer the live one is exactly as unrefundable by us as a `manual_…` one, and is
+      //     refused with the same acknowledgement but its own instruction.
+      const offlineAtQueue =
+        quote.amountPaise > 0 && refundExecutorFor(snapshot.order, liveAccountId) === "OFFLINE";
+      if (offlineAtQueue && !input.acknowledgeOfflineRefund) {
+        throw new RefundRollback(
+          "GATEWAY_UNREFUNDABLE",
+          undefined,
+          snapshot.order.paymentModeSnapshot === "RAZORPAY_CONNECT" &&
+            isGatewayRefundable(snapshot.order.razorpayPaymentId)
+            ? CONNECTED_UNREFUNDABLE_MESSAGE
+            : undefined
+        );
       }
 
       // 4. ⚠ THE TIER LOCK. Nothing slow may follow this, and nothing at all may follow the
@@ -1075,6 +1201,20 @@ export async function voidAndQueueRefund(
       }
 
       const settled = voided ? reprice(quote, voidedIds, snapshot) : quote;
+
+      // A connected order acknowledged as offline is written TERMINAL, here, in the same
+      // transaction — never PENDING for the drain to decide later. The organizer has just been
+      // told to refund it from their Razorpay dashboard; a PENDING row would be sent
+      // automatically the moment they reconnected that account, and the buyer would be refunded
+      // twice. FAILED is exactly the state `processRefund()`'s own offline path produces, so
+      // `recordOfflinePayout()` accepts it and `processRefund()` (PENDING only) never sends it.
+      // Other offline rails (`manual_…`, UPI_VPA) are offline whatever happens later, so their
+      // drain-time answer cannot change and they keep their existing shape.
+      const connectedOffline =
+        offlineAtQueue &&
+        settled.amountPaise > 0 &&
+        snapshot.order.paymentModeSnapshot === "RAZORPAY_CONNECT" &&
+        isGatewayRefundable(snapshot.order.razorpayPaymentId);
 
       // 5. The conditional increment **and** the status transition, in one statement.
       //
@@ -1119,7 +1259,8 @@ export async function voidAndQueueRefund(
           reason: input.reason ?? null,
           initiatedByAdminId: input.initiatedByAdminId ?? null,
           requestKey,
-          status: "PENDING",
+          status: connectedOffline ? "FAILED" : "PENDING",
+          ...(connectedOffline ? { error: CONNECTED_OFFLINE_MESSAGE } : {}),
         },
         select: REFUND_SELECT,
       });
@@ -1159,7 +1300,7 @@ export async function voidAndQueueRefund(
       };
     }
 
-    if (rolledBack) return fail(err.reason, err.skipped);
+    if (rolledBack) return fail(err.reason, err.skipped, err.overrideMessage);
     throw err;
   }
 }
@@ -1291,7 +1432,16 @@ export async function processRefund(
     where: { id: refundId },
     select: {
       ...REFUND_SELECT,
-      order: { select: { reference: true, razorpayPaymentId: true } },
+      // Read for one decision: whether an earlier connected attempt may already have sent it.
+      error: true,
+      order: {
+        select: {
+          reference: true,
+          razorpayPaymentId: true,
+          paymentModeSnapshot: true,
+          razorpayAccountId: true,
+        },
+      },
     },
   });
 
@@ -1366,6 +1516,30 @@ export async function processRefund(
     };
   }
 
+  // ── The rail decides, before the id does. PLAN-RAZORPAY-CONNECT.md, trap 2. ──────────────
+  //
+  // A connected payment id starts with `pay_` exactly like a platform one, so the prefix test
+  // below would send it to `createRazorpayRefund()` with IntelliForge's keys — and Razorpay would
+  // answer "no such payment", because the money is in the HOST's account. A connected order with
+  // a real payment id therefore never reaches the platform path at all.
+  if (refund.order?.paymentModeSnapshot === "RAZORPAY_CONNECT" && isGatewayRefundable(paymentId)) {
+    return processConnectedRefund(
+      {
+        id: refund.id,
+        orgId: refund.orgId,
+        orderId: refund.orderId,
+        amountPaise: refund.amountPaise,
+        requestKey: refund.requestKey,
+        orderReference: refund.order.reference,
+        razorpayAccountId: refund.order.razorpayAccountId,
+        priorError: refund.error,
+      },
+      paymentId,
+      base,
+      now
+    );
+  }
+
   // Settled outside Razorpay. Sending a `manual_…` id to `payments/{id}/refund` earns a
   // "Payment not found" and a `FAILED` row, which reads as "nothing happened, nothing is owed" —
   // the opposite of the truth, because the tickets are already void and the seats already back.
@@ -1375,7 +1549,10 @@ export async function processRefund(
   // so reaching here means the organizer accepted that. The check is repeated because this
   // function is also reachable from the drain cron and the retry route, and the pre-existing
   // backlog contains rows written before that guard existed.
-  if (!isGatewayRefundable(paymentId)) {
+  //
+  // `UPI_VPA` is offline by rail, whatever its reference looks like: that buyer paid the
+  // organizer's VPA and no gateway ever held the money.
+  if (refund.order?.paymentModeSnapshot === "UPI_VPA" || !isGatewayRefundable(paymentId)) {
     const message =
       "Settled outside Razorpay — the gateway cannot return this money. Pay the buyer back " +
       "through the channel that collected it, then mark this refund settled.";
@@ -1454,6 +1631,127 @@ export async function processRefund(
     requestKey,
     razorpayRefundId: stored?.razorpayRefundId ?? issued.value.id,
     status: stored?.status ?? refund.status,
+    outcome: gatewaySaysProcessed ? "PROCESSED" : "ISSUED",
+    retryable: false,
+    message: gatewaySaysProcessed
+      ? "Razorpay settled this refund immediately"
+      : "Razorpay accepted the refund; awaiting the refund.processed webhook",
+  };
+}
+
+/**
+ * `processRefund()` on the `RAZORPAY_CONNECT` rail: the refund is created in the HOST's Razorpay
+ * account with their OAuth token. **It never calls `createRazorpayRefund()`** — the platform key
+ * pair cannot see this payment, and that is the whole of trap 2.
+ *
+ * Executed only when the organization's live connection is to the SAME account the payment was
+ * taken in (`Order.razorpayAccountId`). Otherwise:
+ *
+ *   - no live connection (`NOT_CONNECTED`, `REFRESH_EXPIRED`) or a different account now →
+ *     **terminal offline liability**: `FAILED`, not retryable, telling the organizer to refund it
+ *     from their Razorpay dashboard and mark it settled. Same shape as a `manual_…` refund, and
+ *     `recordOfflinePayout()` accepts it without a buyer VPA.
+ *   - `NOT_CONFIGURED` / `REFRESH_FAILED` → `DEFERRED`, retryable. Those are about OUR side (an
+ *     unset or rotated key, a network blip during refresh), and turning a refund into a manual job
+ *     over a transient failure is the asymmetry the platform path already refuses
+ *     ("an unconfigured gateway must not turn a queued refund into a FAILED one").
+ *
+ * `Refund.requestKey` is the `Idempotency-Key`, exactly as on the platform path, so a timed-out
+ * retry cannot move the money twice. The result is recorded by the same one-shot
+ * `attachGatewayRefund()`, and `settleRefund()` (driven by the partner webhook, scoped to the
+ * account) is still the only thing that says the money arrived.
+ */
+async function processConnectedRefund(
+  refund: {
+    id: string;
+    orgId: string;
+    orderId: string;
+    amountPaise: number;
+    requestKey: string | null;
+    orderReference: string;
+    razorpayAccountId: string | null;
+    /** `Refund.error` as it stood before this attempt. */
+    priorError: string | null;
+  },
+  paymentId: string,
+  base: Pick<ProcessRefundResult, "refundId" | "status" | "razorpayRefundId" | "requestKey">,
+  now: Date
+): Promise<ProcessRefundResult> {
+  const offline = async (): Promise<ProcessRefundResult> => {
+    // An earlier send that never got a clear answer may have created the refund at Razorpay.
+    // Say so, and say how to find it, before telling anybody to pay by hand.
+    const message = refund.priorError?.includes(CONNECTED_ATTEMPT_UNKNOWN_MARKER)
+      ? connectedOfflineAfterAttemptMessage(refund.id)
+      : CONNECTED_OFFLINE_MESSAGE;
+    const settled = await settleById(refund.id, "FAILED", message, now);
+    return {
+      ...base,
+      outcome: "FAILED",
+      status: settled?.status ?? "FAILED",
+      retryable: false,
+      message,
+    };
+  };
+
+  const creds = await getConnectCreds(refund.orgId);
+  if (!creds.ok) {
+    if (creds.reason === "NOT_CONNECTED" || creds.reason === "REFRESH_EXPIRED") return offline();
+    const message = `Razorpay connection unavailable (${creds.reason}); refund still queued`;
+    await recordError(refund.id, message, now);
+    return { ...base, outcome: "DEFERRED", retryable: true, message };
+  }
+  // The live account must be the one holding the money. A reconnect to a different account is
+  // an offline liability, never a refund attempt against the wrong account.
+  if (!refund.razorpayAccountId || creds.accountId !== refund.razorpayAccountId) return offline();
+
+  const requestKey = refund.requestKey ?? (await ensureRequestKey(refund.id));
+
+  const issued = await createConnectedRefund(creds, {
+    paymentId,
+    amountPaise: refund.amountPaise,
+    requestKey,
+    notes: {
+      refundId: refund.id,
+      orderId: refund.orderId,
+      orderReference: refund.orderReference,
+    },
+  });
+
+  if (!issued.ok) {
+    if (issued.reason === "NOT_FOUND") {
+      // The host's own account does not know this payment. Retrying cannot fix that; a human can.
+      const message =
+        `${issued.message} — refund it from your Razorpay dashboard, then mark this refund settled.`;
+      const settled = await settleById(refund.id, "FAILED", message, now);
+      return {
+        ...base,
+        requestKey,
+        outcome: "FAILED",
+        status: settled?.status ?? "FAILED",
+        retryable: false,
+        message,
+      };
+    }
+    // A refund is not order creation: a 400 here is about THIS refund (exceeds what is left, not
+    // refundable yet), never "finish your KYC", so it sets no ACCOUNT flag.
+    const issue = classifyConnectedRefusal(issued.status, "other");
+    if (issue) await recordIssue(refund.orgId, issue);
+    // No HTTP status (timeout, reset) or a 5xx: the request may have been acted on. Marked, so a
+    // later fall to offline tells the organizer to look for it first.
+    const unknownOutcome = issued.status === null || issued.status >= 500;
+    const recorded = unknownOutcome ? `${CONNECTED_ATTEMPT_UNKNOWN_MARKER} ${issued.message}` : issued.message;
+    await recordError(refund.id, recorded, now);
+    return { ...base, requestKey, outcome: "DEFERRED", retryable: true, message: issued.message };
+  }
+  await clearIssue(refund.orgId);
+
+  const gatewaySaysProcessed = issued.value.status === "processed";
+  const stored = await attachGatewayRefund(refund.id, issued.value.id, gatewaySaysProcessed, now);
+  return {
+    ...base,
+    requestKey,
+    razorpayRefundId: stored?.razorpayRefundId ?? issued.value.id,
+    status: stored?.status ?? base.status,
     outcome: gatewaySaysProcessed ? "PROCESSED" : "ISSUED",
     retryable: false,
     message: gatewaySaysProcessed
@@ -1856,7 +2154,7 @@ export async function requestBuyerVpa(input: {
       id: true,
       buyerVpa: true,
       payoutMarkedAt: true,
-      order: { select: { razorpayPaymentId: true } },
+      order: { select: { razorpayPaymentId: true, paymentModeSnapshot: true } },
     },
   });
   if (!refund) return offlineFail("NOT_FOUND");
@@ -1867,6 +2165,17 @@ export async function requestBuyerVpa(input: {
   // The same predicate `voidAndQueueRefund()` and `processRefund()` both use, so the three cannot
   // drift about which rail a refund is on.
   if (isGatewayRefundable(refund.order?.razorpayPaymentId ?? null)) {
+    // A connected payment is refunded from the host's own Razorpay dashboard when we cannot send
+    // it, and that goes back to the buyer's original card or UPI app — no address to collect.
+    if (refund.order?.paymentModeSnapshot === "RAZORPAY_CONNECT") {
+      return {
+        ok: false,
+        reason: "GATEWAY_REFUND",
+        message:
+          "This was paid through your Razorpay account. Refund it from your Razorpay dashboard — " +
+          "it goes back to the buyer's original payment method, so no UPI address is needed.",
+      };
+    }
     return offlineFail("GATEWAY_REFUND");
   }
 
@@ -1945,6 +2254,19 @@ export async function submitBuyerVpa(input: {
 /**
  * Record the transfer the organizer made by hand.
  *
+ * **Two kinds of refund qualify**, and the second needs no buyer VPA:
+ *
+ *   1. one with a destination the buyer gave (`buyerVpa`) — the UPI / manual rail;
+ *   2. a `RAZORPAY_CONNECT` refund that is terminal at `FAILED` — an offline liability
+ *      (`processRefund()` could not reach the account that holds the payment) or a refund Razorpay
+ *      reported failed. The organizer refunds it from their own Razorpay dashboard, which returns
+ *      it to the buyer's original payment method, and records that refund's id here.
+ *
+ *    **Only `FAILED`.** A connected refund still `PENDING` is either queued for the drain or
+ *    already at Razorpay; recording a manual payout against it while the drain can still send it
+ *    would return the money twice. `FAILED` is terminal — `processRefund()` acts only on
+ *    `PENDING` — so once it is FAILED nothing automatic will ever move it again.
+ *
  * **Deliberately not validated as a UTR.** `normalizeUtr()` enforces the 12 digits a UPI app
  * returns, and an offline refund is often paid by IMPS or NEFT instead, whose references are
  * neither 12 characters nor all digits. Refusing those would push an organizer into inventing a
@@ -1973,7 +2295,17 @@ export async function recordOfflinePayout(input: {
      WHERE "id" = ${input.refundId}
        AND "orgId" = ${input.orgId}
        AND "payoutMarkedAt" IS NULL
-       AND "buyerVpa" IS NOT NULL
+       AND (
+         "buyerVpa" IS NOT NULL
+         OR (
+           "status" = 'FAILED'::"RefundStatus"
+           AND EXISTS (
+             SELECT 1 FROM "Order" o
+              WHERE o."id" = "Refund"."orderId"
+                AND o."paymentModeSnapshot" = 'RAZORPAY_CONNECT'::"PaymentMode"
+           )
+         )
+       )
     RETURNING "id"
   `);
 
@@ -1983,10 +2315,25 @@ export async function recordOfflinePayout(input: {
 
   const row = await prisma.refund.findFirst({
     where: { id: input.refundId, orgId: input.orgId },
-    select: { payoutMarkedAt: true, buyerVpa: true },
+    select: {
+      payoutMarkedAt: true,
+      buyerVpa: true,
+      status: true,
+      order: { select: { paymentModeSnapshot: true } },
+    },
   });
   if (!row) return offlineFail("NOT_FOUND");
   if (row.payoutMarkedAt !== null) return offlineFail("ALREADY_MARKED");
+  if (row.order?.paymentModeSnapshot === "RAZORPAY_CONNECT") {
+    // Not FAILED, so Razorpay may still return this money on its own (see the doc comment).
+    return {
+      ok: false,
+      reason: "NO_DESTINATION",
+      message:
+        "This refund is still with Razorpay. Record a refund made from your Razorpay dashboard " +
+        "only once this one has been marked failed.",
+    };
+  }
   return offlineFail("NO_DESTINATION");
 }
 

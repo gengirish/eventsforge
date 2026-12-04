@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { loadDashboard } from "@/components/dashboard/data";
 import { OrgForm } from "@/components/dashboard/org-form";
+import { RazorpayConnectCard } from "@/components/dashboard/razorpay-connect-card";
+import { parseRazorpayOutcome, reconnectDue } from "@/components/dashboard/razorpay-outcome";
 import { NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
 
 export const metadata: Metadata = { title: "Settings" };
@@ -12,7 +14,12 @@ export const metadata: Metadata = { title: "Settings" };
  * owner, so it is the same allowlist the API applies rather than a second role check that could
  * disagree with it.
  */
-export default async function SettingsPage() {
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ razorpay?: string | string[] }>;
+}) {
+  const { razorpay } = await searchParams;
   const state = await loadDashboard();
   if (state.kind !== "ready") return null;
 
@@ -30,6 +37,12 @@ export default async function SettingsPage() {
       <PageHeader
         title="Settings"
         description="Your organization's public profile, fee handling and payout account."
+      />
+      <RazorpayConnectCard
+        connect={state.org.razorpayConnect}
+        outcome={parseRazorpayOutcome(razorpay)}
+        reconnectDue={reconnectDue(state.org.razorpayConnect)}
+        connectedByYou={state.org.razorpayConnect.connectedByAdminId === state.session.adminId}
       />
       <OrgForm org={state.org} />
     </div>

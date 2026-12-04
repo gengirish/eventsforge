@@ -90,6 +90,7 @@ export function PublishToggle({ event }: { event: EventDto }) {
         <p className="flex flex-wrap gap-3">
           <HelpLink to="organizers/create-and-publish-an-event" label="How publishing works" />
           <HelpLink to="organizers/getting-paid-to-your-upi-id" label="Direct UPI setup" />
+          <HelpLink to="organizers/connect-razorpay" label="Connecting Razorpay" />
         </p>
       ) : null}
     </div>

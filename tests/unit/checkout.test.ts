@@ -213,6 +213,56 @@ describe("the UPI rail carries no platform fee", () => {
   });
 });
 
+/*
+ * PLAN-RAZORPAY-CONNECT.md, trap 1. `computeOrderMoney()` used to say `!== "UPI_VPA"`, which made a
+ * third rail fee-collectible by default: a buyer on an event paid into the host's own Razorpay
+ * account would have been charged 3% + ₹3 under BUYER bearing, all of it landing with the host —
+ * the 2026-08-27 UPI overcharge again. The rule is now an allowlist of one rail.
+ */
+describe("only the GATEWAY rail collects a platform fee", () => {
+  const RAILS: readonly PaymentMode[] = ["GATEWAY", "UPI_VPA", "RAZORPAY_CONNECT"];
+
+  it("charges the fee on GATEWAY and zeroes it on UPI_VPA and RAZORPAY_CONNECT, under both bearers", () => {
+    for (const rail of RAILS) {
+      for (const bearer of ["BUYER", "ORGANIZER"] as const) {
+        const money = computeOrderMoney([line({ quantity: 2 })], {
+          ...FEES_BUYER,
+          feeBearer: bearer,
+          paymentMode: rail,
+        });
+        const label = `${rail}/${bearer}`;
+        if (rail === "GATEWAY") {
+          expect(money.platformFeePaise, label).toBe(6_600);
+          expect(money.platformFeeBpsSnapshot, label).toBe(300);
+          expect(money.totalPaise, label).toBe(bearer === "BUYER" ? 206_600 : 200_000);
+        } else {
+          expect(money.platformFeePaise, label).toBe(0);
+          expect(money.platformFeeFlatPaise, label).toBe(0);
+          // The snapshot is zeroed with the charge: "what this order was actually charged".
+          expect(money.platformFeeBpsSnapshot, label).toBe(0);
+          expect(money.totalPaise, label).toBe(200_000);
+        }
+      }
+    }
+  });
+
+  it("still rejects a corrupt fee configuration on a connected event", () => {
+    // Validated before zeroing, so a broken org config cannot hide behind the rail that ignores it.
+    const connected: FeeSettings = { ...FEES_BUYER, paymentMode: "RAZORPAY_CONNECT" };
+    expect(() => computeOrderMoney([line()], { ...connected, platformFeeBps: -1 })).toThrow();
+    expect(() => computeOrderMoney([line()], { ...connected, platformFeeFlatPaise: 2.5 })).toThrow();
+  });
+
+  it("a ₹0 connected cart is free like any other", () => {
+    const money = computeOrderMoney([line({ unitPricePaise: 0, quantity: 3 })], {
+      ...FEES_BUYER,
+      paymentMode: "RAZORPAY_CONNECT",
+    });
+    expect(money.totalPaise).toBe(0);
+    expect(money.platformFeePaise).toBe(0);
+  });
+});
+
 describe("fee arithmetic (BLUEPRINT §4.6)", () => {
   it("BUYER bearing adds the fee on top of the discounted subtotal", () => {
     const money = computeOrderMoney([line({ quantity: 2 })], FEES_BUYER);

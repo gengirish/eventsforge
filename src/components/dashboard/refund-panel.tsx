@@ -153,9 +153,13 @@ function OfflineRefundControls({
   refund,
   extras,
   timezone,
+  accountLost,
   onChanged,
 }: {
   refund: QueuedRefundDto;
+  /** A `RAZORPAY_CONNECT` order whose Razorpay account is no longer the one connected: the
+   *  refund cannot be executed by us, for a different reason than the direct-UPI rail. */
+  accountLost: boolean;
   /** Undefined only in the render frame right after the refund row is created and before
    *  `onChanged()`'s `router.refresh()` has produced fresh server props — every other state
    *  (no link sent yet, link sent, VPA collected, paid) is a real value here. */
@@ -238,7 +242,10 @@ function OfflineRefundControls({
     <div className="mt-3 space-y-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_94%)] p-3 text-sm">
       <p className="flex items-start gap-2 font-medium text-[var(--warning)]">
         <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-        Settled outside Razorpay — this row stays &ldquo;Failed&rdquo; permanently; that is the
+        {accountLost
+          ? "This payment went to a Razorpay account that is no longer connected, so we cannot send the refund — refund it from that account's Razorpay dashboard. "
+          : "Settled outside Razorpay — "}
+        this row stays &ldquo;Failed&rdquo; permanently; that is the
         gateway&rsquo;s status for a payment it never touched, not a claim that nobody has been
         paid back. Use the tools below to record what actually happened by hand.
       </p>
@@ -434,6 +441,11 @@ function RefundHistory({
                       : "No ticket voided"}
                     {refund.reason ? ` · ${refund.reason}` : ""}
                   </p>
+                  {order.refundExecutor === "CONNECTED" && refund.status === "PROCESSED" ? (
+                    <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                      Refunded from your Razorpay account.
+                    </p>
+                  ) : null}
                 </div>
                 {retryableFailure ? (
                   <Button
@@ -458,6 +470,7 @@ function RefundHistory({
                   refund={refund}
                   extras={offlineRefunds[refund.id]}
                   timezone={order.eventTimezone}
+                  accountLost={order.paymentMode === "RAZORPAY_CONNECT"}
                   onChanged={onRetried}
                 />
               ) : null}
@@ -919,8 +932,9 @@ function RefundForm({
             <DialogDescription asChild>
               <div className="space-y-3 text-[var(--ink)]">
                 <p>
-                  Order {order.reference} was settled outside Razorpay, so the gateway has no
-                  payment to refund against. <strong>Nothing has been changed yet.</strong>
+                  {order.paymentMode === "RAZORPAY_CONNECT"
+                    ? `Order ${order.reference} was paid to a Razorpay account that is no longer connected, so we cannot refund it from there.`
+                    : `Order ${order.reference} was settled outside Razorpay, so the gateway has no payment to refund against.`} <strong>Nothing has been changed yet.</strong>
                 </p>
                 <p>
                   If you continue, the tickets are voided and the seats are freed immediately, but

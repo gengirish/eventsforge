@@ -66,6 +66,9 @@ type HoldResponse = {
   ticketCount: number;
   requiresPayment: boolean;
   promo: { code: string; discountPaise: number } | null;
+  /** Which rail the server actually used — informational; the Checkout `key` below is what opens it. */
+  paymentMode?: PaymentMode;
+  /** `keyId` is the platform key on `GATEWAY` and the host's public OAuth token on `RAZORPAY_CONNECT`. */
   razorpay: { orderId: string; amountPaise: number; keyId: string | null } | null;
   /** Non-null on the direct-UPI rail. For a paid order exactly one of `razorpay` / `upi` is
    * non-null; for a ₹0 order both are null and `requiresPayment` is false. */
@@ -133,7 +136,11 @@ export function CheckoutForm({
    * discriminator for anything that touches money.
    */
   useEffect(() => {
-    if (paymentMode === "GATEWAY" && unitPricePaise > 0) prewarmRazorpay();
+    // Both Razorpay rails open the same Checkout script; only the `key` differs, and that
+    // arrives in the hold response (`data.razorpay.keyId`), never from here.
+    if ((paymentMode === "GATEWAY" || paymentMode === "RAZORPAY_CONNECT") && unitPricePaise > 0) {
+      prewarmRazorpay();
+    }
   }, [paymentMode, unitPricePaise]);
   const [step, setStep] = useState<Step>("details");
   const [error, setError] = useState<string | null>(null);
@@ -782,6 +789,17 @@ function messageFor(body: unknown, status: number): string {
   // a configuration gap on the organizer's side, not something the buyer did wrong.
   if (b?.reason === "UPI_NOT_CONFIGURED") {
     return "This event cannot take payment right now. Please contact the organizer.";
+  }
+  // The connected rail: the organizer's Razorpay link is gone or was refused. Organizer-side
+  // configuration, so the buyer is told to contact them, and nothing was held.
+  if (b?.reason === "GATEWAY_NOT_CONNECTED") {
+    return "This event cannot take online payment right now. Please contact the organizer.";
+  }
+  if (b?.reason === "GATEWAY_ACCOUNT_REFUSED") {
+    return "The organizer's payment account could not accept this payment. Please contact the organizer.";
+  }
+  if (b?.reason === "NOT_CONFIGURED") {
+    return "Online payment is not available right now. Please try again later.";
   }
   if (status === 429) return "Too many attempts. Wait a minute and try again.";
   return b?.error ?? "Something went wrong. Please try again.";

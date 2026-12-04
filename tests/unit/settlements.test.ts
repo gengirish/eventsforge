@@ -184,8 +184,11 @@ describe.skipIf(!RAW_DATABASE_URL)("settlements (real Postgres)", () => {
     gatewayFeePaise?: number;
     /** Hours ago the order was paid. Default 96 — comfortably past SETTLEMENT_HOLD_HOURS. */
     paidHoursAgo?: number;
-    paymentMode?: "GATEWAY" | "UPI_VPA";
+    paymentMode?: "GATEWAY" | "UPI_VPA" | "RAZORPAY_CONNECT";
     status?: "PAID" | "PENDING";
+    /** `RAZORPAY_CONNECT` only: the host account and its order, written together (CHECK). */
+    razorpayAccountId?: string | null;
+    razorpayOrderId?: string | null;
     /**
      * Stated explicitly on every fixture. The column default is UPI_VPA and `seedEvent`'s history
      * (CLAUDE.md) is that a product default silently rerouting a test into a neighbouring branch
@@ -216,6 +219,8 @@ describe.skipIf(!RAW_DATABASE_URL)("settlements (real Postgres)", () => {
           shape.razorpayPaymentId === undefined
             ? `pay_${Math.random().toString(36).slice(2, 12)}`
             : shape.razorpayPaymentId,
+        razorpayAccountId: shape.razorpayAccountId ?? null,
+        razorpayOrderId: shape.razorpayOrderId ?? null,
         paidAt:
           (shape.status ?? "PAID") === "PAID"
             ? new Date(Date.now() - (shape.paidHoursAgo ?? 96) * HOUR)
@@ -313,6 +318,56 @@ describe.skipIf(!RAW_DATABASE_URL)("settlements (real Postgres)", () => {
       select: { settlementId: true },
     });
     expect(untouched.settlementId).toBeNull();
+  });
+
+  it("never claims a RAZORPAY_CONNECT order: that money is already in the host's own account", async () => {
+    // PLAN-RAZORPAY-CONNECT.md D2: no change to settlements.ts, because the claim already says
+    // `"paymentModeSnapshot" = 'GATEWAY'` in SQL. This proves it on a mixed event. A connected
+    // order in a batch would pay the host money they already hold.
+    const eventId = await makeEvent();
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const connectedIds = [
+      await makeOrder({
+        eventId,
+        paymentMode: "RAZORPAY_CONNECT",
+        razorpayAccountId: `acc_Stl${suffix}`,
+        razorpayOrderId: `order_StlA${suffix}`,
+        // Fee zeroed on this rail; a real `pay_` id and a reported gateway fee, so nothing but
+        // the rail can be what excludes it.
+        platformFeePaise: 0,
+        gatewayFeePaise: 1_180,
+      }),
+      await makeOrder({
+        eventId,
+        paymentMode: "RAZORPAY_CONNECT",
+        razorpayAccountId: `acc_Stl${suffix}`,
+        razorpayOrderId: `order_StlB${suffix}`,
+        platformFeePaise: 0,
+        gatewayFeePaise: 1_180,
+      }),
+    ];
+    await makeOrder({ eventId });
+    await makeOrder({ eventId, totalPaise: 50_000, platformFeePaise: 1_500, gatewayFeePaise: 1_000 });
+
+    const result = await settlements.cutSettlement(eventId);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.orderCount).toBe(2);
+    expect(result.settlement.grossPaise).toBe(150_000);
+    expect(result.settlement.platformFeePaise).toBe(4_500);
+    expect(result.settlement.gatewayFeePaise).toBe(3_000);
+
+    // The absence of work on the connected rows, not just the count.
+    const untouched = await prisma.order.findMany({
+      where: { id: { in: connectedIds } },
+      select: { settlementId: true },
+    });
+    expect(untouched.map((o) => o.settlementId)).toEqual([null, null]);
+
+    // And a second cut finds nothing: the connected orders are not merely deferred.
+    const second = await settlements.cutSettlement(eventId);
+    expect(second.ok ? null : second.reason).toBe("NOTHING_TO_SETTLE");
   });
 
   it("excludes an order still inside the hold window", async () => {

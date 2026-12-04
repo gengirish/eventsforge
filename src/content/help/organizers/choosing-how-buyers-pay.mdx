@@ -1,7 +1,8 @@
 {/* Sources: src/lib/upi.ts, src/lib/checkout.ts, src/components/dashboard/event-form.tsx, src/components/dashboard/org-form.tsx, prisma/schema.prisma PaymentMode */}
 
-Every event sells on exactly one of two rails, chosen per event. They are genuinely different
-products, not a settings toggle, and the difference is where the money lands.
+Every event sells on exactly one of three rails, chosen per event. They are genuinely different
+products, not a settings toggle, and the difference is where the money lands. The diagram shows
+the two original rails; the third, your own Razorpay account, is described below it.
 
 <Diagram
   label="Two payment rails. On the Razorpay rail the buyer pays Razorpay, Razorpay notifies EventsForge, and the ticket is issued automatically. On the direct UPI rail the buyer pays the organizer's UPI address, types the reference number into EventsForge, the organizer checks their own bank and approves, and only then is the ticket issued."
@@ -60,6 +61,18 @@ Choose this when you want it to run without you.
 
 Detail: <HelpLink to="organizers/getting-paid-through-razorpay" label="Getting paid through Razorpay" />.
 
+## Your Razorpay account
+
+Buyers pay through Razorpay exactly as on the gateway rail, but into **your own Razorpay account**.
+You connect it once in Settings, then choose **Your Razorpay account** for the event. The ticket is
+issued automatically, no platform fee is charged on this rail, and Razorpay pays you out directly,
+so these sales never appear as settlements on your billing page.
+
+An event on this rail cannot be published until an account is connected, and refunds are sent from
+your own Razorpay account.
+
+Detail: <HelpLink to="organizers/connect-razorpay" label="Connect your Razorpay account" />.
+
 ## Direct UPI
 
 The buyer pays **your own UPI address**. The money goes buyer → you and never passes through us.
@@ -101,6 +114,8 @@ are mid-checkout.
   can be charged on it at all.
 - **Refunds** — gateway: issued from the dashboard and sent back automatically. Direct UPI: you
   make the transfer yourself and record it.
+- **Your own Razorpay account** — instant like the gateway, no platform fee, and the money skips
+  us entirely. You need a Razorpay account that is fully activated, and you refund from it.
 - **Overnight and weekends** — the gateway keeps selling. Direct UPI accumulates orders waiting
   on you, and their held seats sit unavailable while they wait.
 

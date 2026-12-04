@@ -1,0 +1,34 @@
+-- Razorpay Connect, part 1 of 2: the third payment rail's enum value. PLAN-RAZORPAY-CONNECT.md.
+--
+-- NOTE: pure ASCII, for the reason at the top of 0003_scanner_pin_hash -- a WIN1252 cluster
+-- rejects non-ASCII comment characters with SQLSTATE 22P05 and fails the whole migration.
+--
+-- WHY THIS IS ITS OWN MIGRATION, AND MUST STAY ONE.
+--
+-- Postgres refuses to USE an enum value in the transaction that added it:
+--
+--   ERROR:  unsafe use of new value "RAZORPAY_CONNECT" of enum type "PaymentMode"
+--   HINT:   New enum values must be committed before they can be used.
+--
+-- (Reproduced against Postgres 17 while writing this: BEGIN, ADD VALUE, ADD CONSTRAINT, ROLLBACK.)
+-- Prisma applies each migration folder as one transaction, and the next migration's
+-- "Order_connect_account" CHECK compares "paymentModeSnapshot" against the literal
+-- 'RAZORPAY_CONNECT'. So the value is added here, alone, and committed before
+-- 20261204090100_razorpay_connect runs.
+--
+-- The alternative was one folder with the CHECK written as "paymentModeSnapshot"::text <>
+-- 'RAZORPAY_CONNECT', which never coerces the literal to the enum and so dodges the rule. It was
+-- rejected: a text comparison binds to a spelling, an enum comparison binds to the value's OID.
+-- If the value were ever renamed (ALTER TYPE ... RENAME VALUE), the text CHECK would keep
+-- passing every row -- silently vacuous -- while the enum CHECK follows the rename. A constraint
+-- whose failure mode is "stops checking without telling anyone" is the wrong trade for saving one
+-- folder. Partial application is harmless in this direction: if part 2 fails, the database has an
+-- enum value nothing writes, and part 2 is re-run by the next `migrate deploy`.
+--
+-- No default changes anywhere. "Event"."paymentMode" and "Organization"."defaultPaymentMode" stay
+-- DEFAULT 'UPI_VPA' and "Order"."paymentModeSnapshot" stays DEFAULT 'GATEWAY' (the backfill value
+-- recorded in 20260818103000_upi_vpa_collection). The new rail is opt-in per event.
+--
+-- ADD VALUE appends, so the existing values keep their sort order and no row is rewritten.
+
+ALTER TYPE "PaymentMode" ADD VALUE 'RAZORPAY_CONNECT';

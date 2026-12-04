@@ -1,4 +1,4 @@
-{/* Sources: src/lib/settlements.ts, src/app/api/admin/settlements/route.ts, src/app/api/admin/settlements/settle/route.ts, src/app/api/org/settlements/route.ts, src/app/dashboard/billing/page.tsx, src/components/dashboard/settlement-list.tsx, src/lib/checkout.ts */}
+{/* Sources: src/lib/razorpay-connect.ts, src/lib/settlements.ts, src/app/api/admin/settlements/route.ts, src/app/api/admin/settlements/settle/route.ts, src/app/api/org/settlements/route.ts, src/app/dashboard/billing/page.tsx, src/components/dashboard/settlement-list.tsx, src/lib/checkout.ts */}
 
 When the money from your ticket sales reaches your bank account depends entirely on which rail
 your event sells through. One of them pays you at the moment each buyer taps confirm. The other
@@ -17,6 +17,14 @@ transfer you make yourself — see <HelpLink to="organizers/refunding-a-direct-u
 
 Nothing about these sales appears in the Settlements section of your billing page, and that is
 correct rather than a gap: a settlement records a transfer *to* you, and no such transfer is owed.
+
+## If your event sells to your own Razorpay account
+
+**Razorpay pays you, not us.** The buyer's payment is taken into the Razorpay account you
+connected, and Razorpay pays it out to you on its own schedule, after its own charges. No platform
+fee is taken, and these sales do not appear in the Settlements section of your billing page,
+because there is no transfer from us to you. Your Razorpay dashboard is where that balance lives.
+Setup is in <HelpLink to="organizers/connect-razorpay" label="Connect your Razorpay account" />.
 
 ## If your event sells through Razorpay
 
