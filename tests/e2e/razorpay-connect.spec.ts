@@ -555,11 +555,16 @@ test("composer: on the connected rail with no connection, 'Publish now' is disab
   // The submit button follows the effective visibility, not the stored wish.
   await expect(form.getByRole("button", { name: "Create event", exact: true })).toBeVisible();
 
-  // Move off the rail: publishing unblocks, and — the platform being unconfigured — the connected
-  // option now refuses to be chosen again and says so.
-  await paymentMode.selectOption("GATEWAY");
-  await expect(publishOption).toBeEnabled();
-  await expect(hint).toHaveCount(0);
+  // Move off the rail: the Connect block lifts, and — the platform being unconfigured — the
+  // connected option now refuses to be chosen again and says so.
+  //
+  // This used to move to "GATEWAY" and assert Publish now became enabled. The gateway is retired
+  // for new choices (2026-12-04) and is no longer offered, and the only remaining rail, Direct
+  // UPI, is itself blocked on this org because it has no collection VPA. So the lift is asserted
+  // as the reason changing: the hint stops naming the Razorpay connection and names the VPA.
+  await expect(paymentMode.locator('option[value="GATEWAY"]')).toHaveCount(0);
+  await paymentMode.selectOption("UPI_VPA");
+  await expect(hint).toHaveText("Add a collection UPI id in Settings to publish on the direct-UPI rail.");
   await expect(connectOption).toBeDisabled();
   await expect(connectOption).toHaveText("Your Razorpay account (not available yet)");
 });

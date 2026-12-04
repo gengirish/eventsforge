@@ -150,6 +150,27 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   // Billing and Settings are owner-only links; this account is the OWNER it just created.
   await expect(page.getByRole("link", { name: "Billing" })).toBeVisible();
 
+  // ── 2b. Give the org somewhere for buyers' money to go ──────────────────────────────────
+  //
+  // **This step exists because the gateway is retired (2026-12-04).** The walkthrough used to
+  // pick "Razorpay gateway" in the composer, since that was the only rail a brand-new org with no
+  // collection VPA could publish on. That option is gone for every new choice
+  // (`GATEWAY_RETIRED`), and Razorpay Connect needs a live OAuth connection this suite cannot
+  // create. So a new organizer's real happy path is now: set a collection UPI id in Settings,
+  // then sell on Direct UPI — and that is what this walkthrough drives. Without it, step 6 is
+  // correctly refused (a `UPI_VPA` event whose org has no `collectionVpa` cannot be published,
+  // covered in `upi.spec.ts`).
+  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+  const settings = page.getByRole("form", { name: "Organization settings" });
+  await expect(settings).toBeVisible({ timeout: 60_000 });
+  await settings.getByLabel(/^Collection UPI id/).fill(`phaseone.${Date.now()}@okhdfcbank`);
+  await settings.getByLabel(/^Payee name shown to buyers/).fill("Phase One UI Co");
+  await settings.getByRole("button", { name: "Save organization" }).click();
+  await expect(page.getByText("Organization updated")).toBeVisible({ timeout: 30_000 });
+
+  await page.getByRole("link", { name: "Events", exact: true }).first().click();
+  await expect(page.getByRole("heading", { name: "No events yet" })).toBeVisible();
+
   // ── 3. Create the event, in the composer ────────────────────────────────────────────────
   //
   // One screen, one submit, and it creates the first ticket type too — see
@@ -187,14 +208,13 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   await eventForm.getByLabel("Ticket price").fill("1499");
   await eventForm.getByLabel("Capacity").fill("100");
 
-  // **The rail has to be chosen, and the gateway is the only one this walkthrough can publish
-  // on.** The composer defaults to `Organization.defaultPaymentMode`, which is `UPI_VPA` for the
-  // org bootstrapped two steps above — and a `UPI_VPA` event whose org has no `collectionVpa` is
-  // refused at publish time (a cross-table invariant Postgres cannot express, enforced in
-  // `PATCH /api/events/[id]`). That refusal is correct, is covered in `upi.spec.ts`, and is
-  // pre-empted by the composer's own Visibility row in `event-composer.spec.ts`; here it would
-  // only stop a console happy-path walkthrough from ever reaching step 6.
-  await eventForm.getByLabel("How buyers pay").selectOption("GATEWAY");
+  // **The rail is the org's default, Direct UPI, and step 2b is what makes it publishable.**
+  // Asserted rather than assumed: a composer that started on some other rail would make step 6
+  // pass or fail for a reason this walkthrough does not name. And the retired gateway must not
+  // be on offer at all.
+  const rail = eventForm.getByLabel("How buyers pay");
+  await expect(rail).toHaveValue("UPI_VPA");
+  await expect(rail.locator('option[value="GATEWAY"]')).toHaveCount(0);
 
   await eventForm.getByRole("button", { name: "Create event" }).click();
 

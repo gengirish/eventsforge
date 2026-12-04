@@ -28,6 +28,17 @@ const TAG = `composer-${Date.now().toString(36)}`;
 let orgId = "";
 let ownerId = "";
 let scannerId = "";
+/**
+ * A second org that HAS a collection VPA, for the tests that need to publish.
+ *
+ * Until 2026-12-04 those tests picked "Razorpay gateway" on the main org (which has no VPA). That
+ * rail is retired for every new choice (`GATEWAY_RETIRED`) and Razorpay Connect needs a live OAuth
+ * connection, so the only rail a composer test can publish on is Direct UPI — which needs a
+ * collection VPA. The main org deliberately keeps none, because "Publish now refuses itself" is
+ * one of the assertions below.
+ */
+let vpaOrgId = "";
+let vpaOwnerId = "";
 
 /**
  * 120s per test, because 30s is not enough and the way it failed was misleading.
@@ -120,12 +131,24 @@ test.beforeAll(async ({ baseURL }) => {
     tag: TAG,
     orgName: `Composer Org ${TAG}`,
     // No `collectionVpa` — that is what makes "Publish now" refuse itself on the UPI rail, which
-    // is one of the assertions below. The tests that need to publish pick the gateway.
-    defaultPaymentMode: "GATEWAY",
+    // is one of the assertions below. The tests that need to publish use `vpaOrg` instead.
+    // `UPI_VPA` is what the 2026-12-04 migration leaves every org default on.
+    defaultPaymentMode: "UPI_VPA",
   });
   orgId = seeded.orgId;
   ownerId = seeded.clerkUserId;
   scannerId = await seedAdmin({ tag: TAG, orgId, role: "SCANNER" });
+
+  // Slug starts with TAG, so `purge(TAG)` removes it too.
+  const vpaOrg = await seedOrg({
+    tag: `${TAG}-vpa`,
+    orgName: `Composer Vpa Org ${TAG}`,
+    collectionVpa: "composer.e2e@okhdfcbank",
+    collectionVpaName: "Composer Vpa Org",
+    defaultPaymentMode: "UPI_VPA",
+  });
+  vpaOrgId = vpaOrg.orgId;
+  vpaOwnerId = vpaOrg.clerkUserId;
 
   await warmRoutes(baseURL!);
 });
@@ -355,15 +378,16 @@ test("a price and a capacity are carried into the tier in the same submit", asyn
 });
 
 test("Publish now publishes, and the public page is live immediately", async ({ page }) => {
-  await openComposer(page);
+  // The org WITH a collection VPA — on the main org the next test's refusal would be what this
+  // one silently exercised.
+  await openComposer(page, vpaOwnerId);
   const title = `Composer Published ${TAG}`;
   await fillMinimum(page, title);
 
   const form = composer(page);
   await form.getByLabel("Capacity").fill("40");
-  // The gateway, because this org has no `collectionVpa` — the refusal that causes is the next
-  // test, and it must not silently be what this one is exercising.
-  await form.getByLabel("How buyers pay").selectOption("GATEWAY");
+  // Direct UPI, stated rather than inherited from the org default.
+  await form.getByLabel("How buyers pay").selectOption("UPI_VPA");
   await form.getByLabel("Visibility").selectOption("PUBLISHED");
 
   await form.getByRole("button", { name: "Create and publish event" }).click();
@@ -374,9 +398,10 @@ test("Publish now publishes, and the public page is live immediately", async ({ 
   // than on anything real. The toggle offering to *un*publish is the unambiguous read.
   await expect(page.getByRole("button", { name: "Unpublish" })).toBeVisible();
 
-  const event = await db().event.findFirst({ where: { orgId, title } });
+  const event = await db().event.findFirst({ where: { orgId: vpaOrgId, title } });
   expect(event?.status).toBe("PUBLISHED");
   expect(event?.publishedAt).not.toBeNull();
+  expect(event?.paymentMode).toBe("UPI_VPA");
 
   // A published event with a tier is one an attendee can actually reach. Anything less than a
   // 200 here means the three calls left the row in a state the public loader will not serve.
@@ -405,10 +430,23 @@ test("Publish now refuses itself on the UPI rail with no collection VPA, and say
   await expect(form.getByRole("button", { name: "Create event" })).toBeVisible();
   await expect(form.getByRole("button", { name: "Create and publish event" })).toHaveCount(0);
 
-  // Switching back to the gateway lifts it — proof the block is about the rail and not a
-  // permanently dead option.
-  await form.getByLabel("How buyers pay").selectOption("GATEWAY");
+  // The retired gateway is not offered as a way round it.
+  await expect(form.getByLabel("How buyers pay").locator('option[value="GATEWAY"]')).toHaveCount(0);
+});
+
+test("the same rail on an org WITH a collection VPA offers Publish now — the block is the missing VPA", async ({
+  page,
+}) => {
+  // The control for the test above. It used to be "switch to the gateway and the block lifts";
+  // that rail is retired, so the proof that the block is about configuration rather than a
+  // permanently dead option is the same rail on an org that has filled the setting in.
+  await openComposer(page, vpaOwnerId);
+  await fillMinimum(page, `Composer Upi Control ${TAG}`);
+
+  const form = composer(page);
+  await form.getByLabel("How buyers pay").selectOption("UPI_VPA");
   await expect(form.getByRole("option", { name: "Publish now" })).toBeEnabled();
+  await expect(form.getByText(/collection UPI id in Settings/i)).toHaveCount(0);
 });
 
 test("a failed tier call lands on the event page with the reason, never stranded", async ({
