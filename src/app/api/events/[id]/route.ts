@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { eventUpdateSchema, firstIssueMessage, nullable } from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
+import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
 
@@ -149,6 +150,19 @@ export const PATCH = withApiErrors(
             code: "GATEWAY_NOT_CONNECTED",
             error:
               "This event collects payment through your own Razorpay account, but none is connected. Connect Razorpay under Settings before publishing.",
+          },
+          { status: 409 }
+        );
+      }
+      // A TEST-mode connection cannot sell real tickets on a production deploy: its Checkout
+      // takes fake cards, and the webhook would mint against money that never existed.
+      if (isTestModeRefusedHere(connection.mode)) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            code: "GATEWAY_TEST_MODE",
+            error:
+              "Your Razorpay account is connected in test mode, which cannot take real payments. Reconnect it in live mode under Settings before publishing.",
           },
           { status: 409 }
         );

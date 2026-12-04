@@ -94,6 +94,9 @@ for (const name of [
   "RAZORPAY_PARTNER_WEBHOOK_SECRET",
   "RAZORPAY_OAUTH_STATE_SECRET",
   "PAYMENT_KEYS_ENCRYPTION_KEY",
+  // An override that lets a production build sell through a TEST-mode connection. Never
+  // inherited by a test run: a test that needs it stubs it.
+  "ALLOW_TEST_RAZORPAY_IN_PROD",
 ]) {
   if (process.env[name]) process.env[name] = "";
 }

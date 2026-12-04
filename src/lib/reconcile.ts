@@ -272,10 +272,18 @@ type PaymentSweepState = Pick<
   | "gatewaySkipped"
 >;
 
+/**
+ * Orders a payment sweep could NOT ask the gateway about on this tick. Their payment state is
+ * unknown, so `releaseAbandonedPromos()` must not cancel them on the same tick: a cancel would make
+ * `markOrderPaid()` refuse a payment that may already have been captured.
+ */
+type UnknownPaymentState = Set<string>;
+
 async function recoverPayments(
   now: Date,
   opts: Required<Pick<ReconcileOptions, "paymentGraceMs" | "lookbackMs" | "limit">>,
-  alerts: ReconcileAlert[]
+  alerts: ReconcileAlert[],
+  unknown: UnknownPaymentState
 ): Promise<PaymentSweepState> {
   const state: PaymentSweepState = {
     paymentsScanned: 0,
@@ -321,6 +329,7 @@ async function recoverPayments(
       // Untouched, and deliberately not counted as unpaid — "we could not ask" and "we asked and
       // the answer was no" are different facts, and conflating them is how a gateway outage gets
       // recorded as a wave of abandoned carts.
+      unknown.add(order.id);
       pushAlert(alerts, {
         kind: "GATEWAY_LOOKUP_FAILED",
         orderId: order.id,
@@ -350,6 +359,9 @@ async function recoverPayments(
         // the number.
         amountPaise: captured.amountPaise,
       },
+      // Razorpay just said `captured`. An order closed between this sweep's read and the claim
+      // gets the payment recorded and refunded rather than dropped.
+      paymentCaptured: true,
       now,
     });
 
@@ -414,7 +426,8 @@ type ConnectedSweepState = Pick<
 async function recoverConnectedPayments(
   now: Date,
   opts: Required<Pick<ReconcileOptions, "paymentGraceMs" | "lookbackMs" | "limit">>,
-  alerts: ReconcileAlert[]
+  alerts: ReconcileAlert[],
+  unknown: UnknownPaymentState
 ): Promise<ConnectedSweepState> {
   const state: ConnectedSweepState = {
     connectedPaymentsScanned: 0,
@@ -460,6 +473,7 @@ async function recoverConnectedPayments(
 
     if (!creds.ok || creds.accountId !== order.razorpayAccountId) {
       state.connectedPaymentsSkipped += 1;
+      unknown.add(order.id);
       pushAlert(alerts, {
         kind: "CONNECTED_ACCOUNT_UNAVAILABLE",
         orderId: order.id,
@@ -476,8 +490,9 @@ async function recoverConnectedPayments(
     const lookup = await fetchConnectedOrderPayments(creds, order.razorpayOrderId);
     if (!lookup.ok) {
       // "Could not ask" is not "asked and unpaid" — same distinction as the platform sweep.
-      if (classifyConnectedRefusal(lookup.status) === "AUTH") await recordIssue(order.orgId, "AUTH");
+      if (classifyConnectedRefusal(lookup.status, "other") === "AUTH") await recordIssue(order.orgId, "AUTH");
       state.connectedPaymentsSkipped += 1;
+      unknown.add(order.id);
       pushAlert(alerts, {
         kind: "GATEWAY_LOOKUP_FAILED",
         orderId: order.id,
@@ -507,6 +522,7 @@ async function recoverConnectedPayments(
         // `AMOUNT_MISMATCH` is the guard against a partial capture minting a full order.
         amountPaise: captured.amountPaise,
       },
+      paymentCaptured: true,
       now,
     });
 
@@ -720,7 +736,7 @@ type PromoSweepState = Pick<ReconcileResult, "promosScanned" | "promosReleased">
  *
  * ── What it may and may not touch ──────────────────────────────────────────────────────────
  *
- * Three rules, each of which is the difference between a compensation and an incident:
+ * Four rules, each of which is the difference between a compensation and an incident:
  *
  *  1. **Only orders that hold a redemption.** `promoCodeId: { not: null }` — this sweep exists to
  *     free a scarce resource, and an abandoned order without a code is holding nothing. Cancelling
@@ -736,6 +752,10 @@ type PromoSweepState = Pick<ReconcileResult, "promosScanned" | "promosReleased">
  *     order out of the verification queue that `auditUpiClaims()` exists to surface, and leave
  *     real money against an order nobody will ever look at again.
  *
+ *  4. **Never an order a payment sweep could not ask about on this same tick** (a gateway lookup
+ *     that failed, or a connected org with no usable connection). Its payment state is unknown,
+ *     not "abandoned"; the next tick that CAN ask decides.
+ *
  * The write is `cancelPendingOrder()`, which is already the one definition of "give this order's
  * resources back": its conditional UPDATE on `status: PENDING` means a payment landing in the
  * same instant wins and this becomes a no-op, and `releaseHoldForOrder()` inside it is harmless
@@ -744,7 +764,9 @@ type PromoSweepState = Pick<ReconcileResult, "promosScanned" | "promosReleased">
 async function releaseAbandonedPromos(
   now: Date,
   opts: Required<Pick<ReconcileOptions, "promoReleaseGraceMs" | "lookbackMs" | "limit">>,
-  alerts: ReconcileAlert[]
+  alerts: ReconcileAlert[],
+  /** Orders a payment sweep skipped this tick. Never cancelled here; see `UnknownPaymentState`. */
+  unknown: UnknownPaymentState
 ): Promise<PromoSweepState> {
   const state: PromoSweepState = { promosScanned: 0, promosReleased: 0 };
 
@@ -763,6 +785,9 @@ async function releaseAbandonedPromos(
       // transaction, so a missing hold is a shape this code does not understand, and cancelling
       // on a shape you do not understand is how a sweep becomes an incident.
       hold: { is: { expiresAt: { lt: cutoff } } },
+      // Rule 4. Not an order whose payment this tick could not establish: "we could not ask" is
+      // not "abandoned", and cancelling it would refuse a payment that may already be captured.
+      ...(unknown.size > 0 ? { id: { notIn: [...unknown] } } : {}),
     },
     orderBy: { createdAt: "asc" },
     take: opts.limit,
@@ -875,6 +900,7 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
   const limit = options.limit ?? RECONCILE_BATCH_LIMIT;
   const lookbackMs = options.lookbackMs ?? RECONCILE_LOOKBACK_MS;
   const alerts: ReconcileAlert[] = [];
+  const unknownPaymentState: UnknownPaymentState = new Set();
 
   const payments = options.skip?.payments
     ? {
@@ -888,7 +914,8 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
     : await recoverPayments(
         now,
         { paymentGraceMs: options.paymentGraceMs ?? PAYMENT_GRACE_MS, lookbackMs, limit },
-        alerts
+        alerts,
+        unknownPaymentState
       );
 
   // Right after the platform sweep and before deliveries, for the same reason: a connected order
@@ -905,7 +932,8 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
     : await recoverConnectedPayments(
         now,
         { paymentGraceMs: options.paymentGraceMs ?? PAYMENT_GRACE_MS, lookbackMs, limit },
-        alerts
+        alerts,
+        unknownPaymentState
       );
 
   const deliveries = options.skip?.deliveries
@@ -938,7 +966,8 @@ export async function reconcileOrders(options: ReconcileOptions = {}): Promise<R
           lookbackMs,
           limit,
         },
-        alerts
+        alerts,
+        unknownPaymentState
       );
 
   const renewals = options.skip?.connectionRenewal

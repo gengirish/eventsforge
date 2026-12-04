@@ -52,6 +52,7 @@ import {
   recordIssue,
   type ConnectCredsFailure,
 } from "@/lib/razorpay-connect";
+import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 
 /**
  * Checkout — the money path. BLUEPRINT.md §4.2, §4.6, §4.7, §5.1;
@@ -978,6 +979,16 @@ export async function createPendingOrder(
         message: "This organizer's Razorpay account is not connected, so tickets cannot be sold right now",
       };
     }
+    // A TEST-mode connection on a production deploy: Razorpay's test Checkout would "pay" with a
+    // fake card and the webhook would mint real tickets. Refused before a seat is held; the same
+    // check in `attachConnectedOrder()` catches a connection that changed after this read.
+    if (isTestModeRefusedHere(connection.mode)) {
+      return {
+        ok: false,
+        reason: "GATEWAY_NOT_CONNECTED",
+        message: CONNECTED_TEST_MODE_MESSAGE,
+      };
+    }
   }
 
   // 4. The seats. All-or-nothing across tiers; a rollback inside takeHold returns everything.
@@ -1208,6 +1219,10 @@ export type AttachRazorpayResult =
       message: string;
     };
 
+/** Buyer-facing refusal for a TEST-mode connection on a production deploy. See `isTestModeRefusedHere()`. */
+const CONNECTED_TEST_MODE_MESSAGE =
+  "This organizer's Razorpay account is connected in test mode, so it cannot take real payments yet";
+
 /** Buyer-facing text for a connected-rail credential failure. Never names a token or a reason code. */
 function connectedCredsMessage(reason: ConnectCredsFailure | "ACCOUNT_CHANGED"): string {
   switch (reason) {
@@ -1378,6 +1393,10 @@ async function attachConnectedOrder(order: {
       message: connectedCredsMessage(creds.reason),
     };
   }
+  // Before EITHER path below, so an order attached earlier is not re-offered to Checkout either.
+  if (isTestModeRefusedHere(creds.mode)) {
+    return { ok: false, reason: "GATEWAY_NOT_CONNECTED", message: CONNECTED_TEST_MODE_MESSAGE };
+  }
 
   // Already attached (a retried /hold for the same order). Hand back the key of the account that
   // holds this order, and only if it is still the connected one.
@@ -1404,7 +1423,7 @@ async function attachConnectedOrder(order: {
     notes: { orderId: order.id, eventId: order.eventId, reference: order.reference },
   });
   if (!gateway.ok) {
-    const issue = classifyConnectedRefusal(gateway.status);
+    const issue = classifyConnectedRefusal(gateway.status, "createOrder");
     if (issue) {
       await recordIssue(order.orgId, issue);
       return {
@@ -1609,6 +1628,9 @@ export async function confirmConnectedPayment(input: {
       gatewayFeePaise: payment.feePaise,
       amountPaise: payment.amountPaise,
     },
+    // Razorpay's own record, read with the host's token, says `captured`. A FAILED/CANCELLED
+    // order (a failed first attempt) gets this payment recorded and refunded, never dropped.
+    paymentCaptured: true,
     fulfill: true,
   });
   return { ok: true, paid };
@@ -1707,6 +1729,23 @@ export type MarkOrderPaidInput = {
    * is what it is verifying.
    */
   requirePaymentClaim?: boolean;
+  /**
+   * The caller has verified **with the gateway** that `payment.razorpayPaymentId` was CAPTURED:
+   * money was taken. Off by default, so no existing caller changes behaviour.
+   *
+   * When set and the order can no longer take the payment because it is `FAILED` or `CANCELLED`
+   * (checked on the status read AND on a lost claim, so the race is covered too), the payment is
+   * escalated exactly like a `HOLD_EXPIRED` one: recorded on the order, `deliveryError` naming it,
+   * and a PENDING full-value `Refund` queued. Nothing is minted and the order stays closed.
+   *
+   * Why: Razorpay Checkout lets a buyer retry on the SAME Razorpay order. A failed first attempt
+   * fires `payment.failed`, which cancels the order (and releases the seats and the promo); a
+   * successful retry then captured real money against an order `markOrderPaid()` refused, and
+   * nothing recorded or returned it. One flag rather than an inference from `reason`, for the
+   * reason `requirePaymentClaim` gives: nothing may branch on `MarkPaidReason`, and only the
+   * caller knows it asked the gateway.
+   */
+  paymentCaptured?: boolean;
   /** Best-effort delivery after the commit. Off for tests and for bulk backfills. */
   fulfill?: boolean;
   now?: Date;
@@ -1738,6 +1777,11 @@ export type PaymentEscalation = {
   recorded: boolean;
   /** The PENDING `Refund` row queued for the full amount, when one was needed. */
   refundId: string | null;
+  /**
+   * True when the escalation itself could not be written (a database error). Nothing about the
+   * stranded payment was recorded, so a caller that can retry (a webhook) must ask for a retry.
+   */
+  writeFailed?: boolean;
 };
 
 export type MarkOrderPaidResult =
@@ -1848,11 +1892,18 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
     return alreadyPaidResult(order);
   }
   if (order.status !== "PENDING") {
+    // A captured payment against a closed order: return the money rather than drop it.
+    const escalation = input.paymentCaptured
+      ? await escalateCapturedPaymentOnClosedOrder(order, input, now)
+      : undefined;
     return {
       ok: false,
       reason: "ORDER_NOT_PAYABLE",
       orderId: order.id,
-      message: `This order is ${order.status.toLowerCase()} and cannot be marked paid`,
+      message: escalation
+        ? escalationMessage("ORDER_NOT_PAYABLE")
+        : `This order is ${order.status.toLowerCase()} and cannot be marked paid`,
+      ...(escalation ? { escalation } : {}),
     };
   }
 
@@ -2101,11 +2152,16 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
         };
       }
 
+      // Closed underneath us — a `payment.failed` cancel committed between the status read and
+      // the claim. Same answer as the status read above gives, so the race cannot drop money.
+      const escalation =
+        input.paymentCaptured && fresh ? await escalateCapturedPaymentOnClosedOrder(fresh, input, now) : undefined;
       return {
         ok: false,
         reason: "ORDER_NOT_PAYABLE",
         orderId: order.id,
-        message: "This order is no longer open",
+        message: escalation ? escalationMessage("ORDER_NOT_PAYABLE") : "This order is no longer open",
+        ...(escalation ? { escalation } : {}),
       };
     }
 
@@ -3041,6 +3097,8 @@ function escalationMessage(cause: MarkOrderPaidFailureReason): string {
       return "This order's reservation no longer exists; the payment has been flagged for refund";
     case "INVENTORY_MISMATCH":
       return "This order's reservation does not match its ticket lines; the payment has been flagged for refund";
+    case "ORDER_NOT_PAYABLE":
+      return "This order was closed before the payment was confirmed, so no tickets were issued; the payment has been flagged for refund";
     default:
       return "This payment could not be turned into tickets and has been flagged for refund";
   }
@@ -3097,13 +3155,26 @@ async function escalateUnfulfillablePayment(
   cause: MarkOrderPaidFailureReason,
   paymentId: string | null,
   input: MarkOrderPaidInput,
-  now: Date
+  now: Date,
+  /**
+   * Which one-shot latch records the payment. `PENDING` (every original caller): the order is
+   * still open and `deliveryError` is the latch. `CLOSED`: the order was already FAILED or
+   * CANCELLED — `cancelPendingOrder()` writes its own reason into `deliveryError`, so that column
+   * cannot be the latch there, and the payment reference is used instead: a closed order only
+   * ever acquires one here, so `"razorpayPaymentId" IS NULL` admits exactly one escalation.
+   */
+  latch: "PENDING" | "CLOSED" = "PENDING"
 ): Promise<PaymentEscalation> {
   // The approving admin is named when there was one. On the direct-UPI rail this note is the
   // only trace of who released a payment that then could not be turned into tickets, and that
   // is the person who has to hand the money back — there is no gateway to do it for them.
   const by = input.manual?.adminId?.trim();
   const note = `${PAYMENT_ESCALATION_PREFIX}: ${cause} at ${now.toISOString()} via ${input.reason}${by ? ` by ${by}` : ""}. Payment captured, tickets NOT issued — refund queued.`;
+
+  const latchSql =
+    latch === "CLOSED"
+      ? Prisma.sql`"status" IN ('FAILED'::"OrderStatus", 'CANCELLED'::"OrderStatus") AND "razorpayPaymentId" IS NULL`
+      : Prisma.sql`"status" = 'PENDING'::"OrderStatus" AND "deliveryError" IS NULL`;
 
   try {
     const latched = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
@@ -3114,8 +3185,7 @@ async function escalateUnfulfillablePayment(
           "deliveryError" = ${note},
           "updatedAt" = now()
       WHERE "id" = ${order.id}
-        AND "status" = 'PENDING'::"OrderStatus"
-        AND "deliveryError" IS NULL
+        AND ${latchSql}
       RETURNING "id"
     `);
 
@@ -3147,8 +3217,58 @@ async function escalateUnfulfillablePayment(
       `[checkout] FAILED TO ESCALATE unfulfillable payment for order ${order.id} (${order.reference}, cause ${cause}, payment ${paymentId ?? "none"}):`,
       err
     );
-    return { orderId: order.id, cause, recorded: false, refundId: null };
+    return { orderId: order.id, cause, recorded: false, refundId: null, writeFailed: true };
   }
+}
+
+/**
+ * A gateway-CAPTURED payment arrived for an order that is no longer PENDING. See
+ * `MarkOrderPaidInput.paymentCaptured`.
+ *
+ *   - FAILED / CANCELLED, no payment recorded yet → `escalateUnfulfillablePayment()` with the
+ *     `CLOSED` latch: payment recorded, `deliveryError` names it, full-value PENDING refund queued.
+ *     `processRefund()` decides the rail from the order (`paymentModeSnapshot`, and for a
+ *     connected order `razorpayAccountId`), so a connected payment is returned through the
+ *     host's own account, never the platform keys (PLAN-RAZORPAY-CONNECT.md trap 2).
+ *   - FAILED / CANCELLED and THIS payment already recorded → a replay; the earlier escalation is
+ *     reported, nothing new is written.
+ *   - Anything else (REFUNDED, PARTIALLY_REFUNDED, or a closed order already carrying a DIFFERENT
+ *     payment) → logged loudly, nothing written. A second capture on one order cannot be
+ *     expressed as a `Refund` row (a refund is issued against `Order.razorpayPaymentId`), so a
+ *     human must return it from the gateway dashboard.
+ *
+ * Returns undefined when the payment is not a gateway payment at all: there is nothing the refund
+ * engine could send back.
+ */
+async function escalateCapturedPaymentOnClosedOrder(
+  order: LoadedOrder,
+  input: MarkOrderPaidInput,
+  now: Date
+): Promise<PaymentEscalation | undefined> {
+  const paymentId = input.payment?.razorpayPaymentId?.trim() ?? null;
+  if (!paymentId || !isGatewayRefundable(paymentId)) return undefined;
+  const cause: MarkOrderPaidFailureReason = "ORDER_NOT_PAYABLE";
+
+  const closed = order.status === "FAILED" || order.status === "CANCELLED";
+  if (closed && order.razorpayPaymentId === null) {
+    return escalateUnfulfillablePayment(order, cause, paymentId, input, now, "CLOSED");
+  }
+  if (closed && order.razorpayPaymentId === paymentId) {
+    const prior = await prisma.refund.findFirst({
+      where: { orderId: order.id, reason: { startsWith: PAYMENT_ESCALATION_PREFIX } },
+      select: { id: true },
+      orderBy: { createdAt: "asc" },
+    });
+    return { orderId: order.id, cause, recorded: false, refundId: prior?.id ?? null };
+  }
+  if (order.razorpayPaymentId !== paymentId) {
+    console.error(
+      `[checkout] CAPTURED PAYMENT ${paymentId} NOT RECORDED: order ${order.id} (${order.reference}) is ` +
+        `${order.status} and already carries payment ${order.razorpayPaymentId ?? "none"}. ` +
+        `Money was taken that no Refund row can return; refund it from the gateway dashboard.`
+    );
+  }
+  return undefined;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

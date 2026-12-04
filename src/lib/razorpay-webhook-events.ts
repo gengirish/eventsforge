@@ -87,6 +87,14 @@ export class UnmatchedPaymentError extends AcknowledgedUnprocessedError {
 // Insert first, process second
 // ---------------------------------------------------------------------------
 
+/**
+ * Prefix on `WebhookEvent.error` for a delivery that was acknowledged as final (unmatched, out of
+ * scope, refused for good). It is the marker that keeps such a row from ever being re-run: a
+ * retry of a TRANSIENT failure re-claims its row, a retry of an acknowledged one does not. An
+ * encoding in the existing column rather than a new one, so no migration is needed.
+ */
+export const ACKNOWLEDGED_ERROR_PREFIX = "ACKNOWLEDGED: ";
+
 export type IngestOutcome =
   /** First delivery of this event id; the handler ran and the row is marked processed. */
   | "processed"
@@ -103,6 +111,14 @@ export type IngestOutcome =
  * protection is a database constraint rather than a check-then-act race between two concurrent
  * deliveries. That is belt to `markOrderPaid()`'s braces (its conditional claim), and neither
  * replaces the other.
+ *
+ * **Except a retry of a transient failure.** A handler failure answers 500 so the provider retries
+ * — and the retry carries the same event id, so it used to lose the insert and be answered
+ * "duplicate" without running anything: "please retry" was never retried. The loser of the insert
+ * therefore tries to RE-CLAIM the row with one conditional UPDATE (`processedAt IS NULL AND error
+ * IS NOT NULL AND` not acknowledged), clearing the error as it does. Exactly one concurrent retry
+ * gets the row back, Postgres serializing them on it; a row still in flight (no error yet), a
+ * processed row, and an acknowledged row (`ACKNOWLEDGED_ERROR_PREFIX`) are never re-run.
  *
  * Non-P2002 errors from the insert propagate: nothing was recorded, so a retry is correct.
  */
@@ -128,10 +144,23 @@ export async function ingestEvent(input: {
     recordId = created.id;
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-      // Already seen. Acknowledge so the provider stops retrying, and process nothing.
-      return "duplicate";
+      const reclaimed = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+        UPDATE "WebhookEvent"
+        SET "error" = NULL
+        WHERE "provider" = ${input.provider}
+          AND "eventId" = ${input.eventId}
+          AND "processedAt" IS NULL
+          AND "error" IS NOT NULL
+          AND "error" NOT LIKE ${`${ACKNOWLEDGED_ERROR_PREFIX}%`}
+        RETURNING "id"
+      `);
+      // Already seen, and either done, in flight, or final. Acknowledge and process nothing.
+      if (reclaimed.length === 0) return "duplicate";
+      // A retry of a delivery that failed transiently. Run it again on the same row.
+      recordId = reclaimed[0].id;
+    } else {
+      throw err;
     }
-    throw err;
   }
 
   try {
@@ -145,15 +174,19 @@ export async function ingestEvent(input: {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`${input.logPrefix} ${input.eventType} (${input.eventId}) failed:`, err);
 
-    // Record why. The row stays with `processedAt` null so the reconcile cron and a human can
-    // both find it, whichever answer goes back to the provider.
-    await prisma.webhookEvent
-      .update({ where: { id: recordId }, data: { error: message.slice(0, 1000) } })
-      .catch(() => {});
-
     // An unmatched payment is final, not transient. Everything else asks for a retry, because
     // the alternative is dropping a real payment silently.
-    if (err instanceof AcknowledgedUnprocessedError) return "acknowledged";
+    const acknowledged = err instanceof AcknowledgedUnprocessedError;
+
+    // Record why. The row stays with `processedAt` null so the reconcile cron and a human can
+    // both find it, whichever answer goes back to the provider. The prefix is what tells a later
+    // retry of the same event id whether it may run again (see the doc comment).
+    const recorded = `${acknowledged ? ACKNOWLEDGED_ERROR_PREFIX : ""}${message}`.slice(0, 1000);
+    await prisma.webhookEvent
+      .update({ where: { id: recordId }, data: { error: recorded } })
+      .catch(() => {});
+
+    if (acknowledged) return "acknowledged";
     return "failed";
   }
 }
@@ -289,6 +322,11 @@ async function mintCaptured(scope: WebhookScope, facts: PaymentFacts): Promise<v
       amountPaise: facts.amountPaise,
       gatewayFeePaise: facts.gatewayFeePaise,
     },
+    // Every caller of this function holds a payment Razorpay reported as `captured`. If the order
+    // was cancelled underneath it (a failed first attempt, then a successful retry on the same
+    // Razorpay order), `markOrderPaid()` records the payment and queues its refund instead of
+    // dropping it. Same on both scopes.
+    paymentCaptured: true,
     fulfill: true,
   });
 
@@ -304,6 +342,18 @@ async function mintCaptured(scope: WebhookScope, facts: PaymentFacts): Promise<v
     throw new UnmatchedPaymentError(
       `ORDER_NOT_FOUND: no order for ${facts.orderId} (payment ${facts.id})`
     );
+  }
+  if (result.escalation?.writeFailed) {
+    // Money was taken and the record of it (and its refund) could not be written. Transient:
+    // ask for a retry rather than acknowledge a payment nobody will ever see.
+    throw new Error(`ESCALATION_WRITE_FAILED: ${result.reason} for payment ${facts.id}`);
+  }
+  if (result.escalation) {
+    console.error(
+      `${logTag(scope)} payment.captured ${facts.id} could not mint (${result.reason}); ` +
+        `escalated, refund ${result.escalation.refundId ?? "already queued or not needed"}`
+    );
+    return;
   }
   console.error(
     `${logTag(scope)} payment.captured ${facts.id} not fulfillable: ${result.reason} — ${result.message}`
@@ -371,10 +421,16 @@ async function captureAndMint(scope: WebhookScope, order: ScopedOrder, entity: R
 
   if (!final) {
     const status = captured.ok ? null : captured.status;
-    const issue = classifyConnectedRefusal(status);
+    // A capture is not order creation: a 400 here is about THIS payment (authorization lapsed,
+    // already refunded), never "finish your KYC", so it sets no ACCOUNT flag.
+    const issue = classifyConnectedRefusal(status, "other");
     if (issue) {
       await recordIssue(order.orgId, issue);
       throw new AcknowledgedUnprocessedError(`CAPTURE_REFUSED: HTTP ${status} (${issue})`);
+    }
+    if (status === 400) {
+      // Definite and about this payment: retrying for 24 hours will get the same answer.
+      throw new AcknowledgedUnprocessedError(`CAPTURE_REFUSED: HTTP 400`);
     }
     throw new Error(`CAPTURE_FAILED: ${captured.ok ? `status ${captured.value.status}` : captured.message}`);
   }

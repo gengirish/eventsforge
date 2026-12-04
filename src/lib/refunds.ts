@@ -517,6 +517,27 @@ const CONNECTED_OFFLINE_MESSAGE =
   "Paid into a Razorpay account that is not connected to EventsForge any more — EventsForge " +
   "cannot return this money. Refund it from your Razorpay dashboard, then mark this refund settled.";
 
+/**
+ * Marks a `Refund.error` written after a connected refund was SENT and no clear answer came back
+ * (a timeout, a reset, a 5xx). Razorpay may have created the refund anyway; the request carried
+ * `notes.refundId`, which is how the organizer can find it.
+ */
+const CONNECTED_ATTEMPT_UNKNOWN_MARKER = "[sent to Razorpay, outcome unknown]";
+
+/**
+ * The offline-liability text when an earlier attempt may already have moved the money. Paying by
+ * hand without looking first is how a buyer gets refunded twice.
+ */
+function connectedOfflineAfterAttemptMessage(refundId: string): string {
+  return (
+    "An earlier attempt to send this refund through Razorpay got no clear answer, so it may " +
+    "already have gone through. Before refunding by hand, check your Razorpay dashboard for a " +
+    `refund carrying the note refundId=${refundId}; if there is one, mark this refund settled ` +
+    "with its id instead of paying again. " +
+    CONNECTED_OFFLINE_MESSAGE
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Which rail returns the money — PLAN-RAZORPAY-CONNECT.md, trap 2
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1154,11 +1175,9 @@ export async function voidAndQueueRefund(
       //     Decided by the RAIL first (`refundExecutorFor`): a connected order whose account is
       //     no longer the live one is exactly as unrefundable by us as a `manual_…` one, and is
       //     refused with the same acknowledgement but its own instruction.
-      if (
-        quote.amountPaise > 0 &&
-        refundExecutorFor(snapshot.order, liveAccountId) === "OFFLINE" &&
-        !input.acknowledgeOfflineRefund
-      ) {
+      const offlineAtQueue =
+        quote.amountPaise > 0 && refundExecutorFor(snapshot.order, liveAccountId) === "OFFLINE";
+      if (offlineAtQueue && !input.acknowledgeOfflineRefund) {
         throw new RefundRollback(
           "GATEWAY_UNREFUNDABLE",
           undefined,
@@ -1182,6 +1201,20 @@ export async function voidAndQueueRefund(
       }
 
       const settled = voided ? reprice(quote, voidedIds, snapshot) : quote;
+
+      // A connected order acknowledged as offline is written TERMINAL, here, in the same
+      // transaction — never PENDING for the drain to decide later. The organizer has just been
+      // told to refund it from their Razorpay dashboard; a PENDING row would be sent
+      // automatically the moment they reconnected that account, and the buyer would be refunded
+      // twice. FAILED is exactly the state `processRefund()`'s own offline path produces, so
+      // `recordOfflinePayout()` accepts it and `processRefund()` (PENDING only) never sends it.
+      // Other offline rails (`manual_…`, UPI_VPA) are offline whatever happens later, so their
+      // drain-time answer cannot change and they keep their existing shape.
+      const connectedOffline =
+        offlineAtQueue &&
+        settled.amountPaise > 0 &&
+        snapshot.order.paymentModeSnapshot === "RAZORPAY_CONNECT" &&
+        isGatewayRefundable(snapshot.order.razorpayPaymentId);
 
       // 5. The conditional increment **and** the status transition, in one statement.
       //
@@ -1226,7 +1259,8 @@ export async function voidAndQueueRefund(
           reason: input.reason ?? null,
           initiatedByAdminId: input.initiatedByAdminId ?? null,
           requestKey,
-          status: "PENDING",
+          status: connectedOffline ? "FAILED" : "PENDING",
+          ...(connectedOffline ? { error: CONNECTED_OFFLINE_MESSAGE } : {}),
         },
         select: REFUND_SELECT,
       });
@@ -1398,6 +1432,8 @@ export async function processRefund(
     where: { id: refundId },
     select: {
       ...REFUND_SELECT,
+      // Read for one decision: whether an earlier connected attempt may already have sent it.
+      error: true,
       order: {
         select: {
           reference: true,
@@ -1496,6 +1532,7 @@ export async function processRefund(
         requestKey: refund.requestKey,
         orderReference: refund.order.reference,
         razorpayAccountId: refund.order.razorpayAccountId,
+        priorError: refund.error,
       },
       paymentId,
       base,
@@ -1633,19 +1670,26 @@ async function processConnectedRefund(
     requestKey: string | null;
     orderReference: string;
     razorpayAccountId: string | null;
+    /** `Refund.error` as it stood before this attempt. */
+    priorError: string | null;
   },
   paymentId: string,
   base: Pick<ProcessRefundResult, "refundId" | "status" | "razorpayRefundId" | "requestKey">,
   now: Date
 ): Promise<ProcessRefundResult> {
   const offline = async (): Promise<ProcessRefundResult> => {
-    const settled = await settleById(refund.id, "FAILED", CONNECTED_OFFLINE_MESSAGE, now);
+    // An earlier send that never got a clear answer may have created the refund at Razorpay.
+    // Say so, and say how to find it, before telling anybody to pay by hand.
+    const message = refund.priorError?.includes(CONNECTED_ATTEMPT_UNKNOWN_MARKER)
+      ? connectedOfflineAfterAttemptMessage(refund.id)
+      : CONNECTED_OFFLINE_MESSAGE;
+    const settled = await settleById(refund.id, "FAILED", message, now);
     return {
       ...base,
       outcome: "FAILED",
       status: settled?.status ?? "FAILED",
       retryable: false,
-      message: CONNECTED_OFFLINE_MESSAGE,
+      message,
     };
   };
 
@@ -1688,9 +1732,15 @@ async function processConnectedRefund(
         message,
       };
     }
-    const issue = classifyConnectedRefusal(issued.status);
+    // A refund is not order creation: a 400 here is about THIS refund (exceeds what is left, not
+    // refundable yet), never "finish your KYC", so it sets no ACCOUNT flag.
+    const issue = classifyConnectedRefusal(issued.status, "other");
     if (issue) await recordIssue(refund.orgId, issue);
-    await recordError(refund.id, issued.message, now);
+    // No HTTP status (timeout, reset) or a 5xx: the request may have been acted on. Marked, so a
+    // later fall to offline tells the organizer to look for it first.
+    const unknownOutcome = issued.status === null || issued.status >= 500;
+    const recorded = unknownOutcome ? `${CONNECTED_ATTEMPT_UNKNOWN_MARKER} ${issued.message}` : issued.message;
+    await recordError(refund.id, recorded, now);
     return { ...base, requestKey, outcome: "DEFERRED", retryable: true, message: issued.message };
   }
   await clearIssue(refund.orgId);

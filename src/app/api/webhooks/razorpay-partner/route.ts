@@ -121,7 +121,16 @@ export async function POST(req: NextRequest): Promise<Response> {
       }
 
       if (eventType === REVOKED_EVENT) {
-        const changed = await markRevokedByAccount(rawAccountId);
+        // `created_at` is unix SECONDS. A revocation older than the current connection (a late
+        // retry of a revoke the host has since reconnected past) must not kill the new one.
+        const createdAt =
+          typeof event.created_at === "number" && Number.isFinite(event.created_at)
+            ? new Date(event.created_at * 1000)
+            : null;
+        if (!createdAt) {
+          console.warn(`[webhooks/razorpay-partner] ${REVOKED_EVENT} carried no created_at; revoking unconditionally`);
+        }
+        const changed = await markRevokedByAccount(rawAccountId, new Date(), createdAt);
         console.info(`[webhooks/razorpay-partner] ${REVOKED_EVENT}: ${changed} connection(s) revoked`);
         return;
       }

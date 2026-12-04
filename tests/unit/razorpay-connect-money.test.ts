@@ -730,9 +730,13 @@ describe.skipIf(!RAW_DATABASE_URL)("RAZORPAY_CONNECT money path (real Postgres)"
       expect(queued.ok).toBe(true);
       if (!queued.ok) return;
 
+      // Written terminal at queue time (review finding 3): the organizer was just told to refund
+      // by hand, so nothing automatic may ever send it. The drain finds nothing to do.
+      expect(queued.refund.status).toBe("FAILED");
       const processed = await refunds.processRefund(queued.refund.id);
-      expect(processed).toMatchObject({ outcome: "FAILED", retryable: false });
-      expect(processed.message).toMatch(/Razorpay dashboard/);
+      expect(processed).toMatchObject({ outcome: "ALREADY_SETTLED", retryable: false });
+      const row = await prisma.refund.findUniqueOrThrow({ where: { id: queued.refund.id }, select: { error: true } });
+      expect(row.error).toMatch(/Razorpay dashboard/);
       expect(net.createConnectedRefund).not.toHaveBeenCalled();
       expect(net.createRazorpayRefund).not.toHaveBeenCalled();
 

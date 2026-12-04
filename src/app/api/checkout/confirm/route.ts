@@ -291,6 +291,9 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
       orderId: order.id,
       reason: "CLIENT",
       payment: { razorpayPaymentId: rzpPaymentId, amountPaise: fetchedAmountPaise },
+      // Verified above (Razorpay's signature, or its own `captured` record). If the order was
+      // closed by an earlier failed attempt, the payment is recorded and refunded, not dropped.
+      paymentCaptured: true,
       fulfill: true,
     })
   );

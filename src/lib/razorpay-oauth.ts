@@ -60,6 +60,24 @@ export function isRazorpayOauthConfigured(): boolean {
   return razorpayOauthConfig() !== null;
 }
 
+/** The opt-in that lets a production deploy sell through a TEST-mode connection anyway. */
+export const ALLOW_TEST_RAZORPAY_IN_PROD_ENV = "ALLOW_TEST_RAZORPAY_IN_PROD";
+
+/**
+ * True when a connection in `mode` must not take payments on this deploy: a TEST-mode connection
+ * in production. A test-mode token creates test orders, Razorpay's test Checkout "pays" them with
+ * fake cards, and the partner webhook then mints REAL tickets against money that never existed.
+ * `ALLOW_TEST_RAZORPAY_IN_PROD=1` is the deliberate override (a staging deploy built with
+ * `NODE_ENV=production`). The mirror of `ALLOW_LIVE_RAZORPAY_IN_DEV`.
+ */
+export function isTestModeRefusedHere(mode: OauthMode): boolean {
+  return (
+    mode === "test" &&
+    process.env.NODE_ENV === "production" &&
+    process.env[ALLOW_TEST_RAZORPAY_IN_PROD_ENV] !== "1"
+  );
+}
+
 /** Where Razorpay sends the organizer back. Must be whitelisted on the partner application. */
 export function oauthRedirectUri(): string {
   return `${siteUrl()}/api/org/razorpay/callback`;
@@ -171,6 +189,13 @@ export class RazorpayOauthError extends Error {
   constructor(
     public readonly status: number,
     public readonly op: string,
+    /**
+     * True when we cannot tell whether Razorpay acted: the call timed out or the connection died
+     * after it may have been received, or a 2xx came back without tokens we could read. On a
+     * REFRESH that matters, because refresh tokens rotate: Razorpay may already have killed the
+     * one we hold. Never true for a non-2xx answer, which is a definite refusal.
+     */
+    public readonly outcomeUnknown: boolean = false,
   ) {
     // No response body: it can echo the code or a token.
     super(`Razorpay OAuth ${op} failed with HTTP ${status}`);
@@ -213,6 +238,55 @@ export function parseTokenResponse(json: unknown, now: Date = new Date()): Oauth
   };
 }
 
+/**
+ * What a REFRESH answered. Unlike the code exchange, the account id and the public token may be
+ * absent: Razorpay's refresh response is not documented to repeat them, and refusing a response
+ * that rotated our refresh token because it omitted a field we already have would discard the
+ * only live refresh token the host has (locking them out until they reconnect). Null means "not
+ * in the response"; the caller fills it from the stored row.
+ */
+export type RefreshedTokens = Omit<OauthTokens, "accountId" | "publicToken"> & {
+  accountId: string | null;
+  publicToken: string | null;
+};
+
+/** Used only when a refresh response carries no usable `expires_in`: renew again within the day. */
+const FALLBACK_ACCESS_LIFETIME_S = 24 * 60 * 60;
+
+/**
+ * Razorpay's refresh response to our shape, tolerant of everything except the two tokens. A
+ * missing or malformed `razorpay_account_id` / `public_token` comes back null; a missing
+ * `expires_in` gets a short fallback so the next call renews again. Throws
+ * `RazorpayOauthError(502, …, outcomeUnknown)` when either token is missing: Razorpay may have
+ * rotated and we cannot read what it issued.
+ */
+export function parseRefreshResponse(json: unknown, now: Date = new Date()): RefreshedTokens {
+  const o = (json ?? {}) as Record<string, unknown>;
+  const accessToken = typeof o.access_token === "string" ? o.access_token : "";
+  const refreshToken = typeof o.refresh_token === "string" ? o.refresh_token : "";
+  if (accessToken.length < 16 || refreshToken.length < 16) {
+    throw new RazorpayOauthError(502, "token.refresh.parse", true);
+  }
+  const publicToken =
+    typeof o.public_token === "string" && PUBLIC_TOKEN_RE.test(o.public_token) ? o.public_token : null;
+  const accountId =
+    typeof o.razorpay_account_id === "string" && ACCOUNT_ID_RE.test(o.razorpay_account_id)
+      ? o.razorpay_account_id
+      : null;
+  const expiresIn =
+    typeof o.expires_in === "number" && Number.isFinite(o.expires_in) && o.expires_in > 0
+      ? o.expires_in
+      : FALLBACK_ACCESS_LIFETIME_S;
+  return {
+    accessToken,
+    refreshToken,
+    publicToken,
+    accountId,
+    accessExpiresAt: new Date(now.getTime() + expiresIn * 1000),
+    refreshExpiresAt: new Date(now.getTime() + REFRESH_TOKEN_LIFETIME_MS),
+  };
+}
+
 async function postAuth(path: string, body: Record<string, string>): Promise<{ status: number; json: unknown }> {
   // The signal covers the body read as well as the headers.
   const res = await fetch(`${AUTH_BASE}${path}`, {
@@ -240,16 +314,27 @@ export async function exchangeCode(cfg: RazorpayOauthConfig, code: string, redir
   return parseTokenResponse(json);
 }
 
-/** Refresh. Throws `RazorpayOauthError` (carrying the HTTP status) on a non-2xx or malformed answer. */
-export async function refreshTokens(cfg: RazorpayOauthConfig, refreshToken: string): Promise<OauthTokens> {
-  const { status, json } = await postAuth("/token", {
-    client_id: cfg.clientId,
-    client_secret: cfg.clientSecret,
-    grant_type: "refresh_token",
-    refresh_token: refreshToken,
-  });
-  if (status < 200 || status >= 300) throw new RazorpayOauthError(status, "token.refresh");
-  return parseTokenResponse(json);
+/**
+ * Refresh. Throws `RazorpayOauthError` carrying the HTTP status on a non-2xx (a definite refusal),
+ * and with `outcomeUnknown` set when the transport failed (timeout, reset, unreadable body) or a
+ * 2xx carried no tokens: in both of those Razorpay may already have rotated the refresh token.
+ * The account id and public token may come back null; see `RefreshedTokens`.
+ */
+export async function refreshTokens(cfg: RazorpayOauthConfig, refreshToken: string): Promise<RefreshedTokens> {
+  let answer: { status: number; json: unknown };
+  try {
+    answer = await postAuth("/token", {
+      client_id: cfg.clientId,
+      client_secret: cfg.clientSecret,
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    });
+  } catch {
+    // Timeout, reset or an unreadable 2xx body: the request may have been acted on.
+    throw new RazorpayOauthError(0, "token.refresh", true);
+  }
+  if (answer.status < 200 || answer.status >= 300) throw new RazorpayOauthError(answer.status, "token.refresh");
+  return parseRefreshResponse(answer.json);
 }
 
 /** Best effort: the organizer is disconnected on our side whatever Razorpay answers. */

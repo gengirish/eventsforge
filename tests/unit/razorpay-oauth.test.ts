@@ -10,6 +10,8 @@ import {
   OAUTH_STATE_HKDF_INFO,
   oauthRedirectUri,
   oauthStateKey,
+  isTestModeRefusedHere,
+  parseRefreshResponse,
   parseTokenResponse,
   publicTokenMode,
   razorpayOauthConfig,
@@ -197,5 +199,59 @@ describe("token endpoint", () => {
   it("a 200 with a malformed body is refused", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ access_token: "x" }), { status: 200 })));
     await expect(exchangeCode(cfg, "c", "https://x.test/cb")).rejects.toBeInstanceOf(RazorpayOauthError);
+  });
+
+  // Review finding 7: the refresh answer need not repeat the account id or the public token, and
+  // the strict code-exchange parser refused it, discarding tokens Razorpay had already rotated.
+  it("a refresh answer without razorpay_account_id and public_token is ACCEPTED, those two null", async () => {
+    const body: Record<string, unknown> = { ...TOKEN_JSON };
+    delete body.razorpay_account_id;
+    delete body.public_token;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })));
+    const t = await refreshTokens(cfg, "refresh-token-xyz");
+    expect(t).toMatchObject({
+      accessToken: TOKEN_JSON.access_token,
+      refreshToken: TOKEN_JSON.refresh_token,
+      accountId: null,
+      publicToken: null,
+    });
+  });
+
+  it("a transport failure on refresh is outcomeUnknown (Razorpay may have rotated); a 4xx is not", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new DOMException("timed out", "TimeoutError"); }));
+    await expect(refreshTokens(cfg, "r")).rejects.toMatchObject({ outcomeUnknown: true, op: "token.refresh" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    await expect(refreshTokens(cfg, "r")).rejects.toMatchObject({ outcomeUnknown: false, status: 401 });
+  });
+});
+
+describe("parseRefreshResponse", () => {
+  it("keeps the two tokens, nulls a missing or malformed account id / public token, and survives a missing expiry", () => {
+    const t = parseRefreshResponse(
+      { access_token: TOKEN_JSON.access_token, refresh_token: TOKEN_JSON.refresh_token, razorpay_account_id: "nope", public_token: "rzp_live_platformkey1" },
+      NOW,
+    );
+    expect(t.accountId).toBeNull();
+    expect(t.publicToken).toBeNull();
+    expect(t.accessExpiresAt.getTime()).toBeGreaterThan(NOW.getTime());
+  });
+
+  it("refuses an answer with no tokens, as outcomeUnknown (a rotation we could not read)", () => {
+    expect(() => parseRefreshResponse({ refresh_token: TOKEN_JSON.refresh_token }, NOW)).toThrow(
+      expect.objectContaining({ outcomeUnknown: true }),
+    );
+  });
+});
+
+describe("isTestModeRefusedHere (finding 6)", () => {
+  it("refuses only TEST mode, only in production, and only without the override", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(isTestModeRefusedHere("test")).toBe(true);
+    expect(isTestModeRefusedHere("live")).toBe(false);
+    vi.stubEnv("ALLOW_TEST_RAZORPAY_IN_PROD", "1");
+    expect(isTestModeRefusedHere("test")).toBe(false);
+    vi.stubEnv("ALLOW_TEST_RAZORPAY_IN_PROD", "");
+    vi.stubEnv("NODE_ENV", "development");
+    expect(isTestModeRefusedHere("test")).toBe(false);
   });
 });

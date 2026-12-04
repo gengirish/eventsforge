@@ -298,6 +298,48 @@ describe("PATCH /api/events/[id] — the connected rail", () => {
     expect(h.eventUpdate).not.toHaveBeenCalled();
   });
 
+  it("in production, refuses to publish on a TEST-mode connection (GATEWAY_TEST_MODE, 409) unless explicitly allowed", async () => {
+    // Review finding 6: a test-mode token's Checkout takes fake cards, and the webhook mints real
+    // tickets against them.
+    h.eventFindFirst.mockResolvedValue(baseEvent);
+    h.ticketCount.mockResolvedValue(1);
+    h.getConnectionStatus.mockResolvedValue({ connected: true, mode: "test" });
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const res = await patch({ status: "PUBLISHED" });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ success: false, code: "GATEWAY_TEST_MODE" });
+      expect(h.eventUpdate).not.toHaveBeenCalled();
+
+      // A live connection in production is the normal case and reaches the update.
+      h.getConnectionStatus.mockResolvedValue({ connected: true, mode: "live" });
+      h.eventUpdate.mockRejectedValue(new Error("reached update"));
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      await patch({ status: "PUBLISHED" });
+      expect(h.eventUpdate).toHaveBeenCalledTimes(1);
+
+      // The override lets a staging build publish on a test connection.
+      h.getConnectionStatus.mockResolvedValue({ connected: true, mode: "test" });
+      vi.stubEnv("ALLOW_TEST_RAZORPAY_IN_PROD", "1");
+      await patch({ status: "PUBLISHED" });
+      expect(h.eventUpdate).toHaveBeenCalledTimes(2);
+      spy.mockRestore();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("outside production a TEST-mode connection publishes as before", async () => {
+    h.eventFindFirst.mockResolvedValue(baseEvent);
+    h.ticketCount.mockResolvedValue(1);
+    h.getConnectionStatus.mockResolvedValue({ connected: true, mode: "test" });
+    h.eventUpdate.mockRejectedValue(new Error("reached update"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await patch({ status: "PUBLISHED" });
+    expect(h.eventUpdate).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
   it("treats a revoked connection as none", async () => {
     h.eventFindFirst.mockResolvedValue(baseEvent);
     h.ticketCount.mockResolvedValue(1);

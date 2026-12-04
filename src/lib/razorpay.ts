@@ -709,10 +709,20 @@ const CONNECTED_TIMEOUT_MS = 10_000;
  *
  * 400 is also what Razorpay answers for a malformed request of ours, so a caller that has just
  * sent an amount it computed itself should treat `ACCOUNT` as a hint to look, not a verdict.
+ *
+ * **A 400 means `ACCOUNT` only on order creation** (`op: "createOrder"`), the one call an
+ * unactivated account refuses with a 400. On a capture or a refund a 400 is about THAT payment
+ * (already captured, authorization lapsed, refund exceeds what is left, not refundable yet), and
+ * flagging it would put a false "finish your KYC" on the host's settings card. The default is the
+ * conservative reading, so a new caller cannot set the flag by forgetting the argument.
  */
-export function classifyConnectedRefusal(status: number | null): "AUTH" | "ACCOUNT" | null {
+export function classifyConnectedRefusal(
+  status: number | null,
+  op: "createOrder" | "other" = "other"
+): "AUTH" | "ACCOUNT" | null {
   if (status === 401) return "AUTH";
-  if (status === 400 || status === 403) return "ACCOUNT";
+  if (status === 403) return "ACCOUNT";
+  if (status === 400 && op === "createOrder") return "ACCOUNT";
   return null;
 }
 

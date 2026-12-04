@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import {
   type OauthMode,
   type OauthTokens,
+  type RefreshedTokens,
   publicTokenMode,
   RazorpayOauthError,
   razorpayOauthConfig,
@@ -44,6 +45,28 @@ const ACCESS_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 
 /** The refresh makes a network call under a row lock: leave room past its own 8 s cap. */
 const REFRESH_TX_OPTIONS = { timeout: 20_000, maxWait: 10_000 } as const;
+
+/**
+ * After a transient refresh failure, do not try again for this long.
+ *
+ * During a Razorpay auth outage every checkout, confirm, capture and refund for an org whose token
+ * is due would otherwise take the row lock AND spend up to 8 s on a network call that is going to
+ * fail, one caller after another, each holding a pooled connection for the whole wait: the pool
+ * starves and unrelated pages fail with it. Inside the window `refreshUnderLock()` answers
+ * `REFRESH_FAILED` at once, which `getConnectCreds()` already turns into "use the old access token
+ * while it is still valid".
+ *
+ * Per instance and in memory, deliberately: no schema change, and a cold instance simply tries
+ * once more, which is the correct behaviour anyway. Not a lock and not a correctness guard: the
+ * row lock is still what serializes the refreshes that do happen.
+ */
+export const REFRESH_BACKOFF_MS = 60_000;
+const refreshBackoffUntil = new Map<string, number>();
+
+/** Tests only: forget every backoff window. */
+export function resetRefreshBackoffForTests(): void {
+  refreshBackoffUntil.clear();
+}
 
 export type ConnectIssue = "AUTH" | "ACCOUNT";
 
@@ -184,6 +207,23 @@ export async function renewIfRefreshExpiring(
 async function refreshUnderLock(orgId: string, now: Date, renewWithinMs?: number): Promise<ConnectCreds> {
   const cfg = razorpayOauthConfig();
   if (!cfg) return { ok: false, reason: "NOT_CONFIGURED" };
+  // Fail fast inside the backoff window: no row lock, no network. See `REFRESH_BACKOFF_MS`.
+  if ((refreshBackoffUntil.get(orgId) ?? 0) > Date.now()) return { ok: false, reason: "REFRESH_FAILED" };
+  const result = await refreshUnderLockOnce(cfg, orgId, now, renewWithinMs);
+  if (!result.ok && result.reason === "REFRESH_FAILED") {
+    refreshBackoffUntil.set(orgId, Date.now() + REFRESH_BACKOFF_MS);
+  } else {
+    refreshBackoffUntil.delete(orgId);
+  }
+  return result;
+}
+
+async function refreshUnderLockOnce(
+  cfg: NonNullable<ReturnType<typeof razorpayOauthConfig>>,
+  orgId: string,
+  now: Date,
+  renewWithinMs?: number
+): Promise<ConnectCreds> {
   try {
     return await prisma.$transaction(async (tx): Promise<ConnectCreds> => {
       await tx.$queryRaw`SELECT 1 FROM "RazorpayConnection" WHERE "orgId" = ${orgId} FOR UPDATE`;
@@ -201,11 +241,18 @@ async function refreshUnderLock(orgId: string, now: Date, renewWithinMs?: number
         return { ok: false, reason: "REFRESH_EXPIRED" };
       }
 
-      let tokens: OauthTokens;
+      let refreshed: RefreshedTokens;
       try {
-        tokens = await refreshTokens(cfg, decryptSecret(row.refreshTokenEnc, refreshTokenAad(orgId)));
+        refreshed = await refreshTokens(cfg, decryptSecret(row.refreshTokenEnc, refreshTokenAad(orgId)));
       } catch (err) {
         const status = err instanceof RazorpayOauthError ? err.status : null;
+        if (err instanceof RazorpayOauthError && err.outcomeUnknown) {
+          // Distinct from an ordinary failure: Razorpay may have rotated the refresh token we
+          // hold and we never saw the new one, so there is nothing to store. If it did rotate,
+          // the next refresh is refused (400) and records AUTH, the truthful "reconnect".
+          logName("razorpay_connect_refresh_outcome_unknown", orgId, err);
+          return { ok: false, reason: "REFRESH_FAILED" };
+        }
         logName("razorpay_connect_refresh_failed", orgId, err);
         if (status === 400 || status === 401) {
           // Razorpay refused the refresh token itself: revoked, expired or already rotated.
@@ -217,30 +264,42 @@ async function refreshUnderLock(orgId: string, now: Date, renewWithinMs?: number
         }
         return { ok: false, reason: "REFRESH_FAILED" };
       }
-      if (tokens.accountId !== row.accountId) {
+      // From here the refresh token we sent is DEAD (refresh tokens rotate), so the answer must be
+      // stored whatever else it says. Absent fields come from the row: a refresh renews a grant
+      // that is scoped to one account and cannot move it.
+      const publicToken = refreshed.publicToken ?? row.publicToken;
+      const mismatch = refreshed.accountId !== null && refreshed.accountId !== row.accountId;
+      if (mismatch) {
+        // Stored anyway, under the account the grant was made for, and flagged for a human:
+        // discarding these tokens locks the host out for certain, while keeping them costs at
+        // worst a reconnect the AUTH flag asks for. Never the account ids themselves in logs.
         logName("razorpay_connect_refresh_account_mismatch", orgId);
-        return { ok: false, reason: "REFRESH_FAILED" };
       }
 
       await tx.razorpayConnection.update({
         where: { orgId },
         data: {
-          publicToken: tokens.publicToken,
-          mode: publicTokenMode(tokens.publicToken),
-          accessTokenEnc: encryptSecret(tokens.accessToken, accessTokenAad(orgId)),
-          refreshTokenEnc: encryptSecret(tokens.refreshToken, refreshTokenAad(orgId)),
-          accessExpiresAt: tokens.accessExpiresAt,
-          refreshExpiresAt: tokens.refreshExpiresAt,
-          // A token that works again clears an AUTH flag. ACCOUNT is not ours to clear here.
-          ...(row.lastIssue === "AUTH" ? { lastIssue: null, lastIssueAt: null } : {}),
+          publicToken,
+          mode: publicTokenMode(publicToken),
+          accessTokenEnc: encryptSecret(refreshed.accessToken, accessTokenAad(orgId)),
+          refreshTokenEnc: encryptSecret(refreshed.refreshToken, refreshTokenAad(orgId)),
+          accessExpiresAt: refreshed.accessExpiresAt,
+          refreshExpiresAt: refreshed.refreshExpiresAt,
+          ...(mismatch
+            ? // Same statement as the tokens, so the flag cannot be lost to a crash in between.
+              { lastIssue: "AUTH", lastIssueAt: now }
+            : // A token that works again clears an AUTH flag. ACCOUNT is not ours to clear here.
+              row.lastIssue === "AUTH"
+              ? { lastIssue: null, lastIssueAt: null }
+              : {}),
         },
       });
       return {
         ok: true,
         accountId: row.accountId,
-        publicToken: tokens.publicToken,
-        accessToken: tokens.accessToken,
-        mode: publicTokenMode(tokens.publicToken),
+        publicToken,
+        accessToken: refreshed.accessToken,
+        mode: publicTokenMode(publicToken),
       };
     }, REFRESH_TX_OPTIONS);
   } catch (err) {
@@ -308,6 +367,11 @@ export async function saveConnection(input: {
     lastIssueAt: null,
   };
 
+  // A reconnect to a DIFFERENT account overwrites the old grant's tokens. Read them first, so they
+  // can be revoked at Razorpay once the new ones are stored: otherwise the platform keeps a live
+  // grant on the old account that nothing in this system can ever revoke again.
+  const superseded = await supersededTokens(orgId, tokens.accountId);
+
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await prisma.razorpayConnection.upsert({
@@ -315,6 +379,9 @@ export async function saveConnection(input: {
         create: { orgId, ...data },
         update: data,
       });
+      // After the store, never before: a refused store (ACCOUNT_IN_USE) must leave the old
+      // connection working. Best effort and never blocking: `revokeToken()` swallows everything.
+      if (superseded) await revokeSuperseded(orgId, superseded);
       return { ok: true, mode };
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
@@ -325,6 +392,36 @@ export async function saveConnection(input: {
     }
   }
   return { ok: false, reason: "ACCOUNT_IN_USE" };
+}
+
+type SupersededTokens = { refreshToken: string; accessToken: string };
+
+/** The live row's tokens when it is connected to an account OTHER than `nextAccountId`, else null. */
+async function supersededTokens(orgId: string, nextAccountId: string): Promise<SupersededTokens | null> {
+  try {
+    const row = await prisma.razorpayConnection.findUnique({ where: { orgId } });
+    if (!isLive(row) || row.accountId === nextAccountId) return null;
+    return {
+      refreshToken: decryptSecret(row.refreshTokenEnc, refreshTokenAad(orgId)),
+      accessToken: decryptSecret(row.accessTokenEnc, accessTokenAad(orgId)),
+    };
+  } catch (err) {
+    // Undecryptable (rotated key) or unreadable: nothing to revoke with. The reconnect proceeds.
+    logName("razorpay_connect_supersede_read_failed", orgId, err);
+    return null;
+  }
+}
+
+async function revokeSuperseded(orgId: string, old: SupersededTokens): Promise<void> {
+  const cfg = razorpayOauthConfig();
+  if (!cfg) return;
+  const [refreshOk, accessOk] = await Promise.all([
+    revokeToken(cfg, old.refreshToken, "refresh_token"),
+    revokeToken(cfg, old.accessToken, "access_token"),
+  ]);
+  if (!refreshOk || !accessOk) {
+    logName("razorpay_connect_supersede_revoke_failed", orgId, undefined, { refreshOk, accessOk });
+  }
 }
 
 // --- Disconnect / revoke ----------------------------------------------
@@ -366,10 +463,23 @@ export async function disconnect(orgId: string, now: Date = new Date()): Promise
  * The `account.app.authorization_revoked` webhook: the host revoked us from Razorpay's side.
  * Touches only the LIVE row for that account (history rows are left alone) and never calls
  * Razorpay. Returns how many rows changed; replays change 0.
+ *
+ * `eventCreatedAt` is the event's own `created_at`. A revocation can only revoke a grant that
+ * existed when it happened, so a row connected AFTER it is left alone: Razorpay retries a webhook
+ * for up to a day, and a late delivery of an old revocation must not kill the connection the host
+ * has made since. Null (the event carried no timestamp) keeps the old behaviour; the caller logs.
  */
-export async function markRevokedByAccount(accountId: string, now: Date = new Date()): Promise<number> {
+export async function markRevokedByAccount(
+  accountId: string,
+  now: Date = new Date(),
+  eventCreatedAt: Date | null = null
+): Promise<number> {
   const res = await prisma.razorpayConnection.updateMany({
-    where: { accountId, revokedAt: null },
+    where: {
+      accountId,
+      revokedAt: null,
+      ...(eventCreatedAt ? { connectedAt: { lte: eventCreatedAt } } : {}),
+    },
     data: { revokedAt: now, accessTokenEnc: null, refreshTokenEnc: null },
   });
   return res.count;

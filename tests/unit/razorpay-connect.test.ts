@@ -10,6 +10,7 @@ import {
   getConnectionStatus,
   markRevokedByAccount,
   recordIssue,
+  resetRefreshBackoffForTests,
   saveConnection,
 } from "@/lib/razorpay-connect";
 import { type OauthTokens } from "@/lib/razorpay-oauth";
@@ -81,6 +82,7 @@ describe.skipIf(!process.env.DATABASE_URL)("razorpay-connect (DB-gated)", () => 
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    resetRefreshBackoffForTests();
   });
 
   afterAll(async () => {
@@ -189,7 +191,10 @@ describe.skipIf(!process.env.DATABASE_URL)("razorpay-connect (DB-gated)", () => 
     expect((await getConnectionStatus(orgId))?.issue).toBeNull();
   });
 
-  it("a refresh that comes back for a DIFFERENT account is refused and writes nothing", async () => {
+  it("a refresh that names a DIFFERENT account still stores the rotated tokens, under the original account, and flags AUTH", async () => {
+    // Review finding 7. The refresh token we sent is dead the moment Razorpay answers (they
+    // rotate), so discarding the answer locks the host out for certain. It used to do exactly
+    // that: REFRESH_FAILED and the ORIGINAL (now dead) tokens kept.
     const orgId = await makeOrg();
     await saveConnection({
       orgId,
@@ -197,10 +202,22 @@ describe.skipIf(!process.env.DATABASE_URL)("razorpay-connect (DB-gated)", () => 
       tokens: tokens({ accountId: "acc_Mismatch0001", accessExpiresAt: new Date(NOW.getTime() - 1000) }),
       now: NOW,
     });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(tokenResponse("evil", "acc_SomeoneElse01")), { status: 200 })));
-    expect(await getConnectCreds(orgId)).toEqual({ ok: false, reason: "REFRESH_FAILED" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(tokenResponse("rotated", "acc_SomeoneElse01")), { status: 200 })));
+    expect(await getConnectCreds(orgId)).toMatchObject({
+      ok: true,
+      accountId: "acc_Mismatch0001",
+      accessToken: "access-token-rotated-xxxxxxxx",
+    });
     const row = await prisma.razorpayConnection.findUniqueOrThrow({ where: { orgId } });
-    expect(decryptSecret(row.accessTokenEnc!, accessTokenAad(orgId))).toBe("access-token-orig-xxxxxxxx");
+    expect(row.accountId).toBe("acc_Mismatch0001");
+    expect(decryptSecret(row.refreshTokenEnc!, refreshTokenAad(orgId))).toBe("refresh-token-rotated-xxxxxxx");
+    expect(row.lastIssue).toBe("AUTH");
+    expect(row.lastIssueAt).toBeInstanceOf(Date);
+    expect(warn.mock.calls.some((c) => String(c[0]).includes("razorpay_connect_refresh_account_mismatch"))).toBe(true);
+    // Never an account id or a token in the log line.
+    expect(warn.mock.calls.some((c) => /acc_|token-rotated/.test(String(c[0])))).toBe(false);
+    warn.mockRestore();
   });
 
   it("saveConnection maps a second LIVE connection to one Razorpay account to ACCOUNT_IN_USE, and a disconnect frees it", async () => {
@@ -263,6 +280,131 @@ describe.skipIf(!process.env.DATABASE_URL)("razorpay-connect (DB-gated)", () => 
     const row = await prisma.razorpayConnection.findUniqueOrThrow({ where: { orgId } });
     expect(row.revokedAt).toBeInstanceOf(Date);
     expect(row.accessTokenEnc).toBeNull();
+  });
+
+  // ── Review findings 7, 8, 10 and the supersede revoke ─────────────────────────
+
+  it("a refresh response WITHOUT razorpay_account_id and public_token still stores the rotated tokens", async () => {
+    // Finding 7. Razorpay's refresh answer need not repeat the account id or the public token.
+    // The strict parser refused it, so the rotated tokens were discarded and the dead refresh
+    // token kept: the next refresh would be refused and the host locked out.
+    const orgId = await makeOrg();
+    const t = tokens({ accessExpiresAt: new Date(NOW.getTime() - 1000) });
+    await saveConnection({ orgId, adminId: "adm_1", tokens: t, now: NOW });
+    const body = tokenResponse("rotated", t.accountId) as Record<string, unknown>;
+    delete body.razorpay_account_id;
+    delete body.public_token;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })));
+
+    expect(await getConnectCreds(orgId)).toEqual({
+      ok: true,
+      accountId: t.accountId,
+      publicToken: "rzp_test_oauth_AbCdEf123456",
+      accessToken: "access-token-rotated-xxxxxxxx",
+      mode: "test",
+    });
+    const row = await prisma.razorpayConnection.findUniqueOrThrow({ where: { orgId } });
+    expect(row.accountId).toBe(t.accountId);
+    expect(row.publicToken).toBe("rzp_test_oauth_AbCdEf123456");
+    expect(decryptSecret(row.refreshTokenEnc!, refreshTokenAad(orgId))).toBe("refresh-token-rotated-xxxxxxx");
+    expect(row.lastIssue).toBeNull();
+  });
+
+  it("a refresh whose outcome is unknown (transport failure) is logged distinctly and keeps the old token while it is valid", async () => {
+    const orgId = await makeOrg();
+    await saveConnection({
+      orgId,
+      adminId: "adm_1",
+      tokens: tokens({ accessExpiresAt: new Date(NOW.getTime() + 60_000) }),
+      now: NOW,
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new DOMException("The operation timed out.", "TimeoutError"); }));
+
+    expect(await getConnectCreds(orgId)).toMatchObject({ ok: true, accessToken: "access-token-orig-xxxxxxxx" });
+    expect(warn.mock.calls.some((c) => String(c[0]).includes("razorpay_connect_refresh_outcome_unknown"))).toBe(true);
+    // Not an AUTH flag: we do not know that the token is dead, only that it may be.
+    expect((await getConnectionStatus(orgId))?.issue).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("after a transient refresh failure, callers inside the backoff window make NO network call", async () => {
+    // Finding 10. Expired token, Razorpay down: every caller used to take the row lock and spend
+    // the full network timeout, one after another, starving the connection pool.
+    const orgId = await makeOrg();
+    const t = tokens({ accessExpiresAt: new Date(NOW.getTime() - 1000) });
+    await saveConnection({ orgId, adminId: "adm_1", tokens: t, now: NOW });
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await getConnectCreds(orgId)).toEqual({ ok: false, reason: "REFRESH_FAILED" });
+    const later = await Promise.all(Array.from({ length: 5 }, () => getConnectCreds(orgId)));
+    for (const r of later) expect(r).toEqual({ ok: false, reason: "REFRESH_FAILED" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Once the window has passed, it tries again.
+    resetRefreshBackoffForTests();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(tokenResponse("back", t.accountId)), { status: 200 }));
+    expect(await getConnectCreds(orgId)).toMatchObject({ ok: true, accessToken: "access-token-back-xxxxxxxx" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("inside the backoff window a still-valid old access token is used without a refresh attempt", async () => {
+    const orgId = await makeOrg();
+    await saveConnection({
+      orgId,
+      adminId: "adm_1",
+      tokens: tokens({ accessExpiresAt: new Date(NOW.getTime() + 60_000) }),
+      now: NOW,
+    });
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 502 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await getConnectCreds(orgId)).toMatchObject({ ok: true, accessToken: "access-token-orig-xxxxxxxx" });
+    expect(await getConnectCreds(orgId)).toMatchObject({ ok: true, accessToken: "access-token-orig-xxxxxxxx" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a revoke event older than the current connection does not revoke it; a newer one does", async () => {
+    // Finding 8. A late retry of an old authorization_revoked must not kill a reconnect.
+    const orgId = await makeOrg();
+    const connectedAt = new Date(Date.now() - 60_000);
+    await saveConnection({ orgId, adminId: "adm_1", tokens: tokens({ accountId: "acc_LateRevoke001" }), now: connectedAt });
+
+    expect(await markRevokedByAccount("acc_LateRevoke001", new Date(), new Date(connectedAt.getTime() - 3_600_000))).toBe(0);
+    expect((await getConnectionStatus(orgId))?.connected).toBe(true);
+
+    expect(await markRevokedByAccount("acc_LateRevoke001", new Date(), new Date(connectedAt.getTime() + 1_000))).toBe(1);
+    expect((await getConnectionStatus(orgId))?.connected).toBe(false);
+  });
+
+  it("reconnecting to a DIFFERENT account revokes the old grant at Razorpay after storing the new one; the same account does not", async () => {
+    const orgId = await makeOrg();
+    await saveConnection({ orgId, adminId: "adm_1", tokens: tokens({ accountId: "acc_Supersede001", n: "old" }), now: NOW });
+
+    const revokeFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async () => new Response("{}", { status: 200 }),
+    );
+    vi.stubGlobal("fetch", revokeFetch);
+    // Same account: an overwrite of the same grant, nothing revoked.
+    expect(await saveConnection({ orgId, adminId: "adm_1", tokens: tokens({ accountId: "acc_Supersede001", n: "old" }), now: NOW })).toMatchObject({ ok: true });
+    expect(revokeFetch).not.toHaveBeenCalled();
+
+    expect(await saveConnection({ orgId, adminId: "adm_1", tokens: tokens({ accountId: "acc_Supersede002", n: "new" }), now: NOW })).toMatchObject({ ok: true });
+    expect(revokeFetch).toHaveBeenCalledTimes(2);
+    const revoked = revokeFetch.mock.calls.map((c) => JSON.parse(c[1]?.body as string) as { token: string });
+    expect(revoked.map((r) => r.token).sort()).toEqual(["access-token-old-xxxxxxxx", "refresh-token-old-xxxxxxx"]);
+    const row = await prisma.razorpayConnection.findUniqueOrThrow({ where: { orgId } });
+    expect(row.accountId).toBe("acc_Supersede002");
+    expect(decryptSecret(row.accessTokenEnc!, accessTokenAad(orgId))).toBe("access-token-new-xxxxxxxx");
+  });
+
+  it("a failing revoke never blocks the reconnect", async () => {
+    const orgId = await makeOrg();
+    await saveConnection({ orgId, adminId: "adm_1", tokens: tokens({ accountId: "acc_Supersede003" }), now: NOW });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network down"); }));
+    expect(await saveConnection({ orgId, adminId: "adm_1", tokens: tokens({ accountId: "acc_Supersede004" }), now: NOW })).toMatchObject({ ok: true });
+    expect((await getConnectionStatus(orgId))?.accountId).toBe("acc_Supersede004");
   });
 
   it("recordIssue and clearIssue always write the issue and its timestamp together", async () => {
