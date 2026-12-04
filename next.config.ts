@@ -30,10 +30,11 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["agentmail", "sharp", "fontkit"],
 
   /**
-   * One front door: `eventsforge.vercel.app` → `eventsforge.app`.
+   * One front door: `eventsforge.vercel.app` → `www.eventsforge.app`.
    *
-   * `eventsforge.app` became canonical on 2026-12-04 (GoDaddy DNS → Vercel; `www` is a 308 to
-   * the apex, configured in the dashboard). `eventsforge.intelliforge.tech` is still attached
+   * `www.eventsforge.app` is canonical since 2026-12-04 (GoDaddy DNS → Vercel; the bare apex
+   * `eventsforge.app` is a 308 to `www`, configured in the dashboard). This rule points straight
+   * at `www` so the alias host never takes two hops. `eventsforge.intelliforge.tech` is still attached
    * and still serves the app directly — deliberately *not* redirected yet. An installed door
    * scanner keeps its PIN token and its unsent check-in queue in that origin's storage, and a
    * cross-origin redirect strands both; redirect it only once no event is relying on a
@@ -59,7 +60,7 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         has: [{ type: "host", value: "eventsforge.vercel.app" }],
-        destination: "https://eventsforge.app/:path*",
+        destination: "https://www.eventsforge.app/:path*",
         permanent: true,
       },
     ];
