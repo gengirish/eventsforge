@@ -44,7 +44,9 @@ export type PlanLimits = {
 };
 
 export const PLAN_LIMITS: Record<OrgPlan, PlanLimits> = {
-  FREE: { maxLiveEvents: 1, maxSeatsPerEvent: 100, fileQuestions: false, razorpayConnect: false },
+  // `razorpayConnect: true` on FREE is temporary (owner's call, 2026-12-04): Connect is open to every
+  // plan while the rail is unproven. Flip it back to `false` to restore the gate; nothing else moves.
+  FREE: { maxLiveEvents: 1, maxSeatsPerEvent: 100, fileQuestions: false, razorpayConnect: true },
   PARTNER: { maxLiveEvents: null, maxSeatsPerEvent: null, fileQuestions: true, razorpayConnect: true },
   PRO: { maxLiveEvents: null, maxSeatsPerEvent: null, fileQuestions: true, razorpayConnect: true },
 };

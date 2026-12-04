@@ -134,7 +134,8 @@ describe("PLAN_LIMITS", () => {
       maxLiveEvents: 1,
       maxSeatsPerEvent: 100,
       fileQuestions: false,
-      razorpayConnect: false,
+      // Open to every plan for now (2026-12-04); the gate is one boolean in PLAN_LIMITS.
+      razorpayConnect: true,
     });
   });
 
@@ -187,10 +188,11 @@ describe("fieldTypeRefusal / paymentModeRefusal / liveEventRefusal", () => {
     expect(fieldTypeRefusal("PRO", "FILE")).toBeNull();
   });
 
-  it("refuses only Razorpay Connect, only on FREE", () => {
-    expect(paymentModeRefusal("FREE", "RAZORPAY_CONNECT")?.kind).toBe("RAZORPAY_CONNECT");
-    expect(paymentModeRefusal("FREE", "UPI_VPA")).toBeNull();
-    expect(paymentModeRefusal("PARTNER", "RAZORPAY_CONNECT")).toBeNull();
+  it("refuses Razorpay Connect on no plan while it is open to every plan", () => {
+    for (const p of ["FREE", "PARTNER", "PRO"] as const) {
+      expect(paymentModeRefusal(p, "RAZORPAY_CONNECT")).toBeNull();
+      expect(paymentModeRefusal(p, "UPI_VPA")).toBeNull();
+    }
   });
 
   it("allows the first live event and refuses the second", () => {
@@ -325,10 +327,11 @@ describe("PATCH /api/events/[id] — publishing on FREE", () => {
     expect(res.status).toBe(200);
   });
 
-  it("refuses switching an event onto Razorpay Connect", async () => {
+  it("does not plan-refuse switching a FREE org's event onto Razorpay Connect", async () => {
     const { PATCH } = await import("@/app/api/events/[id]/route");
-    await expectPlanLimit(await PATCH(req("PATCH", { paymentMode: "RAZORPAY_CONNECT" }), ctx));
-    expect(h.eventUpdate).not.toHaveBeenCalled();
+    const res = await PATCH(req("PATCH", { paymentMode: "RAZORPAY_CONNECT" }), ctx);
+    const j = await res.json();
+    expect(j.code).not.toBe("PLAN_LIMIT");
   });
 
   it("skips every count on an unlimited plan", async () => {
@@ -356,11 +359,10 @@ describe("POST /api/events/[id]/fields — FILE questions", () => {
 });
 
 describe("GET /api/org/razorpay/connect", () => {
-  it("sends a FREE org back to settings before Razorpay is ever contacted", async () => {
+  it("does not send a FREE org back with plan_limit", async () => {
     const { GET } = await import("@/app/api/org/razorpay/connect/route");
     const res = await GET(new NextRequest("http://localhost/api/org/razorpay/connect"));
-    expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toMatch(/\/dashboard\/settings\?razorpay=plan_limit$/);
+    expect(res.headers.get("location") ?? "").not.toMatch(/razorpay=plan_limit/);
   });
 });
 
