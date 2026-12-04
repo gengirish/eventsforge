@@ -1,8 +1,9 @@
 {/* Sources: src/lib/razorpay-connect.ts, src/lib/settlements.ts, src/app/api/admin/settlements/route.ts, src/app/api/admin/settlements/settle/route.ts, src/app/api/org/settlements/route.ts, src/app/dashboard/billing/page.tsx, src/components/dashboard/settlement-list.tsx, src/lib/checkout.ts */}
 
-When the money from your ticket sales reaches your bank account depends entirely on which rail
-your event sells through. One of them pays you at the moment each buyer taps confirm. The other
-pays you afterwards, in a transfer you can see recorded on your billing page.
+When the money from your ticket sales reaches your bank account depends on which rail
+your event sold through. Direct UPI and Your Razorpay account pay you directly. Only older events
+that sold through the retired IntelliForge gateway are paid afterwards, in a transfer you can see
+recorded on your billing page.
 
 ## If your event sells to your own UPI id
 
@@ -26,10 +27,11 @@ fee is taken, and these sales do not appear in the Settlements section of your b
 because there is no transfer from us to you. Your Razorpay dashboard is where that balance lives.
 Setup is in <HelpLink to="organizers/connect-razorpay" label="Connect your Razorpay account" />.
 
-## If your event sells through Razorpay
+## If your event sold through the IntelliForge Razorpay gateway
 
-Card, netbanking and gateway-UPI payments land in our merchant account first, so getting them to
-you is a separate step. It happens in two parts.
+That gateway was retired on 04/12/2026, and new events can no longer use it. This section is for
+older events whose payments landed in our merchant account first, so getting them to you is a
+separate step. Anything not yet paid out still is. It happens in two parts.
 
 <Steps>
 <Step title="Your sales are gathered into a settlement">
@@ -56,8 +58,7 @@ it, and four figures that explain the total:
 <CardContent>
 
 - **Gross** — everything buyers paid on those orders.
-- **Platform fee** — our charge. Your organization's current rate is shown further up the same
-  page.
+- **Platform fee** — our charge on that older order, as it was priced at the time.
 - **Gateway fee** — what Razorpay charged to process the payments. This is theirs, not ours.
 - **Refunded** — money returned to buyers, including refunds carried over from an earlier
   settlement.

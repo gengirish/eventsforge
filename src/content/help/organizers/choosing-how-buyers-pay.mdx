@@ -1,12 +1,19 @@
 {/* Sources: src/lib/upi.ts, src/lib/checkout.ts, src/components/dashboard/event-form.tsx, src/components/dashboard/org-form.tsx, prisma/schema.prisma PaymentMode */}
 
-Every event sells on exactly one of three rails, chosen per event. They are genuinely different
-products, not a settings toggle, and the difference is where the money lands. The diagram shows
-the two original rails; the third, your own Razorpay account, is described below it.
+Every event sells on exactly one of two rails, chosen per event: **Direct UPI** or **Your Razorpay
+account**. They are genuinely different products, not a settings toggle, and the difference is
+where the money lands. The diagram shows both.
+
+<Callout tone="note" title="The IntelliForge Razorpay gateway was retired on 04/12/2026">
+We no longer collect buyers' money into our own Razorpay account. Events that used to sell
+through it were moved to Direct UPI; an event that could not be moved because your organization
+has no collection UPI id keeps selling until you add one and switch it. Older orders, refunds and
+payouts from that gateway still show as they always did.
+</Callout>
 
 <Diagram
-  label="Two payment rails. On the Razorpay rail the buyer pays Razorpay, Razorpay notifies EventsForge, and the ticket is issued automatically. On the direct UPI rail the buyer pays the organizer's UPI address, types the reference number into EventsForge, the organizer checks their own bank and approves, and only then is the ticket issued."
-  caption="The gateway rail confirms itself. The direct rail has no callback — a person confirms it."
+  label="Two payment rails. On the Your Razorpay account rail the buyer pays Razorpay, Razorpay notifies EventsForge, and the ticket is issued automatically. On the direct UPI rail the buyer pays the organizer's UPI address, types the reference number into EventsForge, the organizer checks their own bank and approves, and only then is the ticket issued."
+  caption="Your Razorpay account confirms itself. The direct rail has no callback — a person confirms it."
 >
 <svg viewBox="0 0 640 250" className="w-full min-w-[520px]" fill="none">
   <defs>
@@ -44,7 +51,7 @@ the two original rails; the third, your own Razorpay account, is described below
     <text x="582" y="191">Ticket</text>
   </g>
   <g fill="var(--ink-faint)" fontSize="10" fontFamily="var(--font-sans)" textAnchor="middle">
-    <text x="320" y="16">Razorpay gateway — automatic</text>
+    <text x="320" y="16">Your Razorpay account — automatic</text>
     <text x="320" y="150">Direct UPI — you confirm each one by hand</text>
     <text x="410" y="92">seconds, unattended</text>
     <text x="410" y="226">as fast as you check your phone</text>
@@ -52,18 +59,9 @@ the two original rails; the third, your own Razorpay account, is described below
 </svg>
 </Diagram>
 
-## Razorpay gateway
-
-The buyer pays through Razorpay. Razorpay tells us the moment it succeeds, the ticket is issued
-and emailed within seconds, and the money settles into your Razorpay account on their schedule.
-
-Choose this when you want it to run without you.
-
-Detail: <HelpLink to="organizers/getting-paid-through-razorpay" label="Getting paid through Razorpay" />.
-
 ## Your Razorpay account
 
-Buyers pay through Razorpay exactly as on the gateway rail, but into **your own Razorpay account**.
+Buyers pay through Razorpay through the normal Razorpay window, into **your own Razorpay account**.
 You connect it once in Settings, then choose **Your Razorpay account** for the event. The ticket is
 issued automatically, no platform fee is charged on this rail, and Razorpay pays you out directly,
 so these sales never appear as settlements on your billing page.
@@ -107,16 +105,17 @@ are mid-checkout.
 </CardHeader>
 <CardContent>
 
-- **Speed to ticket** — gateway: seconds, unattended. Direct UPI: as fast as you check your
+- **Speed to ticket** — your Razorpay account: seconds, unattended. Direct UPI: as fast as you check your
   phone, and no faster.
-- **Your effort** — gateway: none. Direct UPI: one approval per order, for every order.
-- **Fees** — gateway: Razorpay takes its cut. Direct UPI: nobody takes a cut, and no platform fee
-  can be charged on it at all.
-- **Refunds** — gateway: issued from the dashboard and sent back automatically. Direct UPI: you
+- **Your effort** — your Razorpay account: none. Direct UPI: one approval per order, for every order.
+- **Fees** — your Razorpay account: Razorpay takes its cut. Direct UPI: nobody takes a cut. No
+  platform fee is charged on either rail.
+- **Refunds** — your Razorpay account: issued from the dashboard and sent back from your Razorpay
+  account. Direct UPI: you
   make the transfer yourself and record it.
-- **Your own Razorpay account** — instant like the gateway, no platform fee, and the money skips
-  us entirely. You need a Razorpay account that is fully activated, and you refund from it.
-- **Overnight and weekends** — the gateway keeps selling. Direct UPI accumulates orders waiting
+- **Setup** — your Razorpay account needs a fully activated Razorpay account, connected once in
+  Settings. Direct UPI needs only a UPI id.
+- **Overnight and weekends** — your Razorpay account keeps selling. Direct UPI accumulates orders waiting
   on you, and their held seats sit unavailable while they wait.
 
 </CardContent>
