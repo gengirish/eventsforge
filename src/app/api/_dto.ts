@@ -4,6 +4,7 @@ import type {
   EventStatus,
   FeeBearer,
   OrderStatus,
+  OrgPlan,
   Organization,
   PaymentMode,
   Event as PrismaEvent,
@@ -13,6 +14,7 @@ import type {
   TicketType,
 } from "@prisma/client";
 import type { ForwardTarget } from "@/lib/whatsapp-forward";
+import { planLimits, type PlanLimits } from "@/lib/plan-limits";
 import type {
   OrderRefundSummary,
   ProcessRefundResult,
@@ -88,6 +90,13 @@ export type OrgDto = {
    * not - by construction, because the loader selects status columns only.
    */
   razorpayConnect: RazorpayConnectDto;
+  /**
+   * The org's plan and what it allows (src/lib/plan-limits.ts). Visible to every admin: a
+   * MANAGER sizing a tier or adding a question needs the limit as much as an OWNER does, and it
+   * is not finance data. The server enforces it regardless; this is so the UI can say so first.
+   */
+  plan: OrgPlan;
+  planLimits: PlanLimits;
 };
 
 /**
@@ -155,6 +164,8 @@ export function toOrgDto(
         }
       : null,
     razorpayConnect,
+    plan: org.plan,
+    planLimits: planLimits(org.plan),
   };
 }
 

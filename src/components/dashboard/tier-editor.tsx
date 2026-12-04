@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import type { EventDto, TierDto } from "@/app/api/_dto";
 import { UNLIMITED_CAPACITY } from "@/lib/constants";
+import { committedSeats } from "@/lib/plan-limits";
 import { tierCreateSchema, tierUpdateSchema } from "@/lib/validations";
 
 /**
@@ -95,12 +96,16 @@ function TierForm({
   tier,
   groupOptions,
   hasDateOfBirthField,
+  seatCap = null,
   onDone,
   onCancel,
 }: {
   eventId: string;
   timezone: string;
   tier?: TierDto;
+  /** The plan's seats-per-event ceiling, or `null` when unlimited. On a capped plan a blank box
+   *  cannot mean "unlimited", so it is refused here rather than earning the server's 409. */
+  seatCap?: number | null;
   /** Group names already used on this event, offered as suggestions. */
   groupOptions: string[];
   /** Whether any live field carries the DATE_OF_BIRTH semantic — an age floor needs one. */
@@ -134,10 +139,15 @@ function TierForm({
 
     // Blank means unlimited, the same convention `event-composer.tsx`'s Capacity row uses. One
     // rule in both places, or an organizer learns it on create and is refused on edit.
-    const quantityTotal =
-      draft.quantityTotal.trim() === "" ? UNLIMITED_CAPACITY : wholeNumber(draft.quantityTotal);
-    if (quantityTotal === null) {
-      next.quantityTotal = "Enter a whole number of tickets, or leave it blank for unlimited";
+    const blank = draft.quantityTotal.trim() === "";
+    const quantityTotal = blank ? UNLIMITED_CAPACITY : wholeNumber(draft.quantityTotal);
+    if (seatCap !== null && blank) {
+      next.quantityTotal = `Enter how many tickets — your plan allows up to ${seatCap} seats per event`;
+    } else if (quantityTotal === null) {
+      next.quantityTotal =
+        seatCap === null
+          ? "Enter a whole number of tickets, or leave it blank for unlimited"
+          : "Enter a whole number of tickets";
     }
 
     const minPerOrder = wholeNumber(draft.minPerOrder);
@@ -313,7 +323,9 @@ function TierForm({
           hint={
             tier && floor > 0
               ? `Cannot go below ${floor} — ${tier.quantitySold} sold, ${tier.quantityHeld} held`
-              : "Total tickets in this tier. Leave blank for unlimited."
+              : seatCap === null
+                ? "Total tickets in this tier. Leave blank for unlimited."
+                : `Total tickets in this tier. Your plan allows ${seatCap} across all ticket types.`
           }
           error={fieldErrors.quantityTotal}
         >
@@ -322,7 +334,7 @@ function TierForm({
             inputMode="numeric"
             value={draft.quantityTotal}
             onChange={(e) => set("quantityTotal", e.target.value)}
-            placeholder="Unlimited"
+            placeholder={seatCap === null ? "Unlimited" : undefined}
             disabled={pending}
           />
         </Field>
@@ -547,10 +559,13 @@ function TierRow({
 export function TierEditor({
   event,
   hasDateOfBirthField = false,
+  seatCap = null,
 }: {
   event: EventDto;
   /** From `loadEventFields()`. Drives the warning on the Minimum age row. */
   hasDateOfBirthField?: boolean;
+  /** `OrgDto.planLimits.maxSeatsPerEvent`. The server enforces it either way. */
+  seatCap?: number | null;
 }) {
   const router = useRouter();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -597,6 +612,12 @@ export function TierEditor({
             An event needs at least one ticket type before it can be published.
           </CardDescription>
         ) : null}
+        {seatCap !== null ? (
+          <CardDescription>
+            Your plan allows up to {seatCap} seats per event, across all ticket types. This event
+            has {committedSeats(event.tiers)}.
+          </CardDescription>
+        ) : null}
       </CardHeader>
       <CardContent className="space-y-3">
         <FormError message={listError} />
@@ -624,6 +645,7 @@ export function TierEditor({
               tier={tier}
               groupOptions={groupOptions}
               hasDateOfBirthField={hasDateOfBirthField}
+              seatCap={seatCap}
               onDone={() => setEditingId(null)}
               onCancel={() => setEditingId(null)}
             />
@@ -649,6 +671,7 @@ export function TierEditor({
               timezone={event.timezone}
               groupOptions={groupOptions}
               hasDateOfBirthField={hasDateOfBirthField}
+              seatCap={seatCap}
               onDone={() => setAdding(false)}
               onCancel={() => setAdding(false)}
             />

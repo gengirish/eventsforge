@@ -147,11 +147,16 @@ function FieldForm({
   semantic,
   optionLimits,
   hasAnswers,
+  fileQuestions = true,
   onDone,
   onCancel,
 }: {
   eventId: string;
   field?: FormFieldDef;
+  /** `OrgDto.planLimits.fileQuestions`. When false, "File upload" is offered disabled — except on
+   *  a question that already is one, which stays editable (the server refuses only a change
+   *  INTO a file upload). */
+  fileQuestions?: boolean;
   tiers: TierDto[];
   /** This field's stored meaning, or null. Not on `FormFieldDef` by design. */
   semantic: FieldSemantic | null;
@@ -336,11 +341,14 @@ function FieldForm({
             // organizer filling in a form that is going to bounce.
             disabled={pending || hasAnswers}
           >
-            {TYPE_ORDER.map((t) => (
-              <option key={t} value={t}>
-                {TYPE_LABELS[t]}
-              </option>
-            ))}
+            {TYPE_ORDER.map((t) => {
+              const notInPlan = t === "FILE" && !fileQuestions && field?.type !== "FILE";
+              return (
+                <option key={t} value={t} disabled={notInPlan}>
+                  {notInPlan ? `${TYPE_LABELS[t]} (not in your plan)` : TYPE_LABELS[t]}
+                </option>
+              );
+            })}
           </SelectInput>
         </Field>
 
@@ -699,8 +707,11 @@ export function FieldEditor({
   answerCounts,
   semantics,
   optionLimits,
+  fileQuestions = true,
 }: {
   eventId: string;
+  /** Whether the org's plan allows FILE questions. The server enforces it either way. */
+  fileQuestions?: boolean;
   /** Includes archived fields — this is the screen that unarchives one. */
   fields: FormFieldDef[];
   tiers: TierDto[];
@@ -811,6 +822,7 @@ export function FieldEditor({
               eventId={eventId}
               field={field}
               tiers={tiers}
+              fileQuestions={fileQuestions}
               semantic={semantics[field.id] ?? null}
               optionLimits={optionLimits[field.id] ?? null}
               hasAnswers={(answerCounts[field.id] ?? 0) > 0}
@@ -842,6 +854,7 @@ export function FieldEditor({
             <FieldForm
               eventId={eventId}
               tiers={tiers}
+              fileQuestions={fileQuestions}
               semantic={null}
               optionLimits={null}
               hasAnswers={false}

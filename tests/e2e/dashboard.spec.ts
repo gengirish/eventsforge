@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 /**
  * Phase 1 gate, driven through the UI.
@@ -104,26 +104,6 @@ async function fillStable(field: Locator, value: string) {
   }).toPass({ timeout: 15_000 });
 }
 
-async function addTier(
-  page: Page,
-  fields: { name: string; price: string; capacity: string; max?: string }
-) {
-  await page.getByRole("button", { name: /add ticket type/i }).first().click();
-
-  const form = page.getByRole("form", { name: "New ticket type" });
-  await expect(form).toBeVisible();
-  await fillStable(form.getByLabel(/^Name/), fields.name);
-  await fillStable(form.getByLabel(/^Price/), fields.price);
-  await fillStable(form.getByLabel(/^Capacity/), fields.capacity);
-  if (fields.max) await fillStable(form.getByLabel(/^Max per order/), fields.max);
-
-  // Re-check the first field immediately before submitting: a refresh that lands between the
-  // last fill and the click would otherwise put us back where we started.
-  await expect(form.getByLabel(/^Name/)).toHaveValue(fields.name);
-  await form.getByRole("button", { name: "Add ticket type" }).click();
-
-  await expect(form).toBeHidden();
-}
 
 test.skip(!hasDatabase, "DATABASE_URL is not set");
 
@@ -206,7 +186,8 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
 
   // The first tier, in the same submit. Rupees in the box; `rupeesToPaise` is the conversion.
   await eventForm.getByLabel("Ticket price").fill("1499");
-  await eventForm.getByLabel("Capacity").fill("100");
+  // 60, not the Free plan's full 100: step 5 needs room under the cap for a second tier.
+  await eventForm.getByLabel("Capacity").fill("60");
 
   // **The rail is the org's default, Direct UPI, and step 2b is what makes it publishable.**
   // Asserted rather than assumed: a composer that started on some other rail would make step 6
@@ -248,8 +229,23 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   await page.getByRole("button", { name: "Restore" }).first().click();
   await expect(page.getByText("This event cannot be published yet")).toBeHidden();
 
-  // ── 5. A second tier, added on the event page ───────────────────────────────────────────
-  await addTier(page, { name: "General", price: "2499.50", capacity: "250" });
+  // ── 5. A second tier, added on the event page — against the Free plan's seat cap ────────
+  //
+  // A bootstrapped org is on FREE (2026-12-04): 100 seats per event, summed across tiers. The
+  // first tier holds 60, so 250 more is refused with the plan's own sentence — which must survive
+  // to the organizer, not collapse into a generic 409 — and 40 fits exactly.
+  await page.getByRole("button", { name: /add ticket type/i }).first().click();
+  const tierForm = page.getByRole("form", { name: "New ticket type" });
+  await expect(tierForm).toBeVisible();
+  await fillStable(tierForm.getByLabel(/^Name/), "General");
+  await fillStable(tierForm.getByLabel(/^Price/), "2499.50");
+  await fillStable(tierForm.getByLabel(/^Capacity/), "250");
+  await tierForm.getByRole("button", { name: "Add ticket type" }).click();
+  await expect(tierForm.getByText(/allows up to 100 seats per event/)).toBeVisible();
+
+  await fillStable(tierForm.getByLabel(/^Capacity/), "40");
+  await tierForm.getByRole("button", { name: "Add ticket type" }).click();
+  await expect(tierForm).toBeHidden();
   await expect(page.getByText("₹2,499.50")).toBeVisible();
 
   // ── 6. Publish ──────────────────────────────────────────────────────────────────────────
@@ -263,8 +259,8 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   const row = page.getByRole("row", { name: new RegExp(`Phase One UI Summit ${TAG}`) });
   await expect(row).toBeVisible();
   await expect(row.getByText("Published")).toBeVisible();
-  // Two tiers, 0 sold of 350 seats — the counters come from the server, never derived here.
-  await expect(row.getByText("0 / 350")).toBeVisible();
+  // Two tiers, 0 sold of 100 seats — the counters come from the server, never derived here.
+  await expect(row.getByText("0 / 100")).toBeVisible();
 });
 
 test("reducing a tier below what is already sold is refused with the real numbers", async ({

@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/razorpay-connect-card.tsx, src/lib/razorpay-connect.ts, src/lib/razorpay-oauth.ts, src/app/api/org/razorpay/connect/route.ts, src/app/api/org/razorpay/callback/route.ts, src/app/api/org/razorpay/route.ts, src/lib/checkout.ts, src/lib/refunds.ts, src/components/dashboard/event-composer.tsx, src/components/dashboard/order-money-card.tsx */}
+{/* Sources: src/components/dashboard/razorpay-connect-card.tsx, src/lib/razorpay-connect.ts, src/lib/razorpay-oauth.ts, src/app/api/org/razorpay/connect/route.ts, src/app/api/org/razorpay/callback/route.ts, src/app/api/org/razorpay/route.ts, src/lib/checkout.ts, src/lib/refunds.ts, src/components/dashboard/event-composer.tsx, src/components/dashboard/order-money-card.tsx, src/lib/plan-limits.ts */}
 
 **Your Razorpay account** is one of the two ways an event can take payment (the other is Direct
 UPI). Buyers pay through the normal Razorpay window and the money lands in **your own Razorpay account**
@@ -16,6 +16,11 @@ members can still see whether an account is connected when they publish an event
 </Callout>
 
 ## Connecting
+
+Selling through your own Razorpay account is not included in the Free plan. **Connect Razorpay**
+sends a Free organization back to Settings with that reason, and an event cannot be switched onto
+this rail. Direct UPI works on every plan. To use Razorpay, ask IntelliForge to move you to a larger
+plan.
 
 <Steps>
 <Step title="Open Settings">

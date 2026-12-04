@@ -248,6 +248,10 @@ export const RAZORPAY_CONNECT_OUTCOMES = {
     tone: "error",
     text: "That Razorpay account is already connected to another organization. Disconnect it there first, or use a different account.",
   },
+  plan_limit: {
+    tone: "error",
+    text: "Selling through your own Razorpay account is not included in your plan. Use Direct UPI, or ask IntelliForge to move you to a larger plan.",
+  },
   not_configured: {
     tone: "error",
     text: "Connecting a Razorpay account is not available on this platform yet.",

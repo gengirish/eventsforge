@@ -20,6 +20,7 @@ export type ConnectOutcome =
   | "owner_only" //      not signed in as OWNER of the org that started the flow
   | "account_in_use" //  that Razorpay account is live on another organization
   | "not_configured" //  the platform has no OAuth app / encryption key / state key
+  | "plan_limit" //      the org's plan does not include Razorpay Connect (src/lib/plans.ts)
   | "rate_limited"
   | "error"; //          anything unexpected; detail is in the server log only
 

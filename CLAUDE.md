@@ -56,6 +56,7 @@ under `src/`:
 | Event composer | `/dashboard/events/new`, `event-composer.tsx`, `composer-parts.tsx`, `use-map-pin.ts` |
 | Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
 | Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
+| Organization plans | `Organization.plan` (`OrgPlan`), `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/plan`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
 
 Both halves are proven in production, not merely built:
 
@@ -771,6 +772,40 @@ who navigates away before copying it recovers only via `requestBuyerVpa({ replac
 which mints a fresh token and **clears a destination the buyer may already have given**. Sending
 the link from `src/lib/` through `notify()` is what closes this; until then, treat the copy step
 as load-bearing.
+
+### Organization plans — limits at the write boundary, never at checkout (2026-12-04)
+
+Owner's decision, for go-to-market: `FREE` / `PARTNER` / `PRO`. **Every org starts on FREE,
+including every org that existed when it shipped** (migration `20261204150000_org_plan`). FREE
+allows **1 live event** (PUBLISHED and `endsAt > now`), **100 seats per event** summed across tiers,
+**no `FILE` questions** and **no Razorpay Connect**. PARTNER (a design partner, free by agreement)
+and PRO are unlimited and kept apart only for reporting. `src/lib/plan-limits.ts` is the pure,
+client-safe half (the numbers and the rules); `src/lib/plans.ts` is the DB half.
+
+The rules a later edit must not break, each with a test in `tests/unit/plan-limits.test.ts`:
+
+- **No check in `takeHold()`, `createPendingOrder()` or any checkout route.** Capacity is capped
+  when a tier is sized, so a FREE event sells out at its ceiling; the live-event cap is checked at
+  publish. A buyer is never refused for the organizer's plan — the same posture as
+  `GATEWAY_RETIRED`.
+- **A change that does not move an event further past a limit is always accepted.** `seatRefusal()`
+  refuses only when the new total is over the cap *and* above the old one, so an over-cap event
+  (every legacy org's, on day one) can still shrink, rename and edit. Echoing an unchanged
+  `RAZORPAY_CONNECT` on an event or org default is accepted; only a switch onto it is checked.
+- **Publish checks every limit at once** (`checkPublish()`), because a draft — or a duplicate of a
+  larger event — can carry an over-cap tier or a FILE question into a FREE org.
+- **Archived tiers count what they sold** (`committedSeats()`), or archive-and-recreate walks past
+  the cap.
+- **The plan is set by the operator only** — `POST /api/admin/orgs/plan` behind
+  `requireAdminSecret()`, `{ orgSlug | orgId, plan }`. Never OWNER: that is a self-granted upgrade.
+- **The checks race, on purpose.** Two concurrent tier creates or publishes can together pass a
+  cap; the loss is a FREE org getting slightly more than its plan, never an oversold seat.
+- Every refusal is 409 `code: "PLAN_LIMIT"` with the sentence from `plan-limits.ts`. The Connect
+  button answers `?razorpay=plan_limit` instead, being a browser navigation.
+- **Fixtures state the plan.** `seedOrg` defaults to `PRO` and route-test org mocks carry
+  `plan: "PRO"`: an unstated plan reads as FREE and is refused one step before whatever the test
+  meant to reach — the `paymentMode` fixture lesson again. `dashboard.spec.ts` bootstraps a real
+  org, so it is the one walkthrough that runs on FREE, and asserts the seat refusal reaches the UI.
 
 ### Comp invites — a ticket nobody bought
 

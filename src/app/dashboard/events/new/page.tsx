@@ -3,6 +3,7 @@ import Link from "next/link";
 import { loadDashboard } from "@/components/dashboard/data";
 import { EventComposer } from "@/components/dashboard/event-composer";
 import { NoAccessPanel, ROLE_LABELS } from "@/components/dashboard/states";
+import { loadPlanUsage } from "@/lib/plans";
 
 export const metadata: Metadata = { title: "New event" };
 
@@ -53,6 +54,11 @@ export default async function NewEventPage() {
     );
   }
 
+  // Plan limits the composer can pre-empt. Counting live events needs the clock and the
+  // database, so it happens here rather than in the client component.
+  const usage = await loadPlanUsage(state.session.orgId);
+  const maxLive = usage.limits.maxLiveEvents;
+
   return (
     <div className="space-y-4">
       <h1 className="sr-only">New event</h1>
@@ -69,6 +75,11 @@ export default async function NewEventPage() {
         razorpayConnect={{
           configured: state.org.razorpayConnect.configured,
           connected: state.org.razorpayConnect.connected,
+        }}
+        plan={{
+          maxSeatsPerEvent: usage.limits.maxSeatsPerEvent,
+          liveEventsFull: maxLive !== null && usage.liveEvents >= maxLive,
+          razorpayConnect: usage.limits.razorpayConnect,
         }}
         {...defaultWindow()}
       />

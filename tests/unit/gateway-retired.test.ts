@@ -67,7 +67,13 @@ beforeEach(() => {
   h.eventCreate.mockResolvedValue({ id: "ev1", ticketTypes: [], _count: { ticketTypes: 0 } });
   h.orgUpdate.mockResolvedValue({ id: "org_A" });
   h.tierCount.mockResolvedValue(1);
-  h.orgFindUnique.mockResolvedValue({ defaultPaymentMode: "UPI_VPA", collectionVpa: "organizer@okhdfcbank" });
+  // `plan: "PRO"` is stated rather than inherited: without it the org reads as FREE, and the plan
+  // limits (src/lib/plan-limits.ts) refuse Razorpay Connect before the rail checks this file pins.
+  h.orgFindUnique.mockResolvedValue({
+    defaultPaymentMode: "UPI_VPA",
+    collectionVpa: "organizer@okhdfcbank",
+    plan: "PRO",
+  });
 });
 
 async function expectRetired(res: Response) {

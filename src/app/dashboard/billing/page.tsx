@@ -4,6 +4,7 @@ import { NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/s
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { SettlementList } from "@/components/dashboard/settlement-list";
 import { loadSettlements } from "@/lib/settlements";
+import { PLAN_LABELS, loadPlanUsage, type PlanUsage } from "@/lib/plans";
 
 export const metadata: Metadata = { title: "Billing" };
 
@@ -32,14 +33,19 @@ export default async function BillingPage() {
     );
   }
 
-  const settlements = await loadSettlements(state.session.orgId);
+  const [settlements, usage] = await Promise.all([
+    loadSettlements(state.session.orgId),
+    loadPlanUsage(state.session.orgId),
+  ]);
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Billing"
-        description="Platform fee status, and what has been paid out to you for older gateway events."
+        description="Your plan, platform fee status, and what has been paid out to you for older gateway events."
       />
+
+      <PlanCard usage={usage} />
 
       <Card>
         <CardHeader>
@@ -95,5 +101,60 @@ export default async function BillingPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/**
+ * The org's plan and how much of each limit is in use. Read-only: the plan is changed by the
+ * platform operator (`POST /api/admin/orgs/plan`), never from here — an OWNER-editable plan is a
+ * self-granted upgrade. Limits are enforced where an organizer configures (publish, tier
+ * capacity, question type, connecting Razorpay), so a live event is never cut off by this card's
+ * numbers.
+ */
+function PlanCard({ usage }: { usage: PlanUsage }) {
+  const { limits } = usage;
+  const unlimited = limits.maxLiveEvents === null && limits.maxSeatsPerEvent === null;
+  const rows: { label: string; value: string }[] = [
+    {
+      label: "Published events at a time",
+      value:
+        limits.maxLiveEvents === null
+          ? `Unlimited (${usage.liveEvents} live)`
+          : `${usage.liveEvents} of ${limits.maxLiveEvents}`,
+    },
+    {
+      label: "Seats per event",
+      value:
+        limits.maxSeatsPerEvent === null
+          ? "Unlimited"
+          : `Up to ${limits.maxSeatsPerEvent}, across all ticket types`,
+    },
+    { label: "File-upload questions", value: limits.fileQuestions ? "Included" : "Not included" },
+    {
+      label: "Your own Razorpay account",
+      value: limits.razorpayConnect ? "Included" : "Not included",
+    },
+  ];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Plan: {PLAN_LABELS[usage.plan]}</CardTitle>
+        <CardDescription>
+          {unlimited
+            ? "No limits apply to your organization."
+            : "Events already live keep selling whatever these limits say. To raise them, ask IntelliForge to move you to a larger plan."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <dl className="grid gap-4 text-sm sm:grid-cols-2">
+          {rows.map((r) => (
+            <div key={r.label}>
+              <dt className="text-muted-foreground">{r.label}</dt>
+              <dd>{r.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
   );
 }

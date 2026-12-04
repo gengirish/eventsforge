@@ -83,6 +83,10 @@ beforeEach(() => {
   configure();
   h.session.role = "OWNER";
   h.session.orgId = "org_A";
+  // The plan is stated, never inherited: an org row with no `plan` reads as FREE, which refuses
+  // Razorpay Connect (src/lib/plan-limits.ts) one step before every rail check this file exists
+  // to test. PRO is unlimited, so the plan check passes without touching anything else.
+  h.orgFindUnique.mockResolvedValue({ plan: "PRO" });
 });
 
 const SETTINGS = "https://app.example.test/dashboard/settings?razorpay=";
