@@ -30,6 +30,8 @@ let sourceId = ""; // IST, two tiers, a scoped question, a promo, an order, a PI
 let londonId = ""; // Europe/London, across the spring DST change
 let bareId = ""; // DRAFT, no tiers — the `?setup=tier` unresolved case
 let tieredDraftId = ""; // DRAFT, one tier — the `?setup=tier` resolved case
+let upiDraftId = ""; // DRAFT on UPI_VPA — must copy as UPI_VPA
+let connectDraftId = ""; // DRAFT on RAZORPAY_CONNECT — must copy as RAZORPAY_CONNECT
 let outsiderEventId = "";
 let tierAId = "";
 let tierBId = "";
@@ -110,6 +112,23 @@ test.beforeAll(async ({ baseURL }) => {
         status: "DRAFT",
         tiers: [{ name: "GA", pricePaise: 0, quantityTotal: 10 }],
       },
+      // The two live rails. Only GATEWAY is rewritten on copy (retired 2026-12-04); a copy that
+      // forced *every* rail to UPI_VPA would pass the UPI case, so the Connect case is the one
+      // that can tell "rewrite the retired rail" from "always UPI".
+      {
+        slug: "upi",
+        title: `Upi Draft ${TAG}`,
+        status: "DRAFT",
+        paymentMode: "UPI_VPA",
+        tiers: [{ name: "GA", pricePaise: 30_000, quantityTotal: 10 }],
+      },
+      {
+        slug: "connect",
+        title: `Connect Draft ${TAG}`,
+        status: "DRAFT",
+        paymentMode: "RAZORPAY_CONNECT",
+        tiers: [{ name: "GA", pricePaise: 30_000, quantityTotal: 10 }],
+      },
     ],
   });
   orgId = seeded.orgId;
@@ -118,6 +137,8 @@ test.beforeAll(async ({ baseURL }) => {
   londonId = seeded.eventIds.london;
   bareId = seeded.eventIds.bare;
   tieredDraftId = seeded.eventIds.tiered;
+  upiDraftId = seeded.eventIds.upi;
+  connectDraftId = seeded.eventIds.connect;
   scannerId = await seedAdmin({ tag: TAG, orgId, role: "SCANNER" });
 
   const tiers = await prisma.ticketType.findMany({
@@ -307,6 +328,11 @@ test("submitting copies configuration into a DRAFT and none of the history", asy
   expect(copy.startsAt.toISOString()).toBe("2027-01-17T04:00:00.000Z");
   expect(copy.slug).not.toBe(`${TAG}-src`);
 
+  // The source sells on the retired gateway (a straggler); a copy is a NEW event, and no new
+  // event may land on GATEWAY (`GATEWAY_RETIRED`, 2026-12-04). It lands on Direct UPI — as a
+  // DRAFT, so publishing it still has to clear the collection-VPA check.
+  expect(copy.paymentMode).toBe("UPI_VPA");
+
   // Tiers: same configuration, counters from zero.
   expect(copy.ticketTypes.map((t) => [t.name, t.pricePaise, t.quantityTotal])).toEqual([
     ["Adult", 50_000, 40],
@@ -352,6 +378,8 @@ test("submitting copies configuration into a DRAFT and none of the history", asy
     include: { promoCodes: true, ticketTypes: true },
   });
   expect(source.status).toBe("PUBLISHED");
+  // Duplicating must not migrate the straggler itself — it keeps selling where it was.
+  expect(source.paymentMode).toBe("GATEWAY");
   expect(source.promoCodes[0].active).toBe(true);
   expect(source.ticketTypes.find((t) => t.id === tierAId)!.quantitySold).toBe(3);
 });
@@ -399,6 +427,30 @@ test("an API refusal is shown verbatim and the dialog stays open", async ({ page
   await expect(dialog.getByRole("button", { name: "Duplicate event" })).toBeEnabled();
   await expect(dialog.getByLabel(labelled("Title"))).toBeEnabled();
   expect(await eventsInOrg()).toBe(before);
+});
+
+test("a copy keeps a live rail: UPI_VPA stays UPI_VPA, RAZORPAY_CONNECT stays RAZORPAY_CONNECT", async ({
+  request,
+}) => {
+  for (const [sourceEventId, rail] of [
+    [upiDraftId, "UPI_VPA"],
+    [connectDraftId, "RAZORPAY_CONNECT"],
+  ] as const) {
+    const title = `Rail copy ${rail} ${TAG}`;
+    const res = await request.post(`/api/events/${sourceEventId}/duplicate`, {
+      headers: identity(ownerId),
+      data: { startsAt: "2027-02-01T04:00:00.000Z", title },
+    });
+    expect(res.status(), await res.text()).toBe(201);
+
+    const copy = await db().event.findFirstOrThrow({
+      where: { orgId, title },
+      select: { id: true, paymentMode: true, status: true },
+    });
+    expect(copy.id).not.toBe(sourceEventId);
+    expect(copy.status).toBe("DRAFT");
+    expect(copy.paymentMode).toBe(rail);
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

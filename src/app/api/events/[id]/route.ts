@@ -139,24 +139,34 @@ export const PATCH = withApiErrors(
       if (activeTiers === 0) {
         return apiError("Add at least one ticket type before publishing", 409);
       }
-      // A UPI_VPA event whose organization has no usable collection VPA cannot take a single
-      // rupee once it is live — every checkout on it would fail at `createPendingOrder()`'s own
-      // `UPI_NOT_CONFIGURED` guard, or worse, render a payment page addressed to nobody if that
-      // guard were ever bypassed. This is a cross-table check (`Event.paymentMode` and
-      // `Organization.collectionVpa` live on different tables) and prisma/schema.prisma is
-      // explicit that it has to live here, in application code — Postgres has no cross-row
-      // CHECK short of a trigger, and a DRAFT event is allowed to have no VPA yet.
-      if (nextPaymentMode === "UPI_VPA") {
-        const org = await prisma.organization.findUnique({
-          where: { id: session.orgId },
-          select: { collectionVpa: true },
-        });
-        if (!isValidVpa(org?.collectionVpa ?? "")) {
-          return apiError(
-            "This event collects payment by direct UPI, but no collection UPI id is set. Add one under Settings before publishing.",
-            409
-          );
-        }
+    }
+
+    // A UPI_VPA event whose organization has no usable collection VPA cannot take a single
+    // rupee once it is live — every checkout on it would fail at `createPendingOrder()`'s own
+    // `UPI_NOT_CONFIGURED` guard, or worse, render a payment page addressed to nobody if that
+    // guard were ever bypassed. This is a cross-table check (`Event.paymentMode` and
+    // `Organization.collectionVpa` live on different tables) and prisma/schema.prisma is
+    // explicit that it has to live here, in application code — Postgres has no cross-row
+    // CHECK short of a trigger, and a DRAFT event is allowed to have no VPA yet.
+    //
+    // Checked whenever the event WILL BE live on UPI after this PATCH: publishing one, or moving
+    // an already-PUBLISHED one onto UPI. The second case used to be unchecked, and it is exactly
+    // what a gateway straggler's organizer is told to do (2026-12-04, GATEWAY_RETIRED) — so a
+    // live page could be switched onto a rail that refuses every paid cart.
+    const enteringUpiRail =
+      nextPaymentMode === "UPI_VPA" &&
+      (nextStatus ?? current.status) === "PUBLISHED" &&
+      (current.status !== "PUBLISHED" || current.paymentMode !== "UPI_VPA");
+    if (enteringUpiRail) {
+      const org = await prisma.organization.findUnique({
+        where: { id: session.orgId },
+        select: { collectionVpa: true },
+      });
+      if (!isValidVpa(org?.collectionVpa ?? "")) {
+        return apiError(
+          "This event collects payment by direct UPI, but no collection UPI id is set. Add one under Settings before publishing.",
+          409
+        );
       }
     }
 
