@@ -77,3 +77,23 @@ if (process.env.BLOB_READ_WRITE_TOKEN) {
     "[tests] Vercel Blob credentials stripped for this run. Tests never write a real blob."
   );
 }
+
+/**
+ * The same control, for Razorpay Connect (PLAN-RAZORPAY-CONNECT.md).
+ *
+ * These hold a live OAuth client secret, the partner webhook secret and the key that decrypts
+ * every organizer's stored Razorpay token. A test must never be able to reach the OAuth
+ * endpoints or decrypt a real token, and with them blank `isRazorpayOauthConfigured()` and
+ * `isSecretBoxConfigured()` read false, which is also the state CI's bare job runs in. Set to
+ * empty rather than deleted, the convention in this file; tests that need a value stub their own.
+ */
+for (const name of [
+  "RAZORPAY_OAUTH_CLIENT_ID",
+  "RAZORPAY_OAUTH_CLIENT_SECRET",
+  "RAZORPAY_OAUTH_MODE",
+  "RAZORPAY_PARTNER_WEBHOOK_SECRET",
+  "RAZORPAY_OAUTH_STATE_SECRET",
+  "PAYMENT_KEYS_ENCRYPTION_KEY",
+]) {
+  if (process.env[name]) process.env[name] = "";
+}

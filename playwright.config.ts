@@ -115,6 +115,24 @@ if (localEnv.BLOB_READ_WRITE_TOKEN) {
 }
 
 /**
+ * The same control, for Razorpay Connect (PLAN-RAZORPAY-CONNECT.md): the OAuth client secret,
+ * the partner webhook secret and the key that decrypts organizers' stored tokens. **Set to empty,
+ * not deleted**, for the reason spelled out above the Razorpay block. With them blank the Connect
+ * button stays hidden and every connected-rail path degrades to its unconfigured refusal, which
+ * is the branch the e2e specs assert.
+ */
+for (const name of [
+  "RAZORPAY_OAUTH_CLIENT_ID",
+  "RAZORPAY_OAUTH_CLIENT_SECRET",
+  "RAZORPAY_OAUTH_MODE",
+  "RAZORPAY_PARTNER_WEBHOOK_SECRET",
+  "RAZORPAY_OAUTH_STATE_SECRET",
+  "PAYMENT_KEYS_ENCRYPTION_KEY",
+]) {
+  if (localEnv[name]) localEnv[name] = "";
+}
+
+/**
  * The database, which is the one credential this file used to hand straight through.
  *
  * Razorpay, AgentMail and Blob are all withheld above. `DATABASE_URL` was not — and CLAUDE.md
