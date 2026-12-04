@@ -437,7 +437,7 @@ consequence to remember: **any script that sends email must be run with the prod
 origin explicitly set** —
 
 ```bash
-NEXT_PUBLIC_APP_URL="https://eventsforge.intelliforge.tech" npx dotenv -e .env.local -- tsx …
+NEXT_PUBLIC_APP_URL="https://eventsforge.app" npx dotenv -e .env.local -- tsx …
 ```
 
 ### 4.3 Secret rotation is supported but never exercised
