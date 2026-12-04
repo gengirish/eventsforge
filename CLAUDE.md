@@ -234,7 +234,7 @@ The handlers export `POST` for exactly this. Nothing about them changed:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
-  https://eventsforge.app/api/cron/reconcile-orders
+  https://www.eventsforge.app/api/cron/reconcile-orders
 ```
 
 #### Adding a schedule
