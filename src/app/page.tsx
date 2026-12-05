@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { loadUpcomingEvents } from "@/components/public/data";
 import { EventFeed } from "@/components/public/event-feed";
+import { HeroVisual } from "@/components/public/home/hero-visual";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
 import { CITIES } from "@/lib/constants";
@@ -51,7 +52,7 @@ export default async function Home() {
           milder version of. The measure is capped at ~14ch so the display face breaks into
           three heavy lines and reads as a poster rather than a paragraph.
         */}
-        <section className="relative grid gap-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-end">
+        <section className="relative grid gap-10 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] lg:items-center">
           {/* The parent site's signature: a soft violet bloom behind the headline. Purely
               atmospheric, so it is hidden from assistive tech and sits behind everything. */}
           <span aria-hidden="true" className="bloom -top-24 -left-16 size-[26rem]" />
@@ -87,6 +88,9 @@ export default async function Home() {
             </p>
           </div>
 
+          {/* The product, shown rather than described. Sample data, labelled as such. On a
+              phone it stacks under the buttons, because the grid collapses to one column. */}
+          <HeroVisual />
         </section>
 
         {/*

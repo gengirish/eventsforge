@@ -15,6 +15,12 @@ const browser = await chromium.launch(
 const report = {};
 for (const w of widths) {
   const page = await browser.newPage({ viewport: { width: w, height: w >= 1024 ? 800 : 844 } });
+  await page.addInitScript(() => {
+    window.__cls = 0;
+    new PerformanceObserver((l) => {
+      for (const e of l.getEntries()) if (!e.hadRecentInput) window.__cls += e.value;
+    }).observe({ type: "layout-shift", buffered: true });
+  });
   await page.goto(base + "/", { waitUntil: "networkidle" });
   await page.screenshot({ path: `${out}/${label}-${w}-fold.png` });
   await page.screenshot({ path: `${out}/${label}-${w}-full.png`, fullPage: true });
@@ -28,6 +34,8 @@ for (const w of widths) {
     const primaries = [...document.querySelectorAll('[data-variant="default"]')].filter(visible);
     const text = document.body.innerText;
     return {
+      cls: Number(window.__cls.toFixed(4)),
+      sampleLabel: /Sample ticket/i.test(document.body.innerText),
       overflowX: document.documentElement.scrollWidth - window.innerWidth,
       primaryTotal: primaries.length,
       primaryInFold: primaries.filter((e) => e.getBoundingClientRect().top < vh).length,
