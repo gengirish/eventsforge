@@ -10,7 +10,7 @@ import { Trust } from "@/components/public/home/trust";
 import { PricingStrip } from "@/components/public/home/pricing-strip";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
-import { PRIMARY_CTA } from "@/lib/constants";
+import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE, PRIMARY_CTA } from "@/lib/constants";
 import { helpSectionHref } from "@/lib/help/links";
 
 /**
@@ -42,6 +42,10 @@ export const metadata: Metadata = {
     description:
       "Conferences, workshops, marathons, treks and meetups across India. Free events stay free.",
     locale: "en_IN",
+    // Next replaces the whole `openGraph` object per route rather than merging, so the layout's
+    // default image never reached `/` — the homepage shipped with no og:image at all, and every
+    // WhatsApp/LinkedIn/Slack preview of the bare domain was imageless (found 05/12/2026).
+    images: [{ url: OG_DEFAULT_IMAGE, width: 2400, height: 1260, alt: OG_DEFAULT_ALT }], // actual pixels (scripts/build-og-image.mjs, 2×)
   },
 };
 

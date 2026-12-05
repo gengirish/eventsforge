@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { Wordmark } from "@/components/public/wordmark";
 import { PRIMARY_CTA } from "@/lib/constants";
 import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
@@ -31,9 +32,9 @@ export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) 
         */}
         <Link
           href="/"
-          className="rounded-[var(--radius-tight)] font-[family-name:var(--font-display)] text-base font-extrabold sm:text-lg tracking-[-0.02em] text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none"
+          className="rounded-[var(--radius-tight)] text-base sm:text-lg focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none"
         >
-          Events<span className="text-[var(--forge)]">Forge</span>
+          <Wordmark />
         </Link>
 
         {/*
@@ -128,8 +129,8 @@ export function PublicFooter() {
     <footer className="mt-24 border-t border-[var(--line)] bg-[var(--canvas)]">
       <div className="mx-auto flex max-w-[1200px] flex-col gap-6 px-5 py-8 sm:px-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="font-[family-name:var(--font-display)] text-lg font-extrabold tracking-[-0.02em] text-[var(--ink)]">
-            Events<span className="text-[var(--forge)]">Forge</span>
+          <p className="text-lg">
+            <Wordmark />
           </p>
           <p className="text-sm text-[var(--ink-muted)]">
             Ticketing and registrations for events in India.
