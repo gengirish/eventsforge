@@ -355,3 +355,46 @@ export const HOME_STEPS = [
   { n: "2", title: "Publish", body: "Your event gets its own page and link to share." },
   { n: "3", title: "Scan", body: "Set a door PIN and hand the scanner link to your volunteers." },
 ] as const;
+
+/** Trust facts. Each is true of every new event today (Direct UPI is the default rail). */
+export const HOME_TRUST = [
+  {
+    // when-you-get-paid.mdx: "You are already paid… it never passes through us at any point."
+    title: "Paid straight to you",
+    body: "On Direct UPI the buyer pays your own UPI ID. The money never passes through us, so there is no payout to wait for.",
+  },
+  {
+    // attendees/getting-a-refund.mdx ("the organizer… sets the refund policy and decides each
+    // request"); refunding-a-direct-upi-payment.mdx; refunds void the ticket (refunds.ts).
+    title: "Refunds on your terms",
+    body: "You set the refund policy and decide each request. A refunded ticket stops working at the door, and the refund is recorded against the order.",
+  },
+  {
+    // CLAUDE.md "Check-in" + "The PWA and the door scanner": HMAC-signed QR, scanner holds no
+    // signing secret, one check-in per ticket.
+    title: "Tickets that can't be copied in",
+    body: "Every ticket carries a signed QR. The scanner can only recognise tickets we issued, and each one gets in once.",
+  },
+] as const;
+
+/**
+ * **Facts the owner has not supplied yet.** `null` means "unknown": the slot renders a visible
+ * TODO in development and **nothing at all in production** (`TodoSlot`, asserted by
+ * `tests/unit/home-placeholders.test.ts`). Fill a value in and the real copy renders instead.
+ * Never fill one with a guess.
+ */
+export const HOME_PENDING: {
+  /** A support email or WhatsApp number shown on the homepage, e.g. "support@…". */
+  supportContact: string | null;
+  /** How GST / invoices are handled for organizers. Nothing in the repo states it. */
+  gstInvoices: string | null;
+  /** A real organizer quote, with attribution the organizer has approved. */
+  organizerQuote: { quote: string; name: string; event: string } | null;
+  /** The price of a plan above Free, as display text (e.g. "₹… per month"). */
+  paidPlanPrice: string | null;
+} = {
+  supportContact: null,
+  gstInvoices: null,
+  organizerQuote: null,
+  paidPlanPrice: null,
+};
