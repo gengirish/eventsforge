@@ -411,3 +411,10 @@ export const HOME_PRICING = {
   gateway: "No gateway charge on Direct UPI — buyers pay you directly",
   larger: "Bigger events: ask us to move you to a larger plan",
 } as const;
+
+/**
+ * The one organizer call to action, used verbatim everywhere on the public surface. "free" is
+ * honest because the Free plan exists and charges nothing (HOME_PRICING states its limits).
+ * Always `/sign-up`: the person clicking has no account yet.
+ */
+export const PRIMARY_CTA = { label: "Create your event, free", href: "/sign-up" } as const;

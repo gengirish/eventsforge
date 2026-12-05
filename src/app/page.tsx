@@ -8,7 +8,8 @@ import { Trust } from "@/components/public/home/trust";
 import { PricingStrip } from "@/components/public/home/pricing-strip";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
-import { CITIES } from "@/lib/constants";
+import { CITIES, PRIMARY_CTA } from "@/lib/constants";
+import { helpSectionHref } from "@/lib/help/links";
 
 /**
  * `/` — the landing page.
@@ -47,7 +48,7 @@ export default async function Home() {
   const events = await loadUpcomingEvents(12);
 
   return (
-    <PublicShell>
+    <PublicShell quietCta>
       <div className="space-y-16 sm:space-y-24">
         {/*
           The hero is asymmetric on purpose. A centred headline over two side-by-side CTAs is
@@ -78,13 +79,18 @@ export default async function Home() {
               action is aimed at somebody who has no account yet, so it should open the door they
               actually need.
             */}
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-3 pt-2">
               <Button asChild variant="default" size="lg">
-                <Link href="/sign-up">Create your account</Link>
+                <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
               </Button>
-              <Button asChild variant="outline" size="lg">
-                <Link href="/sign-in">Sign in</Link>
-              </Button>
+              {/* The one secondary action: show the door, which is the part of the product a
+                  competitor's form-plus-spreadsheet cannot do. A text link, not a second button. */}
+              <Link
+                href={helpSectionHref("door")}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-[var(--radius-tight)] font-semibold text-[var(--violet-text)] underline decoration-1 underline-offset-4 hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+              >
+                See how scanning works <span aria-hidden="true">→</span>
+              </Link>
             </div>
             <PricingStrip />
           </div>
@@ -159,7 +165,7 @@ export default async function Home() {
             {/* Same destination as the hero. Somebody who has read to the bottom of the page is
                 still, overwhelmingly, somebody without an account. */}
             <Button asChild variant="default" size="lg">
-              <Link href="/sign-up">Create your account</Link>
+              <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
             </Button>
           </div>
         </section>

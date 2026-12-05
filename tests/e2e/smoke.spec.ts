@@ -37,8 +37,12 @@ test("the landing page renders for an unauthenticated visitor", async ({ page })
    * removing the organizer's way in still does. `.first()` because the body renders the CTA twice,
    * above and below the fold.
    */
-  await expect(page.getByRole("link", { name: /create your account/i }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: "Get started" })).toBeVisible();
+  // 2026-12 redesign: one label for every organizer CTA, always /sign-up; "Sign in" once, as
+  // a header text link. Asserted by destination so a copy change alone does not break it.
+  const cta = page.getByRole("link", { name: /create your event, free/i }).first();
+  await expect(cta).toBeVisible();
+  await expect(cta).toHaveAttribute("href", "/sign-up");
+  await expect(page.locator('a[href="/sign-in"]:visible')).toHaveCount(1);
 });
 
 test("the landing page never advertises an empty marketplace", async ({ page }) => {

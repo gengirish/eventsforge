@@ -39,7 +39,7 @@ export default async function DashboardPage() {
         action={
           events.length > 0 ? (
             // The one accent on this screen. The primary button means "the action that creates
-            // something" across the product — it is "Create your account" on the landing page
+            // something" across the product — it is "Create your event, free" on the landing page
             // and this here, and nothing else on the dashboard competes for it.
             <Button asChild variant="default">
               <Link href="/dashboard/events/new">
