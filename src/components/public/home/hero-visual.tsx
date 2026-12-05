@@ -55,7 +55,7 @@ const QR_D = qrPath();
 
 const SAMPLE = {
   event: "Weekend Trek",
-  when: "SAT 14 FEB · 05:30 IST",
+  when: "SAT 14 FEB · 05:30",
   holder: "Sample attendee",
   tier: "General",
   code: "EF-SAMPLE-01",
@@ -64,7 +64,7 @@ const SAMPLE = {
 
 export function HeroVisual() {
   return (
-    <figure className="relative mx-auto w-full max-w-[22rem] sm:max-w-[26rem]">
+    <figure className="relative mx-auto w-full max-w-[20rem] sm:max-w-[26rem]">
       <figcaption className="mb-3 flex justify-center lg:justify-end">
         <span className="label-caps rounded-[var(--radius-pill)] border border-[var(--forge)]/50 bg-[var(--forge)]/10 px-3 py-1 text-[var(--forge)]">
           Sample ticket · illustrative data
@@ -74,10 +74,10 @@ export function HeroVisual() {
       <div
         role="img"
         aria-label={`Sample: a phone showing a ticket for "${SAMPLE.event}" with a QR code, and the door scanner showing "Let them in" for ${SAMPLE.holder}, ${SAMPLE.tier}, ${SAMPLE.code}. Offline, ${SAMPLE.onList} on the list.`}
-        className="relative h-[25rem] sm:h-[29rem]"
+        className="relative h-[21.5rem] sm:h-[29rem]"
       >
         {/* ── The phone with the ticket ─────────────────────────────────── */}
-        <div className="absolute top-0 right-0 w-[13.5rem] rounded-[2.25rem] border border-[var(--line-strong)] bg-[var(--surface-sunk)] p-2.5 shadow-[var(--shadow-lit)] sm:w-[15.5rem]">
+        <div className="absolute top-0 right-0 w-[11.75rem] rounded-[2rem] border border-[var(--line-strong)] bg-[var(--surface-sunk)] p-2.5 shadow-[var(--shadow-lit)] sm:w-[15.5rem] sm:rounded-[2.25rem]">
           <div className="overflow-hidden rounded-[1.75rem] bg-[var(--surface)]">
             <div className="mx-auto mt-2 h-1.5 w-14 rounded-full bg-[var(--line-strong)]" />
             <div className="space-y-3 px-4 pt-4 pb-5">
@@ -87,9 +87,7 @@ export function HeroVisual() {
                   {SAMPLE.event}
                 </p>
                 <p className="numeric mt-1 text-[11px] text-[var(--ink-muted)]">{SAMPLE.when}</p>
-                <p className="numeric mt-1 truncate text-[11px] text-[var(--ink-muted)]">
-                  {SAMPLE.holder} · {SAMPLE.tier}
-                </p>
+                <p className="numeric mt-1 truncate text-[11px] text-[var(--ink-muted)]">{SAMPLE.holder}</p>
               </div>
               <div className="rounded-[var(--radius-base)] bg-white p-3">
                 <svg
@@ -106,7 +104,7 @@ export function HeroVisual() {
         </div>
 
         {/* ── The scanner's verdict, overlapping the phone ─────────────── */}
-        <div className="absolute bottom-0 left-0 w-[12.5rem] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--canvas)] shadow-[var(--shadow-raised)] sm:w-[14.5rem]">
+        <div className="absolute bottom-0 left-0 w-[11.25rem] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--canvas)] shadow-[var(--shadow-raised)] sm:w-[14.5rem]">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-3 py-2">
             <div className="min-w-0">
               <p className="numeric truncate text-[11px] font-semibold">{SAMPLE.onList} on the list</p>

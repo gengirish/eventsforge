@@ -5,6 +5,7 @@ import { EventFeed } from "@/components/public/event-feed";
 import { HeroVisual } from "@/components/public/home/hero-visual";
 import { Outcomes } from "@/components/public/home/outcomes";
 import { Segments } from "@/components/public/home/segments";
+import { StickyCta } from "@/components/public/home/sticky-cta";
 import { Trust } from "@/components/public/home/trust";
 import { PricingStrip } from "@/components/public/home/pricing-strip";
 import { PublicShell } from "@/components/public/site-chrome";
@@ -56,12 +57,12 @@ export default async function Home() {
           milder version of. The measure is capped at ~14ch so the display face breaks into
           three heavy lines and reads as a poster rather than a paragraph.
         */}
-        <section className="relative grid gap-10 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] lg:items-center">
+        <section className="relative grid gap-x-10 gap-y-8 overflow-x-clip lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] lg:grid-rows-[auto_auto]">
           {/* The parent site's signature: a soft violet bloom behind the headline. Purely
               atmospheric, so it is hidden from assistive tech and sits behind everything. */}
           <span aria-hidden="true" className="bloom -top-24 -left-16 size-[26rem]" />
 
-          <div className="relative space-y-6">
+          <div className="relative space-y-5 sm:space-y-6 lg:col-start-1 lg:row-start-1 lg:self-end">
             <p className="label-caps text-[var(--ink-muted)]">Ticketing for India</p>
             <h1 className="max-w-[14ch] text-[clamp(2.5rem,8vw,4.25rem)] leading-[1.02] font-extrabold tracking-[-0.03em] text-balance">
               Sell tickets, scan at the door.
@@ -79,7 +80,7 @@ export default async function Home() {
               action is aimed at somebody who has no account yet, so it should open the door they
               actually need.
             */}
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-3 pt-2">
+            <div data-home-cta="hero" className="flex flex-wrap items-center gap-x-6 gap-y-3 pt-2">
               <Button asChild variant="default" size="lg">
                 <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
               </Button>
@@ -92,12 +93,19 @@ export default async function Home() {
                 See how scanning works <span aria-hidden="true">→</span>
               </Link>
             </div>
-            <PricingStrip />
           </div>
 
-          {/* The product, shown rather than described. Sample data, labelled as such. On a
-              phone it stacks under the buttons, because the grid collapses to one column. */}
-          <HeroVisual />
+          {/* The product, shown rather than described. Sample data, labelled as such.
+              Source order is text → visual → price, so on a phone the visual lands straight
+              under the CTA (inside the first screen) and the price follows it; from `lg` the
+              grid puts the price back under the CTA and the visual beside both. */}
+          <div className="lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-center">
+            <HeroVisual />
+          </div>
+
+          <div className="relative lg:col-start-1 lg:row-start-2 lg:self-start">
+            <PricingStrip />
+          </div>
         </section>
 
         {/* Directly under the hero: what it does, then how to start. */}
@@ -142,12 +150,14 @@ export default async function Home() {
             </p>
             {/* Same destination as the hero. Somebody who has read to the bottom of the page is
                 still, overwhelmingly, somebody without an account. */}
-            <Button asChild variant="default" size="lg">
+            <Button asChild variant="default" size="lg" data-home-cta="closing">
               <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
             </Button>
           </div>
         </section>
       </div>
+      {/* Phones only: the CTA follows the reader once the hero's has scrolled away. */}
+      <StickyCta />
     </PublicShell>
   );
 }
