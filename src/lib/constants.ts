@@ -1,4 +1,4 @@
-import type { EventCategory } from "@prisma/client";
+import type { EventCategory, FieldSemantic, FieldType } from "@prisma/client";
 
 /**
  * Shared, non-secret constants. BLUEPRINT.md §7: city list, category labels, and
@@ -418,3 +418,64 @@ export const HOME_PRICING = {
  * Always `/sign-up`: the person clicking has no account yet.
  */
 export const PRIMARY_CTA = { label: "Create your event, free", href: "/sign-up" } as const;
+
+/**
+ * Event-type cards. Every field is a real builder field: `type` is a Prisma `FieldType`, and a
+ * `semantic` is a built-in `FieldSemantic` whose label comes from `FIELD_SEMANTIC_LABELS`, so
+ * nothing here can name a field the builder cannot make. No FILE fields — the Free plan does
+ * not include them. Sources for the "why" lines: FieldScope PER_TICKET (answers per attendee),
+ * TicketType.minAgeYears measured at Event.startsAt (eligibility.test.ts),
+ * RegistrationField.optionLimits ("approximate"), the-attendee-list.mdx (CSV export).
+ */
+export type HomeSegmentField = { readonly type: FieldType } & (
+  | { readonly semantic: FieldSemantic; readonly label?: never }
+  | { readonly label: string; readonly semantic?: never }
+);
+
+export const HOME_SEGMENTS: readonly {
+  readonly key: string;
+  readonly title: string;
+  readonly why: string;
+  readonly fields: readonly HomeSegmentField[];
+}[] = [
+  {
+    key: "treks",
+    title: "Treks",
+    why: "Emergency details for every trekker on the booking, not just the person who paid.",
+    fields: [
+      { semantic: "EMERGENCY_CONTACT_NAME", type: "TEXT" },
+      { semantic: "EMERGENCY_CONTACT_PHONE", type: "PHONE" },
+      { semantic: "BLOOD_GROUP", type: "SELECT" },
+    ],
+  },
+  {
+    key: "marathons",
+    title: "Marathons",
+    why: "Age limits per race category, checked against date of birth on race day, and T-shirt sizes with approximate caps.",
+    fields: [
+      { semantic: "TSHIRT_SIZE", type: "SELECT" },
+      { semantic: "DATE_OF_BIRTH", type: "DATE" },
+      { semantic: "EMERGENCY_CONTACT_PHONE", type: "PHONE" },
+    ],
+  },
+  {
+    key: "conferences",
+    title: "Conferences",
+    why: "Know who is in the room and order the right lunches, with every answer in the attendee CSV.",
+    fields: [
+      { label: "Company", type: "TEXT" },
+      { label: "Role", type: "TEXT" },
+      { label: "Dietary preference", type: "SELECT" },
+    ],
+  },
+  {
+    key: "workshops",
+    title: "Workshops",
+    why: "Pitch the session at the right level before anyone walks in.",
+    fields: [
+      { label: "Experience level", type: "SELECT" },
+      { label: "What do you hope to learn?", type: "TEXTAREA" },
+      { label: "Bringing a laptop?", type: "CHECKBOX" },
+    ],
+  },
+];

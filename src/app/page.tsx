@@ -4,6 +4,7 @@ import { loadUpcomingEvents } from "@/components/public/data";
 import { EventFeed } from "@/components/public/event-feed";
 import { HeroVisual } from "@/components/public/home/hero-visual";
 import { Outcomes } from "@/components/public/home/outcomes";
+import { Segments } from "@/components/public/home/segments";
 import { Trust } from "@/components/public/home/trust";
 import { PricingStrip } from "@/components/public/home/pricing-strip";
 import { PublicShell } from "@/components/public/site-chrome";
@@ -101,6 +102,8 @@ export default async function Home() {
 
         {/* Directly under the hero: what it does, then how to start. */}
         <Outcomes />
+
+        <Segments />
 
         <Trust />
 
