@@ -5,6 +5,7 @@ import { EventFeed } from "@/components/public/event-feed";
 import { HeroVisual } from "@/components/public/home/hero-visual";
 import { Outcomes } from "@/components/public/home/outcomes";
 import { Trust } from "@/components/public/home/trust";
+import { PricingStrip } from "@/components/public/home/pricing-strip";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
 import { CITIES } from "@/lib/constants";
@@ -85,9 +86,7 @@ export default async function Home() {
                 <Link href="/sign-in">Sign in</Link>
               </Button>
             </div>
-            <p className="text-sm text-[var(--ink-muted)]">
-              No setup fee · ₹0 on free tickets · nothing to install
-            </p>
+            <PricingStrip />
           </div>
 
           {/* The product, shown rather than described. Sample data, labelled as such. On a

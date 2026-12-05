@@ -398,3 +398,16 @@ export const HOME_PENDING: {
   organizerQuote: null,
   paidPlanPrice: null,
 };
+
+/**
+ * The one pricing statement on the homepage. Sources: choosing-how-buyers-pay.mdx ("No platform
+ * fee is charged on either rail"; Direct UPI "nobody takes a cut"); plan-limits.ts PLAN_LIMITS
+ * .FREE and ticket-types-and-capacity.mdx "On the Free plan" (1 live event, 100 seats/event).
+ * The Free limits are derived from PLAN_LIMITS at render, never retyped here.
+ */
+export const HOME_PRICING = {
+  platformFee: "₹0",
+  platformFeeLabel: "platform fee per ticket",
+  gateway: "No gateway charge on Direct UPI — buyers pay you directly",
+  larger: "Bigger events: ask us to move you to a larger plan",
+} as const;
