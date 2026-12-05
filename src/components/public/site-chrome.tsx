@@ -65,6 +65,19 @@ export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) 
           bottom CTA does that job. Every other public page keeps it primary.
         */}
         <nav aria-label="Account" className="flex items-center gap-3 sm:gap-5">
+          {/*
+            The attendee's way in. Attendees have no accounts (CLAUDE.md "Auth boundaries"), so
+            this goes to the help track that tells them where their ticket is — muted text, so
+            it never competes with the organizer CTA. Always shown on the homepage (whose phone
+            header has room, the CTA being hidden there); from `sm` up elsewhere, with the
+            footer link covering phones.
+          */}
+          <Link
+            href={helpSectionHref("attendees")}
+            className={`${quietCta ? "inline-flex" : "hidden sm:inline-flex"} min-h-11 items-center rounded-[var(--radius-tight)] text-sm text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none`}
+          >
+            Got a ticket?
+          </Link>
           <Link
             href="/sign-in"
             className="inline-flex min-h-11 items-center rounded-[var(--radius-tight)] text-sm font-semibold text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
@@ -104,7 +117,8 @@ const FOOTER_LINKS = [
   { href: HELP_ROOT, label: "Help centre" },
   ...HELP_SECTIONS.map((s) => ({
     href: helpSectionHref(s.id),
-    label: s.label,
+    // The attendee entry is phrased as the question an attendee actually arrives with.
+    label: s.id === "attendees" ? "Got a ticket?" : s.label,
   })),
   { href: "/scan", label: "Door scanner" },
 ] as const;
