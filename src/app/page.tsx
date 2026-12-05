@@ -138,19 +138,29 @@ export default async function Home() {
           nothing to invert *to* — so it lifts instead, using level 3 elevation and a violet
           bloom. This is the one lit surface on the page (DESIGN.md §6).
         */}
-        <section className="surface-lit relative overflow-hidden rounded-[var(--radius-xl)] px-6 py-12 sm:px-12 sm:py-16">
+        <section
+          aria-labelledby="closing"
+          className="surface-lit relative overflow-hidden rounded-[var(--radius-xl)] px-6 py-9 sm:px-10 sm:py-10"
+        >
           <span aria-hidden="true" className="bloom -top-32 -right-24 size-[30rem]" />
-          <div className="relative max-w-[46ch] space-y-5">
-            <h2 className="text-[clamp(1.75rem,4vw,2.5rem)] leading-[1.1] tracking-[-0.02em] text-balance">
-              Running something? Put it on sale today.
-            </h2>
-            <p className="text-[var(--ink-muted)]">
-              Create an event, add your tiers, publish. Payments settle to your account and
-              every ticket carries a signed QR your staff can scan offline.
-            </p>
-            {/* Same destination as the hero. Somebody who has read to the bottom of the page is
-                still, overwhelmingly, somebody without an account. */}
-            <Button asChild variant="default" size="lg" data-home-cta="closing">
+          {/* Compact on purpose (2026-12): heading and CTA side by side from `lg`, so the card
+              no longer carries a half-width block of empty space. */}
+          <div className="relative flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+            <div className="max-w-[52ch] space-y-3">
+              <h2
+                id="closing"
+                className="text-[clamp(1.6rem,3.5vw,2.25rem)] leading-[1.1] tracking-[-0.02em] text-balance"
+              >
+                Running something? Put it on sale today.
+              </h2>
+              {/* Sources: create-and-publish-an-event.mdx; when-you-get-paid.mdx (UPI pays the
+                  organizer directly); download-the-list-and-scan-offline.mdx. */}
+              <p className="text-[var(--ink-muted)]">
+                Create an event, add your ticket types, publish. Buyers pay you directly, and
+                every ticket carries a signed QR your volunteers can scan offline.
+              </p>
+            </div>
+            <Button asChild variant="default" size="lg" data-home-cta="closing" className="self-start lg:self-auto">
               <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
             </Button>
           </div>
