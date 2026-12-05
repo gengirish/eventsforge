@@ -4,7 +4,7 @@ import { loadUpcomingEvents } from "@/components/public/data";
 import { EventFeed } from "@/components/public/event-feed";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
-import { CATEGORIES, CITIES } from "@/lib/constants";
+import { CITIES } from "@/lib/constants";
 
 /**
  * `/` — the landing page.
@@ -87,41 +87,22 @@ export default async function Home() {
             </p>
           </div>
 
-          {/*
-            The proof block. Three numbers in JetBrains Mono, and the one place amber appears
-            on this page besides the wordmark — DESIGN.md §2 caps the signature at one use per
-            screen, and a real number is worth more than a decorative accent.
-
-            Nothing is aria-hidden: these are real claims and a screen reader should read them.
-          */}
-          <dl className="relative grid grid-cols-3 gap-px overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--line)] shadow-[var(--shadow-raised)]">
-            {[
-              // Every one of these is derived from something real — the city list, the
-              // category enum, and the feed that is rendered directly below. A hero stat
-              // nobody can check is the kind of copy that quietly becomes false.
-              { k: String(CITIES.length), l: "cities" },
-              { k: String(CATEGORIES.length), l: "categories" },
-              { k: String(events.length), l: "on sale now" },
-            ].map((stat) => (
-              <div key={stat.l} className="bg-[var(--surface)] px-4 py-6 text-center">
-                <dt className="sr-only">{stat.l}</dt>
-                <dd>
-                  <span className="numeric block text-[32px] leading-none font-bold text-[var(--forge)]">
-                    {stat.k}
-                  </span>
-                  <span className="label-caps mt-2 block text-[var(--ink-muted)]">{stat.l}</span>
-                </dd>
-              </div>
-            ))}
-          </dl>
         </section>
 
-        <section aria-labelledby="upcoming" className="space-y-6">
-          <h2 id="upcoming" className="text-[26px] tracking-[-0.02em]">
-            Upcoming events
-          </h2>
-          <EventFeed events={events} />
-        </section>
+        {/*
+          Rendered only when something is actually on sale. An empty marketplace grid — or a
+          "0 on sale now" counter — tells a first-time organizer nobody uses this, which is the
+          opposite of what the page is for. The empty state still lives in `EventFeed` for the
+          surfaces that need it; the homepage simply never reaches it.
+        */}
+        {events.length > 0 ? (
+          <section aria-labelledby="upcoming" className="space-y-6">
+            <h2 id="upcoming" className="text-[26px] tracking-[-0.02em]">
+              On sale now
+            </h2>
+            <EventFeed events={events} />
+          </section>
+        ) : null}
 
         <section aria-labelledby="cities" className="space-y-4">
           <h2 id="cities" className="text-[26px] tracking-[-0.02em]">

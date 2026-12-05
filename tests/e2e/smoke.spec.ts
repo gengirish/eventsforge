@@ -41,23 +41,17 @@ test("the landing page renders for an unauthenticated visitor", async ({ page })
   await expect(page.getByRole("link", { name: "Get started" })).toBeVisible();
 });
 
-test("the landing page states its empty case rather than rendering a blank grid", async ({
-  page,
-}) => {
+test("the landing page never advertises an empty marketplace", async ({ page }) => {
   await page.goto("/");
 
-  const upcoming = page.getByRole("region", { name: "Upcoming events" });
-  await expect(upcoming).toBeVisible();
+  // The homepage is aimed at organizers. With nothing on sale it renders no events section, no
+  // empty-state sentence and no zero counter — each of those reads as "nobody uses this". When
+  // something is on sale the section appears and every card links to an event page.
+  await expect(page.getByText("No events are on sale right now")).toHaveCount(0);
+  await expect(page.getByText(/\b0\s+on sale now/i)).toHaveCount(0);
 
-  // Either there are events on sale or there is a sentence explaining that there are not.
-  // A section that renders neither is the failure this catches — and it is the state a fresh
-  // database is actually in, so it has to be a designed state rather than an accident.
-  const cards = upcoming.getByRole("link");
-  const emptyState = upcoming.getByText("No events are on sale right now. Check back shortly.");
-
-  if ((await cards.count()) === 0) {
-    await expect(emptyState).toBeVisible();
-  } else {
-    await expect(emptyState).toBeHidden();
+  const onSale = page.getByRole("region", { name: "On sale now" });
+  if ((await onSale.count()) > 0) {
+    await expect(onSale.locator('a[href^="/e/"]').first()).toBeVisible();
   }
 });
