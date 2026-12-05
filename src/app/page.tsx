@@ -3,6 +3,7 @@ import Link from "next/link";
 import { loadUpcomingEvents } from "@/components/public/data";
 import { EventFeed } from "@/components/public/event-feed";
 import { HeroVisual } from "@/components/public/home/hero-visual";
+import { Outcomes } from "@/components/public/home/outcomes";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
 import { CITIES } from "@/lib/constants";
@@ -92,6 +93,9 @@ export default async function Home() {
               phone it stacks under the buttons, because the grid collapses to one column. */}
           <HeroVisual />
         </section>
+
+        {/* Directly under the hero: what it does, then how to start. */}
+        <Outcomes />
 
         {/*
           Rendered only when something is actually on sale. An empty marketplace grid — or a

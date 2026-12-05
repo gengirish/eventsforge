@@ -283,3 +283,75 @@ export const RAZORPAY_CONNECT_LABELS = {
   notConnected:
     "Connect your Razorpay account in Settings to publish on this rail (owners only).",
 } as const;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Homepage copy — `src/app/page.tsx` and `src/components/public/home/*`
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// **Every claim below names its source.** The homepage is the most-read surface we have and the
+// one with no reviewer between a sentence and a prospect, so a line that cannot point at the
+// file that makes it true does not ship. When a source changes, grep this block.
+//
+// Things deliberately NOT claimed (2026-12-05): Razorpay / card payments on new events (the
+// Connect rail is built but has not carried a real payment — CLAUDE.md "The third rail"), GST
+// or invoices (nothing in the repo), payout timing beyond "it is already yours" on UPI, and any
+// customer, count or testimonial.
+
+/** A help article id, e.g. `"organizers/promo-codes"`. Resolved to an href by `helpHref()`. */
+type HelpId = import("@/lib/help/registry").HelpArticleId;
+
+export type HomeOutcome = {
+  readonly key: "sell" | "register" | "scan";
+  readonly eyebrow: string;
+  readonly title: string;
+  readonly body: string;
+  readonly points: readonly string[];
+  readonly help: HelpId;
+  readonly helpLabel: string;
+};
+
+export const HOME_OUTCOMES: readonly HomeOutcome[] = [
+  {
+    key: "sell",
+    eyebrow: "Sell",
+    title: "Free and paid tickets, one page",
+    // prisma TicketType.pricePaise/quantityTotal/salesStartAt/salesEndAt; promo-codes.mdx;
+    // getting-paid-to-your-upi-id.mdx + verifying-a-upi-payment.mdx (buyer → organizer VPA,
+    // organizer approves); markOrderPaid reason FREE (₹0 skips payment).
+    body: "Set up ticket types with their own price, capacity and sales window. Buyers pay by UPI straight to your own UPI ID, and you confirm each payment.",
+    points: ["Free tickets skip payment entirely", "Promo codes with usage caps", "Your money never passes through us"],
+    help: "organizers/ticket-types-and-capacity",
+    helpLabel: "Ticket types and capacity",
+  },
+  {
+    key: "register",
+    eyebrow: "Register",
+    title: "Ask exactly what you need",
+    // prisma FieldType (TEXT…FILE), FieldScope PER_ORDER/PER_TICKET; registration-questions.mdx;
+    // the-attendee-list.mdx (CSV export).
+    body: "Add your own registration questions — short answers, choices, dates, phone numbers, checkboxes — once per order or for every ticket.",
+    points: ["Answers per attendee, not just per buyer", "Export the attendee list as CSV", "Questions can be required or optional"],
+    help: "organizers/registration-questions",
+    helpLabel: "Registration questions",
+  },
+  {
+    key: "scan",
+    eyebrow: "Scan",
+    title: "Check people in from any phone",
+    // install-the-scanner-and-sign-in.mdx ("nothing to download from an app store and no
+    // EventsForge account"); download-the-list-and-scan-offline.mdx; check-in conditional
+    // UPDATE (CLAUDE.md "Check-in") → duplicate scans are refused with when/by whom.
+    body: "Volunteers open the scanner in their phone's browser with a door PIN. Download the list once and it keeps scanning without signal, then syncs.",
+    points: ["Nothing to install, no staff accounts", "Works offline at the venue", "Second scan of a ticket is caught"],
+    help: "door/download-the-list-and-scan-offline",
+    helpLabel: "Scanning offline",
+  },
+];
+
+/** "Create, publish, scan". Sources: create-and-publish-an-event.mdx (event + first ticket
+ *  type on one screen; draft or publish), setting-the-door-pin.mdx. */
+export const HOME_STEPS = [
+  { n: "1", title: "Create", body: "Name the event and its first ticket type on one screen." },
+  { n: "2", title: "Publish", body: "Your event gets its own page and link to share." },
+  { n: "3", title: "Scan", body: "Set a door PIN and hand the scanner link to your volunteers." },
+] as const;
