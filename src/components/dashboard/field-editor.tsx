@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { FIELD_SEMANTIC_LABELS, FIELD_TYPE_LABELS } from "@/lib/field-type-labels";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronUp, ClipboardList, Plus, X } from "lucide-react";
 import { toast } from "sonner";
@@ -54,32 +55,23 @@ import {
  *    definition, and the entire value of a preview is that it shows what the buyer will see.
  */
 
-const TYPE_LABELS: Record<FieldType, string> = {
-  TEXT: "Short text",
-  TEXTAREA: "Long text",
-  EMAIL: "Email address",
-  PHONE: "Phone number",
-  NUMBER: "Number",
-  SELECT: "Choose one",
-  MULTISELECT: "Choose several",
-  CHECKBOX: "Tick box",
-  DATE: "Date",
-  FILE: "File upload",
-};
+const TYPE_LABELS = FIELD_TYPE_LABELS;
 
 /**
  * Only one live field per event may hold each of these, so a duplicate is refused by
  * `RegistrationField_one_live_semantic_per_event` and named by the route. Ordered by how often
  * an event actually needs one.
  */
-const SEMANTIC_OPTIONS: [FieldSemantic, string][] = [
-  ["DATE_OF_BIRTH", "Date of birth"],
-  ["TSHIRT_SIZE", "T-shirt size"],
-  ["GENDER", "Gender"],
-  ["BLOOD_GROUP", "Blood group"],
-  ["EMERGENCY_CONTACT_NAME", "Emergency contact name"],
-  ["EMERGENCY_CONTACT_PHONE", "Emergency contact phone"],
-];
+const SEMANTIC_OPTIONS: [FieldSemantic, string][] = (
+  [
+    "DATE_OF_BIRTH",
+    "TSHIRT_SIZE",
+    "GENDER",
+    "BLOOD_GROUP",
+    "EMERGENCY_CONTACT_NAME",
+    "EMERGENCY_CONTACT_PHONE",
+  ] as const
+).map((k) => [k, FIELD_SEMANTIC_LABELS[k]]);
 
 const TYPE_ORDER: FieldType[] = [
   "TEXT",

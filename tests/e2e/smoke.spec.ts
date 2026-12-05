@@ -3,12 +3,9 @@ import { expect, test } from "@playwright/test";
 /**
  * The landing page, for a visitor with no session, no ticket and no reason to trust us yet.
  *
- * Previously this asserted `getByRole("link", { name: "Bengaluru" })`, which could never have
- * passed: `src/app/page.tsx` renders the city list as plain `<li>` chips, with a note that
- * browsing by city arrives with the discovery release. The workflow only ever triggered on a
- * branch that does not exist, so nothing ran to say so. Asserting the page as it is — text,
- * not a link — is also what makes this fail honestly on the day `/[city]` ships and the chips
- * become links.
+ * The 2026-12 redesign removed the city list: the homepage is organizer-first, and a list of
+ * cities nobody can browse promised a marketplace that does not exist yet. When `/[city]` ships,
+ * this spec is the one to update.
  */
 
 test("the landing page renders for an unauthenticated visitor", async ({ page }) => {
@@ -19,11 +16,10 @@ test("the landing page renders for an unauthenticated visitor", async ({ page })
 
   await expect(page.getByRole("heading", { name: /sell tickets/i })).toBeVisible();
 
-  // Cities are advertised but not yet browsable. Both halves are asserted so that shipping
-  // discovery has to update this test rather than silently satisfying it.
-  const cities = page.getByRole("region", { name: "Cities we cover" });
-  await expect(cities.getByText("Bengaluru")).toBeVisible();
-  await expect(cities.getByRole("link", { name: "Bengaluru" })).toHaveCount(0);
+  // 2026-12 redesign: the homepage is organizer-first. The city list and its "discovery
+  // release" promise are gone until `/[city]` exists; assert they stay gone.
+  await expect(page.getByText(/discovery release/i)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Cities we cover" })).toHaveCount(0);
 
   /*
    * The organizer entry point. This asserted a single `/publish your event/i` link until
@@ -37,27 +33,25 @@ test("the landing page renders for an unauthenticated visitor", async ({ page })
    * removing the organizer's way in still does. `.first()` because the body renders the CTA twice,
    * above and below the fold.
    */
-  await expect(page.getByRole("link", { name: /create your account/i }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: "Get started" })).toBeVisible();
+  // 2026-12 redesign: one label for every organizer CTA, always /sign-up; "Sign in" once, as
+  // a header text link. Asserted by destination so a copy change alone does not break it.
+  const cta = page.getByRole("link", { name: /create your event, free/i }).first();
+  await expect(cta).toBeVisible();
+  await expect(cta).toHaveAttribute("href", "/sign-up");
+  await expect(page.locator('a[href="/sign-in"]:visible')).toHaveCount(1);
 });
 
-test("the landing page states its empty case rather than rendering a blank grid", async ({
-  page,
-}) => {
+test("the landing page never advertises an empty marketplace", async ({ page }) => {
   await page.goto("/");
 
-  const upcoming = page.getByRole("region", { name: "Upcoming events" });
-  await expect(upcoming).toBeVisible();
+  // The homepage is aimed at organizers. With nothing on sale it renders no events section, no
+  // empty-state sentence and no zero counter — each of those reads as "nobody uses this". When
+  // something is on sale the section appears and every card links to an event page.
+  await expect(page.getByText("No events are on sale right now")).toHaveCount(0);
+  await expect(page.getByText(/\b0\s+on sale now/i)).toHaveCount(0);
 
-  // Either there are events on sale or there is a sentence explaining that there are not.
-  // A section that renders neither is the failure this catches — and it is the state a fresh
-  // database is actually in, so it has to be a designed state rather than an accident.
-  const cards = upcoming.getByRole("link");
-  const emptyState = upcoming.getByText("No events are on sale right now. Check back shortly.");
-
-  if ((await cards.count()) === 0) {
-    await expect(emptyState).toBeVisible();
-  } else {
-    await expect(emptyState).toBeHidden();
+  const onSale = page.getByRole("region", { name: "On sale now" });
+  if ((await onSale.count()) > 0) {
+    await expect(onSale.locator('a[href^="/e/"]').first()).toBeVisible();
   }
 });

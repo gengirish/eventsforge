@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { Wordmark } from "@/components/public/wordmark";
+import { PRIMARY_CTA } from "@/lib/constants";
 import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
 /**
@@ -18,10 +20,10 @@ import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
  * dissolve into the page; the heavy rule is what makes the top of the document feel printed.
  */
 
-export function PublicHeader() {
+export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) {
   return (
     <header className="border-b border-[var(--line)] bg-[var(--canvas)]">
-      <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-4 px-5 py-4 sm:px-8">
+      <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 sm:gap-4 sm:px-8 sm:py-4">
         {/*
           The wordmark, built the way intelliforge.tech builds theirs: one word, the second
           half in the amber `--forge` token. That single colour break is the parent brand's
@@ -30,13 +32,13 @@ export function PublicHeader() {
         */}
         <Link
           href="/"
-          className="rounded-[var(--radius-tight)] font-[family-name:var(--font-display)] text-lg font-extrabold tracking-[-0.02em] text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none"
+          className="rounded-[var(--radius-tight)] text-base sm:text-lg focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--canvas)] focus-visible:outline-none"
         >
-          Events<span className="text-[var(--forge)]">Forge</span>
+          <Wordmark />
         </Link>
 
         {/*
-          Sign in and Get started, rendered **unconditionally** — this header does not read auth
+          Sign in and the organizer CTA, rendered **unconditionally** — this header does not read auth
           state, and that is deliberate.
           
           `/`, `/e/[slug]`, `/o/[orgSlug]` and every `/help` page are statically generated or ISR.
@@ -54,12 +56,42 @@ export function PublicHeader() {
           affordance on the entire public site, it did not say what it would do, and it offered a
           returning organizer and a first-time one exactly the same door.
         */}
-        <nav aria-label="Account" className="flex items-center gap-2 sm:gap-3">
-          <Button asChild variant="ghost" size="sm" className="sm:h-11 sm:px-4 sm:text-sm">
-            <Link href="/sign-in">Sign in</Link>
-          </Button>
-          <Button asChild variant="default" size="sm" className="sm:h-11 sm:px-5 sm:text-sm">
-            <Link href="/sign-up">Get started</Link>
+        {/*
+          2026-12 homepage redesign: "Sign in" is a plain text link (it appears once, here), and
+          the one organizer CTA carries the same label as every other CTA (`PRIMARY_CTA`).
+
+          `quietCta` is set by the homepage only. There the hero already carries the primary
+          button, and two gradient buttons in one viewport compete — so the header's copy of
+          the CTA steps down to an outline, and hides on phones, where the homepage's sticky
+          bottom CTA does that job. Every other public page keeps it primary.
+        */}
+        <nav aria-label="Account" className="flex items-center gap-3 sm:gap-5">
+          {/*
+            The attendee's way in. Attendees have no accounts (CLAUDE.md "Auth boundaries"), so
+            this goes to the help track that tells them where their ticket is — muted text, so
+            it never competes with the organizer CTA. Always shown on the homepage (whose phone
+            header has room, the CTA being hidden there); from `sm` up elsewhere, with the
+            footer link covering phones.
+          */}
+          <Link
+            href={helpSectionHref("attendees")}
+            className={`${quietCta ? "inline-flex" : "hidden sm:inline-flex"} min-h-11 items-center rounded-[var(--radius-tight)] text-sm text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none`}
+          >
+            Got a ticket?
+          </Link>
+          <Link
+            href="/sign-in"
+            className="inline-flex min-h-11 items-center rounded-[var(--radius-tight)] text-sm font-semibold text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+          >
+            Sign in
+          </Link>
+          <Button
+            asChild
+            variant={quietCta ? "outline" : "default"}
+            size="sm"
+            className={`${quietCta ? "hidden sm:inline-flex " : ""}h-11 px-3 text-[13px] sm:px-4 sm:text-sm`}
+          >
+            <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
           </Button>
         </nav>
       </div>
@@ -86,7 +118,8 @@ const FOOTER_LINKS = [
   { href: HELP_ROOT, label: "Help centre" },
   ...HELP_SECTIONS.map((s) => ({
     href: helpSectionHref(s.id),
-    label: s.label,
+    // The attendee entry is phrased as the question an attendee actually arrives with.
+    label: s.id === "attendees" ? "Got a ticket?" : s.label,
   })),
   { href: "/scan", label: "Door scanner" },
 ] as const;
@@ -96,8 +129,8 @@ export function PublicFooter() {
     <footer className="mt-24 border-t border-[var(--line)] bg-[var(--canvas)]">
       <div className="mx-auto flex max-w-[1200px] flex-col gap-6 px-5 py-8 sm:px-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="font-[family-name:var(--font-display)] text-lg font-extrabold tracking-[-0.02em] text-[var(--ink)]">
-            Events<span className="text-[var(--forge)]">Forge</span>
+          <p className="text-lg">
+            <Wordmark />
           </p>
           <p className="text-sm text-[var(--ink-muted)]">
             Ticketing and registrations for events in India.
@@ -128,7 +161,13 @@ export function PublicFooter() {
  * screen-reader users navigating by landmark end up inside the content to reach the
  * navigation. Every other public page keeps using `PublicShell` below, unchanged.
  */
-export function PublicChrome({ children }: { children: ReactNode }) {
+export function PublicChrome({
+  children,
+  quietCta = false,
+}: {
+  children: ReactNode;
+  quietCta?: boolean;
+}) {
   return (
     <div className="flex min-h-dvh flex-col bg-[var(--canvas)]">
       <a
@@ -137,7 +176,7 @@ export function PublicChrome({ children }: { children: ReactNode }) {
       >
         Skip to content
       </a>
-      <PublicHeader />
+      <PublicHeader quietCta={quietCta} />
       {children}
       <PublicFooter />
     </div>
@@ -148,12 +187,15 @@ export function PublicChrome({ children }: { children: ReactNode }) {
 export function PublicShell({
   children,
   width = "max-w-[1200px]",
+  quietCta = false,
 }: {
   children: ReactNode;
   width?: string;
+  /** Homepage only — see `PublicHeader`. */
+  quietCta?: boolean;
 }) {
   return (
-    <PublicChrome>
+    <PublicChrome quietCta={quietCta}>
       <main id="main" className={`mx-auto w-full flex-1 px-5 py-10 sm:px-8 sm:py-16 ${width}`}>
         {children}
       </main>

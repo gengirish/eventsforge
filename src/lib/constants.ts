@@ -1,4 +1,4 @@
-import type { EventCategory } from "@prisma/client";
+import type { EventCategory, FieldSemantic, FieldType } from "@prisma/client";
 
 /**
  * Shared, non-secret constants. BLUEPRINT.md §7: city list, category labels, and
@@ -283,3 +283,199 @@ export const RAZORPAY_CONNECT_LABELS = {
   notConnected:
     "Connect your Razorpay account in Settings to publish on this rail (owners only).",
 } as const;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Homepage copy — `src/app/page.tsx` and `src/components/public/home/*`
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// **Every claim below names its source.** The homepage is the most-read surface we have and the
+// one with no reviewer between a sentence and a prospect, so a line that cannot point at the
+// file that makes it true does not ship. When a source changes, grep this block.
+//
+// Things deliberately NOT claimed (2026-12-05): Razorpay / card payments on new events (the
+// Connect rail is built but has not carried a real payment — CLAUDE.md "The third rail"), GST
+// or invoices (nothing in the repo), payout timing beyond "it is already yours" on UPI, and any
+// customer, count or testimonial.
+
+/** A help article id, e.g. `"organizers/promo-codes"`. Resolved to an href by `helpHref()`. */
+type HelpId = import("@/lib/help/registry").HelpArticleId;
+
+export type HomeOutcome = {
+  readonly key: "sell" | "register" | "scan";
+  readonly eyebrow: string;
+  readonly title: string;
+  readonly body: string;
+  readonly points: readonly string[];
+  readonly help: HelpId;
+  readonly helpLabel: string;
+};
+
+export const HOME_OUTCOMES: readonly HomeOutcome[] = [
+  {
+    key: "sell",
+    eyebrow: "Sell",
+    title: "Free and paid tickets, one page",
+    // prisma TicketType.pricePaise/quantityTotal/salesStartAt/salesEndAt; promo-codes.mdx;
+    // getting-paid-to-your-upi-id.mdx + verifying-a-upi-payment.mdx (buyer → organizer VPA,
+    // organizer approves); markOrderPaid reason FREE (₹0 skips payment).
+    body: "Set up ticket types with their own price, capacity and sales window. Buyers pay by UPI straight to your own UPI ID, and you confirm each payment.",
+    points: ["Free tickets skip payment entirely", "Promo codes with usage caps", "Your money never passes through us"],
+    help: "organizers/ticket-types-and-capacity",
+    helpLabel: "Ticket types and capacity",
+  },
+  {
+    key: "register",
+    eyebrow: "Register",
+    title: "Ask exactly what you need",
+    // prisma FieldType (TEXT…FILE), FieldScope PER_ORDER/PER_TICKET; registration-questions.mdx;
+    // the-attendee-list.mdx (CSV export).
+    body: "Add your own registration questions — short answers, choices, dates, phone numbers, checkboxes — once per order or for every ticket.",
+    points: ["Answers per attendee, not just per buyer", "Export the attendee list as CSV", "Questions can be required or optional"],
+    help: "organizers/registration-questions",
+    helpLabel: "Registration questions",
+  },
+  {
+    key: "scan",
+    eyebrow: "Scan",
+    title: "Check people in from any phone",
+    // install-the-scanner-and-sign-in.mdx ("nothing to download from an app store and no
+    // EventsForge account"); download-the-list-and-scan-offline.mdx; check-in conditional
+    // UPDATE (CLAUDE.md "Check-in") → duplicate scans are refused with when/by whom.
+    body: "Volunteers open the scanner in their phone's browser with a door PIN. Download the list once and it keeps scanning without signal, then syncs.",
+    points: ["Nothing to install, no staff accounts", "Works offline at the venue", "Second scan of a ticket is caught"],
+    help: "door/download-the-list-and-scan-offline",
+    helpLabel: "Scanning offline",
+  },
+];
+
+/** "Create, publish, scan". Sources: create-and-publish-an-event.mdx (event + first ticket
+ *  type on one screen; draft or publish), setting-the-door-pin.mdx. */
+export const HOME_STEPS = [
+  { n: "1", title: "Create", body: "Name the event and its first ticket type on one screen." },
+  { n: "2", title: "Publish", body: "Your event gets its own page and link to share." },
+  { n: "3", title: "Scan", body: "Set a door PIN and hand the scanner link to your volunteers." },
+] as const;
+
+/** Trust facts. Each is true of every new event today (Direct UPI is the default rail). */
+export const HOME_TRUST = [
+  {
+    // when-you-get-paid.mdx: "You are already paid… it never passes through us at any point."
+    title: "Paid straight to you",
+    body: "On Direct UPI the buyer pays your own UPI ID. The money never passes through us, so there is no payout to wait for.",
+  },
+  {
+    // attendees/getting-a-refund.mdx ("the organizer… sets the refund policy and decides each
+    // request"); refunding-a-direct-upi-payment.mdx; refunds void the ticket (refunds.ts).
+    title: "Refunds on your terms",
+    body: "You set the refund policy and decide each request. A refunded ticket stops working at the door, and the refund is recorded against the order.",
+  },
+  {
+    // CLAUDE.md "Check-in" + "The PWA and the door scanner": HMAC-signed QR, scanner holds no
+    // signing secret, one check-in per ticket.
+    title: "Tickets that can't be copied in",
+    body: "Every ticket carries a signed QR. The scanner can only recognise tickets we issued, and each one gets in once.",
+  },
+] as const;
+
+/**
+ * **Facts the owner has not supplied yet.** `null` means "unknown": the slot renders a visible
+ * TODO in development and **nothing at all in production** (`TodoSlot`, asserted by
+ * `tests/unit/home-placeholders.test.ts`). Fill a value in and the real copy renders instead.
+ * Never fill one with a guess.
+ */
+export const HOME_PENDING: {
+  /** A support email or WhatsApp number shown on the homepage, e.g. "support@…". */
+  supportContact: string | null;
+  /** How GST / invoices are handled for organizers. Nothing in the repo states it. */
+  gstInvoices: string | null;
+  /** A real organizer quote, with attribution the organizer has approved. */
+  organizerQuote: { quote: string; name: string; event: string } | null;
+  /** The price of a plan above Free, as display text (e.g. "₹… per month"). */
+  paidPlanPrice: string | null;
+} = {
+  supportContact: null,
+  gstInvoices: null,
+  organizerQuote: null,
+  paidPlanPrice: null,
+};
+
+/**
+ * The one pricing statement on the homepage. Sources: choosing-how-buyers-pay.mdx ("No platform
+ * fee is charged on either rail"; Direct UPI "nobody takes a cut"); plan-limits.ts PLAN_LIMITS
+ * .FREE and ticket-types-and-capacity.mdx "On the Free plan" (1 live event, 100 seats/event).
+ * The Free limits are derived from PLAN_LIMITS at render, never retyped here.
+ */
+export const HOME_PRICING = {
+  platformFee: "₹0",
+  platformFeeLabel: "platform fee per ticket",
+  gateway: "No gateway charge on Direct UPI — buyers pay you directly",
+  larger: "Bigger events: ask us to move you to a larger plan",
+} as const;
+
+/**
+ * The one organizer call to action, used verbatim everywhere on the public surface. "free" is
+ * honest because the Free plan exists and charges nothing (HOME_PRICING states its limits).
+ * Always `/sign-up`: the person clicking has no account yet.
+ */
+export const PRIMARY_CTA = { label: "Create your event, free", href: "/sign-up" } as const;
+
+/**
+ * Event-type cards. Every field is a real builder field: `type` is a Prisma `FieldType`, and a
+ * `semantic` is a built-in `FieldSemantic` whose label comes from `FIELD_SEMANTIC_LABELS`, so
+ * nothing here can name a field the builder cannot make. No FILE fields — the Free plan does
+ * not include them. Sources for the "why" lines: FieldScope PER_TICKET (answers per attendee),
+ * TicketType.minAgeYears measured at Event.startsAt (eligibility.test.ts),
+ * RegistrationField.optionLimits ("approximate"), the-attendee-list.mdx (CSV export).
+ */
+export type HomeSegmentField = { readonly type: FieldType } & (
+  | { readonly semantic: FieldSemantic; readonly label?: never }
+  | { readonly label: string; readonly semantic?: never }
+);
+
+export const HOME_SEGMENTS: readonly {
+  readonly key: string;
+  readonly title: string;
+  readonly why: string;
+  readonly fields: readonly HomeSegmentField[];
+}[] = [
+  {
+    key: "treks",
+    title: "Treks",
+    why: "Emergency details for every trekker on the booking, not just the person who paid.",
+    fields: [
+      { semantic: "EMERGENCY_CONTACT_NAME", type: "TEXT" },
+      { semantic: "EMERGENCY_CONTACT_PHONE", type: "PHONE" },
+      { semantic: "BLOOD_GROUP", type: "SELECT" },
+    ],
+  },
+  {
+    key: "marathons",
+    title: "Marathons",
+    why: "Age limits per race category, checked against date of birth on race day, and T-shirt sizes with approximate caps.",
+    fields: [
+      { semantic: "TSHIRT_SIZE", type: "SELECT" },
+      { semantic: "DATE_OF_BIRTH", type: "DATE" },
+      { semantic: "EMERGENCY_CONTACT_PHONE", type: "PHONE" },
+    ],
+  },
+  {
+    key: "conferences",
+    title: "Conferences",
+    why: "Know who is in the room and order the right lunches, with every answer in the attendee CSV.",
+    fields: [
+      { label: "Company", type: "TEXT" },
+      { label: "Role", type: "TEXT" },
+      { label: "Dietary preference", type: "SELECT" },
+    ],
+  },
+  {
+    key: "workshops",
+    title: "Workshops",
+    why: "Pitch the session at the right level before anyone walks in.",
+    fields: [
+      { label: "Experience level", type: "SELECT" },
+      { label: "What do you hope to learn?", type: "TEXTAREA" },
+      { label: "Bringing a laptop?", type: "CHECKBOX" },
+    ],
+  },
+];
