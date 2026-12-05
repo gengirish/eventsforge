@@ -3,12 +3,9 @@ import { expect, test } from "@playwright/test";
 /**
  * The landing page, for a visitor with no session, no ticket and no reason to trust us yet.
  *
- * Previously this asserted `getByRole("link", { name: "Bengaluru" })`, which could never have
- * passed: `src/app/page.tsx` renders the city list as plain `<li>` chips, with a note that
- * browsing by city arrives with the discovery release. The workflow only ever triggered on a
- * branch that does not exist, so nothing ran to say so. Asserting the page as it is — text,
- * not a link — is also what makes this fail honestly on the day `/[city]` ships and the chips
- * become links.
+ * The 2026-12 redesign removed the city list: the homepage is organizer-first, and a list of
+ * cities nobody can browse promised a marketplace that does not exist yet. When `/[city]` ships,
+ * this spec is the one to update.
  */
 
 test("the landing page renders for an unauthenticated visitor", async ({ page }) => {
@@ -19,11 +16,10 @@ test("the landing page renders for an unauthenticated visitor", async ({ page })
 
   await expect(page.getByRole("heading", { name: /sell tickets/i })).toBeVisible();
 
-  // Cities are advertised but not yet browsable. Both halves are asserted so that shipping
-  // discovery has to update this test rather than silently satisfying it.
-  const cities = page.getByRole("region", { name: "Cities we cover" });
-  await expect(cities.getByText("Bengaluru")).toBeVisible();
-  await expect(cities.getByRole("link", { name: "Bengaluru" })).toHaveCount(0);
+  // 2026-12 redesign: the homepage is organizer-first. The city list and its "discovery
+  // release" promise are gone until `/[city]` exists; assert they stay gone.
+  await expect(page.getByText(/discovery release/i)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Cities we cover" })).toHaveCount(0);
 
   /*
    * The organizer entry point. This asserted a single `/publish your event/i` link until

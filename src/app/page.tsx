@@ -8,17 +8,16 @@ import { Trust } from "@/components/public/home/trust";
 import { PricingStrip } from "@/components/public/home/pricing-strip";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
-import { CITIES, PRIMARY_CTA } from "@/lib/constants";
+import { PRIMARY_CTA } from "@/lib/constants";
 import { helpSectionHref } from "@/lib/help/links";
 
 /**
  * `/` — the landing page.
  *
- * Phase 2 replaces the phase-0 placeholder with something honest: a short hero and the events
- * that are actually on sale. The full discovery surface (`/[city]`, `/[city]/[category]`,
- * `generateStaticParams`, sitemap) is phase 8; the city links below already point at those
- * routes, which do not exist yet, so they are rendered as a plain "coming soon" list rather
- * than as links that 404.
+ * **Organizer-first (2026-12 redesign).** The buyer of this product is an organizer, so the page
+ * sells to one: hero with the product shown, what it does, trust, price, event types. It no
+ * longer advertises a consumer marketplace — the city list and its promise of city/category
+ * browsing are gone until `/[city]` exists. Events on sale appear only when there are some.
  *
  * **ISR, 5 minutes.** Nothing on this page is time-critical — an event that publishes at 14:00
  * appearing in the feed at 14:05 costs nothing, and the list is one query serving every
@@ -120,30 +119,6 @@ export default async function Home() {
           </section>
         ) : null}
 
-        <section aria-labelledby="cities" className="space-y-4">
-          <h2 id="cities" className="text-[26px] tracking-[-0.02em]">
-            Cities we cover
-          </h2>
-          {/*
-            Still not links. `/[city]` does not exist until phase 8 and a chip that 404s is a
-            worse experience than a chip that plainly is not a control yet (DESIGN.md §7.6).
-            They are styled as flat outlined chips rather than as blocks precisely so they do
-            not look pressable — the category blocks above are the ones that do something.
-          */}
-          <ul className="flex flex-wrap gap-2">
-            {CITIES.map((city) => (
-              <li
-                key={city.slug}
-                className="label-caps rounded-[var(--radius-pill)] border border-[var(--line)] px-3 py-2 text-[var(--ink-muted)]"
-              >
-                {city.label}
-              </li>
-            ))}
-          </ul>
-          <p className="text-sm text-[var(--ink-muted)]">
-            Browsing by city and category arrives with the discovery release.
-          </p>
-        </section>
 
         {/*
           Closing CTA. One job: convert an organizer who scrolled the whole feed.
