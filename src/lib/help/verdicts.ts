@@ -96,9 +96,9 @@ export const ALREADY_REDEEMED_HELP = {
 
 /** The entry-side equivalent, shown when a ticket has already been checked in. */
 export const ALREADY_CHECKED_IN_HELP = {
-  heading: "Already scanned",
+  heading: "Already checked in",
   whatHappened:
-    "This ticket has been checked in. The screen names when, and which operator recorded it.",
+    "This ticket has been checked in. The screen names when, and which operator recorded it. If it says \"Recorded on this phone\", this phone checked it in earlier — with or without signal — and \"not yet synced\" means that check-in has not reached the server yet.",
   whatToDo:
     "Read the time and the name back to them. A ticket admits one person once — a second green would be the replay this refusal exists to stop.",
   blame: false,

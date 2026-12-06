@@ -10,10 +10,14 @@ Name, ticket type and code, and they go through.
 If you are offline you will also see *"Saved on this phone · not yet synced"*. That is fine. The
 check-in is recorded and will be sent when there is signal.
 
-## Amber — already used
+## Amber — already checked in
 
-The code is real, and it has been used before. The screen shows **when** and **by whom** — *"Used
-at 19:04 by Gate 2"*.
+The code is real, and it has been checked in before. The screen says **Already checked in** and
+shows **when** and **by whom** — *"Checked in at 19:04 by Gate 2"*.
+
+If this phone is the one that checked it in, the card also says *"Recorded on this phone"* — and
+*"not yet synced"* if that check-in is still waiting to reach the server. That works the same with
+or without signal: a ticket scanned twice on one phone is always amber the second time.
 
 That detail is the whole point of the amber state. A generic error invites an argument you cannot
 settle; a time and an operator name usually ends it. Common innocent explanations: a ticket already
@@ -51,7 +55,9 @@ You get the same verdicts as a scan.
 </Steps>
 
 If you are offline, a code that is not on this phone's list is refused as not on the list — the
-scanner cannot check it against anything else. With signal, it is checked against the server.
+scanner cannot check it against anything else. With signal, it is checked against the server. If
+the server does not answer within a few seconds you see **Couldn't check this code**: they have not
+been checked in, so refresh the list and try again.
 
 ## The name shown may be out of date
 
