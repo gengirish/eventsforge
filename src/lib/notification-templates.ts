@@ -1,4 +1,4 @@
-import { formatDate, formatPaise, zoneLabel } from "@/components/format";
+import { formatDate, formatPaise, formatTime12 } from "@/components/format";
 import { getCity } from "@/lib/constants";
 
 /**
@@ -50,17 +50,7 @@ export function formatTemplateDate(at: Date, timeZone: string): string {
 
 /** "hh:mm AM IST" — twelve-hour, zero-padded, in the event's zone. */
 export function formatTemplateTime(at: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).formatToParts(at);
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const hour = get("hour").padStart(2, "0");
-  const minute = get("minute").padStart(2, "0");
-  const period = get("dayPeriod").toUpperCase();
-  return `${hour}:${minute} ${period} ${zoneLabel(at.toISOString(), timeZone)}`;
+  return formatTime12(at.toISOString(), timeZone);
 }
 
 /** "DD/MM/YYYY, hh:mm AM IST". */
