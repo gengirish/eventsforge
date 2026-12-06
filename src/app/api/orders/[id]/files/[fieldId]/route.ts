@@ -44,7 +44,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
 
   const order = await prisma.order.findFirst({
     where: { id: orderId, orgId: session.orgId },
-    select: { id: true, formSnapshot: true },
+    select: { id: true, formSnapshot: true, _count: { select: { tickets: true } } },
   });
   if (!order) {
     return noStore(apiError("Order not found", 404));
@@ -87,7 +87,11 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
         where: { fieldId_orderId: { fieldId, orderId: order.id } },
         select: { value: true },
       });
-  if (!answer) {
+  // Only an order that has minted nothing falls back to the envelope — the same condition the
+  // answers card uses. Once tickets exist, the rows are the authority: a transfer replaces the
+  // per-ticket answers, and the envelope still holds the *previous* holder's upload, which must
+  // not stay reachable by typing `?seat=` onto a paid order.
+  if (!answer && order._count.tickets === 0) {
     answer = submittedFileAnswer(order.formSnapshot, fieldId, seatParam);
   }
   if (!answer || !answer.value) {

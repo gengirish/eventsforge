@@ -281,3 +281,37 @@ test("another organization's host gets nothing for this order or its attachment"
   await expect(page.getByText("Vikram Sen")).toHaveCount(0);
   await expect(page.getByText("Registration answers")).toHaveCount(0);
 });
+
+test("once an order has tickets, ?seat= no longer reaches the checkout envelope", async ({
+  playwright,
+  baseURL,
+}) => {
+  // The rows are the authority after mint: a transfer replaces a seat's answers, and the envelope
+  // still holds the previous holder's upload. A ticket on this order with no answer row must
+  // therefore read as "not found", not fall back to what was submitted at checkout. Runs last
+  // because it gives the shared order a ticket.
+  const tier = await db().ticketType.findFirstOrThrow({ where: { eventId }, select: { id: true } });
+  await db().ticket.create({
+    data: {
+      orgId: org.orgId,
+      eventId,
+      orderId,
+      ticketTypeId: tier.id,
+      token: `${TAG}-tok-1`,
+      code: `${TAG}-A1-01`.toUpperCase(),
+      attendeeName: "Vikram Sen",
+    },
+  });
+  const ctx = await playwright.request.newContext({
+    baseURL: String(baseURL),
+    extraHTTPHeaders: identity(org.clerkUserId),
+  });
+  try {
+    const res = await ctx.get(`/api/orders/${orderId}/files/${fieldFile}?seat=2`, {
+      maxRedirects: 0,
+    });
+    expect(res.status()).toBe(404);
+  } finally {
+    await ctx.dispose();
+  }
+});
