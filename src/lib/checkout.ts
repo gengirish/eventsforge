@@ -518,7 +518,12 @@ type StoredFormSnapshot = Record<string, unknown> & {
   [CHECKOUT_ENVELOPE_KEY]?: CheckoutEnvelope;
 };
 
-function readEnvelope(formSnapshot: unknown): CheckoutEnvelope | null {
+/**
+ * Exported so the organizer's order page can show what a buyer submitted before payment. The
+ * answers do not exist as `RegistrationAnswer` rows until `markOrderPaid()` — this is the only
+ * place they live until then — and a second parser would drift from the one the mint reads.
+ */
+export function readEnvelope(formSnapshot: unknown): CheckoutEnvelope | null {
   if (!formSnapshot || typeof formSnapshot !== "object") return null;
   const raw = (formSnapshot as StoredFormSnapshot)[CHECKOUT_ENVELOPE_KEY];
   if (!raw || typeof raw !== "object") return null;

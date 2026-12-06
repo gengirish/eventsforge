@@ -14,13 +14,16 @@ import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
+import { readEnvelope } from "@/lib/checkout";
 import {
+  buildAnswerRows,
   renderAnswers,
   restoreForm,
   toFormFieldDef,
   FormEngineError,
   type FormFieldDef,
   type RenderedAnswer,
+  type StoredAnswer,
 } from "@/lib/registration-forms";
 import {
   toEventDto,
@@ -980,7 +983,23 @@ export type OrderAnswersState =
       /** Keyed by `Ticket.id`. A ticket with no per-ticket answers is simply absent here rather
        * than mapped to `[]`, so the card can skip rendering a heading for it. */
       perTicket: Record<string, RenderedAnswer[]>;
+      /**
+       * `"stored"` — read from `RegistrationAnswer` rows, written when the order was paid.
+       * `"submitted"` — the order has not minted yet, so these are the buyer's validated answers
+       * as they sit in `Order.formSnapshot.checkout`. Tickets do not exist, hence `attendees`
+       * (positional, by seat) instead of a `perTicket` map keyed by ticket id.
+       */
+      source: "stored" | "submitted";
+      attendees: SubmittedAttendeeAnswers[];
     };
+
+export type SubmittedAttendeeAnswers = {
+  /** 1-based seat number, as the card prints it. */
+  seat: number;
+  name: string;
+  tierName: string | null;
+  answers: RenderedAnswer[];
+};
 
 /**
  * One order's registration answers, rendered through its snapshot.
@@ -1031,6 +1050,15 @@ export async function loadOrderRegistrationAnswers(
     return { kind: "unreadable", detail };
   }
 
+  // Nothing stored and nothing minted: an order still waiting on payment (or on a human to verify
+  // a UPI claim), cancelled or failed. Its answers exist only in the checkout envelope.
+  if (!hasAnyAnswer && order.tickets.length === 0) {
+    const envelope = readEnvelope(order.formSnapshot);
+    if (envelope) {
+      return renderSubmittedAnswers(session, orderId, snapshot, envelope);
+    }
+  }
+
   const perOrder = renderAnswers(snapshot, order.answers, { scope: "PER_ORDER" });
   const perTicket: Record<string, RenderedAnswer[]> = {};
   for (const t of order.tickets) {
@@ -1038,5 +1066,74 @@ export async function loadOrderRegistrationAnswers(
     if (rendered.length > 0) perTicket[t.id] = rendered;
   }
 
-  return { kind: "ready", perOrder, perTicket };
+  return { kind: "ready", perOrder, perTicket, source: "stored", attendees: [] };
+}
+
+/**
+ * An unpaid order's answers, from the envelope.
+ *
+ * The rows are produced by `buildAnswerRows()` — the same conversion `markOrderPaid()` runs —
+ * against placeholder ticket ids, then handed to the same `renderAnswers()` as the stored path.
+ * A second encoder here is how a pending order and its paid self would end up showing the same
+ * answer two ways. Nothing is written: the placeholders never leave this function.
+ */
+async function renderSubmittedAnswers(
+  session: Session,
+  orderId: string,
+  snapshot: ReturnType<typeof restoreForm>,
+  envelope: NonNullable<ReturnType<typeof readEnvelope>>
+): Promise<OrderAnswersState> {
+  const seatIds = envelope.submission.tickets.map((_, i) => `seat:${i}`);
+  let rows;
+  try {
+    rows = buildAnswerRows({
+      orderId,
+      fields: snapshot.fields,
+      submission: envelope.submission,
+      ticketIds: seatIds,
+    });
+  } catch (err) {
+    const detail = err instanceof FormEngineError ? err.message : "Unreadable submitted answers";
+    return { kind: "unreadable", detail };
+  }
+
+  const stored = (r: { fieldId: string; value: string | null; valueJson: unknown }): StoredAnswer => ({
+    fieldId: r.fieldId,
+    value: r.value,
+    valueJson: r.valueJson,
+  });
+  const perOrder = renderAnswers(
+    snapshot,
+    rows.filter((r) => r.orderId !== null).map(stored),
+    { scope: "PER_ORDER" }
+  );
+
+  // Tier names, org-scoped: the plan's ids come from a JSON column and are not trusted.
+  const tierIds = [...new Set(envelope.plan.map((p) => p.ticketTypeId))];
+  const tiers = tierIds.length
+    ? await prisma.ticketType.findMany({
+        where: { id: { in: tierIds }, event: { orgId: session.orgId } },
+        select: { id: true, name: true },
+      })
+    : [];
+  const tierName = new Map(tiers.map((t) => [t.id, t.name]));
+
+  const attendees: SubmittedAttendeeAnswers[] = seatIds.map((seatId, i) => ({
+    seat: i + 1,
+    name: envelope.attendees[i]?.name ?? "",
+    tierName: tierName.get(envelope.plan[i]?.ticketTypeId ?? "") ?? null,
+    answers: renderAnswers(
+      snapshot,
+      rows.filter((r) => r.ticketId === seatId).map(stored),
+      { scope: "PER_TICKET" }
+    ),
+  }));
+
+  return {
+    kind: "ready",
+    perOrder,
+    perTicket: {},
+    source: "submitted",
+    attendees: attendees.filter((a) => a.answers.length > 0),
+  };
 }
