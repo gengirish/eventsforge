@@ -14,6 +14,7 @@ import type {
   TicketType,
 } from "@prisma/client";
 import type { ForwardTarget } from "@/lib/whatsapp-forward";
+import type { GatewayFee } from "@/lib/platform-fees";
 import { planLimits, type PlanLimits } from "@/lib/plan-limits";
 import type {
   OrderRefundSummary,
@@ -118,8 +119,12 @@ export type RazorpayConnectDto = {
 };
 
 export type OrgFinanceDto = {
-  platformFeeBps: number;
-  platformFeeFlatPaise: number;
+  /**
+   * The *effective* take rate on this org's GATEWAY orders (`resolveGatewayFee()`), and whether
+   * it is the org's own override or the platform rate it inherits. Read-only here: only the
+   * operator sets either (`POST /api/admin/fees`). `null` only if the org row vanished mid-request.
+   */
+  gatewayFee: GatewayFee | null;
   feeBearer: FeeBearer;
   payoutAccountName: string | null;
   payoutAccountLast4: string | null;
@@ -135,7 +140,9 @@ export type OrgFinanceDto = {
 export function toOrgDto(
   org: Organization,
   includeFinance: boolean,
-  razorpayConnect: RazorpayConnectDto
+  razorpayConnect: RazorpayConnectDto,
+  /** `loadGatewayFee(orgId)`; read only when `includeFinance`, so pass `null` otherwise. */
+  gatewayFee: GatewayFee | null = null
 ): OrgDto {
   return {
     id: org.id,
@@ -154,8 +161,7 @@ export function toOrgDto(
     brandColor: org.brandColor,
     finance: includeFinance
       ? {
-          platformFeeBps: org.platformFeeBps,
-          platformFeeFlatPaise: org.platformFeeFlatPaise,
+          gatewayFee,
           feeBearer: org.feeBearer,
           payoutAccountName: org.payoutAccountName,
           payoutAccountLast4: org.payoutAccountLast4,

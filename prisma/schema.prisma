@@ -275,11 +275,16 @@ model Organization {
   /// bearing for readability and user input must not be able to undo them.
   brandColor String?
 
-  // Take rate. Snapshotted onto each Order so historical fees stay reproducible
-  // even after these change.
+  // Take rate on the GATEWAY rail — the only rail that collects one (`computeOrderMoney()`).
+  // Snapshotted onto each Order so historical fees stay reproducible even after these change.
   //
-  // 300 bps + 300 paise = 3% + ₹3 per paid ticket. This is what the fee arithmetic in
-  // src/lib/checkout.ts and its unit tests were written against.
+  // **An org-level OVERRIDE of `PlatformSetting`, set by the platform operator only.** NULL
+  // (the default, and every org that sat on the old 300/300 default when migration
+  // 20261206130000_platform_fee_settings ran) means "use the platform rate".
+  // `resolveGatewayFee()` in src/lib/platform-fees.ts is the one definition of the effective
+  // rate. Both columns are set or cleared together (CHECK Organization_fee_override_complete),
+  // and neither is writable through `PUT /api/org`: an OWNER setting their own take rate is a
+  // self-granted discount. The operator uses `POST /api/admin/fees`.
   //
   // The launch promotion (2026-08-03 → 2026-08-27) set both to 0; migration
   // 20260827090000_restore_platform_fee ended it. It was restored a week ahead of the
@@ -291,8 +296,8 @@ model Organization {
   // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md is explicit that a
   // historical fee is never recomputed from current settings — an organizer disputing an
   // old invoice must get the number they were actually charged.
-  platformFeeBps       Int       @default(300) // 3.00%
-  platformFeeFlatPaise Int       @default(300) // ₹3 per paid ticket
+  platformFeeBps       Int? // NULL = PlatformSetting.gatewayFeeBps
+  platformFeeFlatPaise Int? // NULL = PlatformSetting.gatewayFeeFlatPaise
   feeBearer            FeeBearer @default(BUYER)
 
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.
@@ -1476,4 +1481,21 @@ model RazorpayConnection {
   lastIssueAt DateTime? @db.Timestamptz(3)
 
   @@index([accountId])
+}
+
+/// Platform-wide settings the operator controls. **Exactly one row, id = 'default'**
+/// (CHECK PlatformSetting_singleton), inserted by migration 20261206130000_platform_fee_settings.
+///
+/// `gatewayFee*` is the take rate on a GATEWAY order for every org whose own
+/// `Organization.platformFeeBps` / `platformFeeFlatPaise` are NULL. Written only through
+/// `POST /api/admin/fees` (`ADMIN_SECRET`), never by an organizer. A change affects new orders
+/// only: each order snapshots the rate it was priced at.
+///
+/// Bounds are CHECKed in SQL (0..2500 bps, 0..10000 paise), matching the Zod bounds, because the
+/// two columns multiply into every gateway order.
+model PlatformSetting {
+  id                  String   @id @default("default")
+  gatewayFeeBps       Int
+  gatewayFeeFlatPaise Int
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 }
