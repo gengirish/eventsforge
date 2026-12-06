@@ -32,10 +32,10 @@ let scannerId = "";
  * A second org that HAS a collection VPA, for the tests that need to publish.
  *
  * Until 2026-12-04 those tests picked "Razorpay gateway" on the main org (which has no VPA). That
- * rail is retired for every new choice (`GATEWAY_RETIRED`) and Razorpay Connect needs a live OAuth
- * connection, so the only rail a composer test can publish on is Direct UPI — which needs a
- * collection VPA. The main org deliberately keeps none, because "Publish now refuses itself" is
- * one of the assertions below.
+ * rail was retired for new choices on 2026-12-04 and re-opened on 2026-12-06. Razorpay Connect
+ * needs a live OAuth connection, so the rails a composer test can publish on are Direct UPI —
+ * which needs a collection VPA — and "IntelliForge Razorpay", which needs nothing. The main org
+ * deliberately keeps no VPA, because "Publish now refuses itself" is one of the assertions below.
  */
 let vpaOrgId = "";
 let vpaOwnerId = "";
@@ -430,16 +430,20 @@ test("Publish now refuses itself on the UPI rail with no collection VPA, and say
   await expect(form.getByRole("button", { name: "Create event" })).toBeVisible();
   await expect(form.getByRole("button", { name: "Create and publish event" })).toHaveCount(0);
 
-  // The retired gateway is not offered as a way round it.
-  await expect(form.getByLabel("How buyers pay").locator('option[value="GATEWAY"]')).toHaveCount(0);
+  // The IntelliForge gateway needs no collection VPA, so choosing it lifts the block: the
+  // block is about the UPI rail's configuration, not about this org being unable to publish.
+  const rail = form.getByLabel("How buyers pay");
+  await expect(rail.locator('option[value="GATEWAY"]')).toHaveText("IntelliForge Razorpay");
+  await rail.selectOption("GATEWAY");
+  await expect(form.getByRole("option", { name: "Publish now" })).toBeEnabled();
+  await expect(form.getByText(/collection UPI id in Settings/i)).toHaveCount(0);
 });
 
 test("the same rail on an org WITH a collection VPA offers Publish now — the block is the missing VPA", async ({
   page,
 }) => {
-  // The control for the test above. It used to be "switch to the gateway and the block lifts";
-  // that rail is retired, so the proof that the block is about configuration rather than a
-  // permanently dead option is the same rail on an org that has filled the setting in.
+  // The control for the test above: the same rail on an org that has filled the setting in, so
+  // the block is configuration rather than a permanently dead option.
   await openComposer(page, vpaOwnerId);
   await fillMinimum(page, `Composer Upi Control ${TAG}`);
 

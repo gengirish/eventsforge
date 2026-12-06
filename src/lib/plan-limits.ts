@@ -11,7 +11,8 @@ import type { FieldType, OrgPlan, PaymentMode } from "@prisma/client";
  * where a buyer checks out.** `takeHold()`, `createPendingOrder()` and every checkout route are
  * untouched. A capacity limit is enforced when a tier is sized, so inventory simply sells out
  * at the plan's ceiling; a live-event limit is enforced at publish. That is the same posture the
- * GATEWAY retirement took (`GATEWAY_RETIRED` at the write boundary, `/hold` untouched): a plan
+ * GATEWAY retirement took while it lasted (2026-12-04 to 2026-12-06: refused at the write
+ * boundary, `/hold` untouched): a plan
  * change must never refuse a cart on a page that is already live, because the buyer did nothing
  * wrong and cannot fix it.
  *

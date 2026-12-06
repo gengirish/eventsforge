@@ -481,6 +481,54 @@ try {
     check(`index ${name} exists`, have.has(name), why);
   }
 
+  // ── Platform fee settings (migration 20261206130000_platform_fee_settings) ───────────
+  //
+  // The GATEWAY take rate: one platform row, plus a nullable per-org override. Only the operator
+  // writes either (POST /api/admin/fees), and these CHECKs are what stop a hand-written UPDATE
+  // or a later route from leaving a half-inherited rate or a 300% fee behind.
+  const feeChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('PlatformSetting_singleton', 'PlatformSetting_fee_bounds',
+                      'Organization_fee_override_complete', 'Organization_fee_override_bounds')`;
+  check("platform fee CHECKs exist", feeChecks.length === 4, `${feeChecks.length}/4 found`);
+
+  const platformRows = await prisma.$queryRaw`SELECT id FROM "PlatformSetting"`;
+  check("PlatformSetting holds exactly the 'default' row",
+    platformRows.length === 1 && platformRows[0].id === "default",
+    JSON.stringify(platformRows));
+  try {
+    await prisma.$executeRaw`
+      INSERT INTO "PlatformSetting" (id, "gatewayFeeBps", "gatewayFeeFlatPaise", "updatedAt")
+      VALUES (${`${tag}-second`}, 0, 0, now())`;
+    check("a second PlatformSetting row is rejected", false, "INSERT succeeded");
+  } catch (e) {
+    check("a second PlatformSetting row is rejected", /PlatformSetting_singleton/.test(e.message), errDetail(e));
+  }
+
+  const feeOrg = await prisma.organization.create({ data: { name: `${tag}-fee`, slug: `${tag}-fee` } });
+  check("a new org inherits the platform rate (NULL override)",
+    feeOrg.platformFeeBps === null && feeOrg.platformFeeFlatPaise === null,
+    `${feeOrg.platformFeeBps}/${feeOrg.platformFeeFlatPaise}`);
+  for (const [label, bps, flat, name] of [
+    ["half-set override (bps only) is rejected", 100, null, "Organization_fee_override_complete"],
+    ["half-set override (flat only) is rejected", null, 100, "Organization_fee_override_complete"],
+    ["override over 25% is rejected", 2501, 0, "Organization_fee_override_bounds"],
+    ["override over Rs 100 per ticket is rejected", 0, 10001, "Organization_fee_override_bounds"],
+  ]) {
+    try {
+      await prisma.$executeRaw`
+        UPDATE "Organization" SET "platformFeeBps" = ${bps}, "platformFeeFlatPaise" = ${flat}
+        WHERE id = ${feeOrg.id}`;
+      check(label, false, "UPDATE succeeded");
+    } catch (e) {
+      check(label, new RegExp(name).test(e.message), errDetail(e));
+    }
+  }
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "platformFeeBps" = 0, "platformFeeFlatPaise" = 0 WHERE id = ${feeOrg.id}`;
+  check("a complete zero override is allowed", true, "0/0 accepted");
+  await prisma.organization.delete({ where: { id: feeOrg.id } });
+
   // ── Timestamps (migration 0004) ──────────────────────────────────────────────────────
   //
   // Every DateTime column must be `timestamptz`. Prisma's bare `DateTime` is `timestamp`
