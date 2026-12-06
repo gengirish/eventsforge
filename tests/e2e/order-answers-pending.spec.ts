@@ -44,15 +44,24 @@ async function warmFileRoute(baseURL: string): Promise<void> {
     extraHTTPHeaders: { "x-forwarded-for": "198.51.100.40" },
   });
   try {
-    await ctx.get("/dashboard/orders/warm-up-not-an-order").catch(() => null);
-    for (let attempt = 0; attempt < 40; attempt++) {
+    // Compile time only, and the slowest thing in this file on a cold cache: bounded so a loaded
+    // machine fails here, loudly, instead of eating the whole hook.
+    await ctx
+      .get("/dashboard/orders/warm-up-not-an-order", { timeout: 150_000 })
+      .catch(() => null);
+    let last = "no response";
+    for (let attempt = 0; attempt < 240; attempt++) {
       const res = await ctx
         .get("/api/orders/warm-up/files/warm-up", { maxRedirects: 0 })
-        .catch(() => null);
+        .catch((err: unknown) => {
+          last = String(err).slice(0, 200);
+          return null;
+        });
+      if (res) last = `${res.status()} ${res.headers()["content-type"] ?? ""}`;
       if ((res?.headers()["content-type"] ?? "").includes("application/json")) return;
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    throw new Error("[warm-up] files route never answered as a route; dev server not ready");
+    throw new Error(`[warm-up] files route never answered as a route (last: ${last})`);
   } finally {
     await ctx.dispose();
   }
@@ -60,7 +69,7 @@ async function warmFileRoute(baseURL: string): Promise<void> {
 
 test.beforeAll(async ({}, testInfo) => {
   if (!hasDatabase) return;
-  testInfo.setTimeout(300_000);
+  testInfo.setTimeout(420_000);
   await warmFileRoute(String(testInfo.project.use.baseURL));
 
   org = await seedOrg({
@@ -181,7 +190,7 @@ test.afterAll(async () => {
 test("an unverified UPI order shows the order-level answer and every attendee's answers", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   await page.setExtraHTTPHeaders(identity(org.clerkUserId));
   await page.goto(`/dashboard/orders/${orderId}`);
 
@@ -203,7 +212,7 @@ test("an unverified UPI order shows the order-level answer and every attendee's 
 test("a submitted attachment links through the signed route by seat, never as a raw blob URL", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   await page.setExtraHTTPHeaders(identity(org.clerkUserId));
   await page.goto(`/dashboard/orders/${orderId}`);
 
@@ -262,7 +271,7 @@ test("another organization's host gets nothing for this order or its attachment"
     await ctx.dispose();
   }
 
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   await page.setExtraHTTPHeaders(identity(otherOrg.clerkUserId));
   // The status is not asserted: under streaming the page can answer 200 and render not-found. What
   // matters is that none of the order's content reaches the other tenant.
