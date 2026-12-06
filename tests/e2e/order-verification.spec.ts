@@ -31,7 +31,7 @@ let ownerId = "";
 let eventId = "";
 let tierId = "";
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "serial", timeout: 180_000 });
 test.skip(!hasDatabase, "DATABASE_URL is not set");
 
 let ipCounter = 0;
@@ -51,7 +51,9 @@ let buyerCounter = 0;
 /** A PENDING UPI order with a claim on file, made the way a real buyer makes one. */
 async function claimedOrder(request: APIRequestContext): Promise<{ orderId: string; utr: string }> {
   buyerCounter += 1;
-  const hold = await request.post("/api/checkout/hold", {
+  // One retry on a dropped socket: the first request after a long warm-up can land while `next dev`
+  // is still recompiling, and a hang-up there says nothing about the product.
+  const send = () => request.post("/api/checkout/hold", {
     headers: fromIp(),
     data: {
       eventId,
@@ -63,6 +65,7 @@ async function claimedOrder(request: APIRequestContext): Promise<{ orderId: stri
       items: [{ ticketTypeId: tierId, quantity: 1 }],
     },
   });
+  const hold = await send().catch(() => send());
   expect(hold.status(), await hold.text()).toBe(201);
   const orderId = ((await hold.json()).data as { orderId: string }).orderId;
   const utr = nextUtr();
@@ -76,16 +79,16 @@ async function claimedOrder(request: APIRequestContext): Promise<{ orderId: stri
  * own HTML 404 — which silently satisfies a "refused" assertion — and `Promise.all` warm-up does
  * not help because the warm-up request is itself served that 404. Sequential, until JSON.
  */
-async function warmRoutes(baseURL: string): Promise<void> {
+async function warmRoutes(baseURL: string, adminHeaders: Record<string, string>): Promise<void> {
   const ctx = await playwrightRequest.newContext({
     baseURL,
     extraHTTPHeaders: { "x-forwarded-for": "198.51.100.19" },
   });
   async function apiIsRouted(label: string, send: () => Promise<{ headers(): Record<string, string> }>) {
-    for (let attempt = 0; attempt < 40; attempt++) {
+    for (let attempt = 0; attempt < 240; attempt++) {
       const res = await send().catch(() => null);
       if ((res?.headers()["content-type"] ?? "").includes("application/json")) return;
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
     throw new Error(`[warm-up] ${label} never answered as a route; the dev server is not ready`);
   }
@@ -101,9 +104,14 @@ async function warmRoutes(baseURL: string): Promise<void> {
     await apiIsRouted("PUT /api/events/[id]/scanner-pin", () =>
       ctx.put("/api/events/warm-up/scanner-pin", { data: {} })
     );
-    // Pages: compile time only.
-    await ctx.get("/dashboard/orders/warm-up-not-an-order").catch(() => null);
-    await ctx.get(`/dashboard/events/warm-up-not-an-event`).catch(() => null);
+    // Pages: compile time only, and as the admin — an anonymous hit never reaches the page body, so
+    // it would leave the heavy dashboard modules to be compiled inside the first test's budget.
+    await ctx
+      .get("/dashboard/orders/warm-up-not-an-order", { headers: adminHeaders, timeout: 120_000 })
+      .catch(() => null);
+    await ctx
+      .get(`/dashboard/events/${eventId}`, { headers: adminHeaders, timeout: 120_000 })
+      .catch(() => null);
   } finally {
     await ctx.dispose();
   }
@@ -111,6 +119,8 @@ async function warmRoutes(baseURL: string): Promise<void> {
 
 test.beforeAll(async ({}, testInfo) => {
   if (!hasDatabase) return;
+  // The first hit on each route compiles it under `next dev`; the warm-up below is what takes time.
+  testInfo.setTimeout(300_000);
   const seeded = await seedOrg({
     tag: TAG,
     orgName: `Verify Org ${TAG}`,
@@ -128,7 +138,7 @@ test.beforeAll(async ({}, testInfo) => {
   ownerId = seeded.clerkUserId;
   eventId = seeded.eventIds.upi;
   tierId = (await db().ticketType.findFirstOrThrow({ where: { eventId }, select: { id: true } })).id;
-  await warmRoutes(String(testInfo.project.use.baseURL));
+  await warmRoutes(String(testInfo.project.use.baseURL), identity(ownerId));
 });
 
 test.afterAll(async () => {
@@ -153,7 +163,7 @@ async function delayRefreshes(page: Page, ms: number): Promise<{ count: () => nu
 async function openOrder(page: Page, orderId: string): Promise<void> {
   await page.setExtraHTTPHeaders(identity(ownerId));
   await page.goto(`/dashboard/orders/${orderId}`);
-  await expect(page.getByRole("heading", { name: "UPI payment verification" })).toBeVisible({
+  await expect(page.getByText("UPI payment verification", { exact: true })).toBeVisible({
     timeout: 60_000,
   });
 }
@@ -171,10 +181,17 @@ test("verify with a note updates the whole screen with no reload, even while the
   const refreshes = await delayRefreshes(page, REFRESH_DELAY_MS);
   await page.getByLabel("Note (optional)").fill("Matched HDFC statement 06/12");
   await page.getByTestId("upi-verify").click();
+  // The first real verify under `next dev` compiles the mint path, so wait for the API answer
+  // itself; the clock that matters starts there, because that is when the held-back refresh does.
+  const answered = page.waitForResponse(
+    (r) => r.url().includes("/verify-payment") && r.request().method() === "POST",
+    { timeout: 120_000 }
+  );
   await page.getByRole("button", { name: /I've seen this payment/ }).click();
+  await answered;
 
   // The refresh is parked for 3 s. Everything below must already be true.
-  await expect(page.getByText(/Verified — 1 ticket issued/)).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByRole("main").getByText(/Verified — 1 ticket issued/)).toBeVisible({ timeout: 2_000 });
   await expect(page.getByTestId("order-status")).toHaveText("Paid", { timeout: 2_000 });
   await expect(page.getByTestId("order-paid-at")).not.toHaveText("Not paid");
   await expect(page.getByTestId("upi-verify")).toHaveCount(0);
@@ -185,6 +202,7 @@ test("verify with a note updates the whole screen with no reload, even while the
   await expect(line).toHaveCount(1);
   await expect(line).toContainText("Verified");
   await expect(line).toContainText("Matched HDFC statement 06/12");
+  await expect(line).toContainText("by You"); // the local entry, until the server's replaces it
   expect(refreshes.count(), "a refresh must actually be issued after the mutation").toBeGreaterThan(0);
 
   // Then the refresh lands: attendees appear, "Updating" goes, and the history is still one line
@@ -192,7 +210,7 @@ test("verify with a note updates the whole screen with no reload, even while the
   await expect(page.getByRole("cell", { name: "Regular" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("upi-refreshing")).toHaveCount(0);
   await expect(page.getByTestId("upi-verification-entry")).toHaveCount(1);
-  await expect(page.getByTestId("upi-verification-entry")).toContainText("Fixture OWNER");
+  await expect(page.getByTestId("upi-verification-entry")).toContainText("by Fixture Owner");
 
   // Persisted: a reload shows the same line, from the table.
   await page.reload();
@@ -213,9 +231,16 @@ test("reject with a note shows a Rejected line, and the history survives a reloa
 
   await page.getByLabel("Note (optional)").fill("Amount did not match");
   await page.getByTestId("upi-reject").click();
+  const answered = page.waitForResponse(
+    (r) => r.url().includes("/reject-payment") && r.request().method() === "POST",
+    { timeout: 120_000 }
+  );
   await page.getByRole("button", { name: "Reject and clear reference" }).click();
+  await answered;
 
-  await expect(page.getByText("Claim rejected", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("main").getByText("Claim rejected", { exact: true })).toBeVisible({
+    timeout: 5_000,
+  });
   await expect(page.getByTestId("upi-verify")).toHaveCount(0);
   const line = page.getByTestId("upi-verification-entry");
   await expect(line).toHaveCount(1);
@@ -225,7 +250,7 @@ test("reject with a note shows a Rejected line, and the history survives a reloa
 
   // After a reload `upiUtr` is NULL — the panel used to vanish with the history inside it.
   await page.reload();
-  await expect(page.getByRole("heading", { name: "UPI payment verification" })).toBeVisible({
+  await expect(page.getByText("UPI payment verification", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
   await expect(page.getByTestId("upi-verification-entry")).toHaveCount(1);
@@ -242,9 +267,14 @@ test("setting a door PIN clears 'No PIN set' without a reload, even while the re
 
   const refreshes = await delayRefreshes(page, REFRESH_DELAY_MS);
   await page.getByLabel("Set a PIN").fill("482913");
+  const answered = page.waitForResponse(
+    (r) => r.url().includes("/scanner-pin") && r.request().method() === "PUT",
+    { timeout: 120_000 }
+  );
   await page.getByRole("button", { name: "Set PIN" }).click();
+  await answered;
 
-  await expect(page.getByText("Write this down now")).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByText("Write this down now")).toBeVisible({ timeout: 2_000 });
   await expect(page.getByTestId("pin-state")).toContainText("A PIN is set", { timeout: 2_000 });
   await expect(page.getByTestId("pin-state")).not.toContainText("No PIN set");
   expect(refreshes.count()).toBeGreaterThan(0);
