@@ -13,6 +13,7 @@ import {
 } from "@/lib/omnly/config";
 import { sendTemplate, type OmnlyDeps } from "@/lib/omnly/client";
 import { splitE164 } from "@/lib/omnly/phone";
+import { adoptOrphanReceipts } from "@/lib/whatsapp-receipts";
 import {
   bookingConfirmedTemplate,
   eventCancelledTemplate,
@@ -178,6 +179,19 @@ async function attendeeConsents(phone: string): Promise<boolean> {
   return hasWhatsAppConsent(row);
 }
 
+/**
+ * An organiser's number needs no checkout tick — the OWNER typing it into settings is the consent —
+ * but a STOP sent from it (Phase 4b) is still an instruction to stop, and it wins until a later
+ * opt-in supersedes it. Re-enabling from settings is a Phase 5 decision.
+ */
+async function organiserOptedOut(phone: string): Promise<boolean> {
+  const row = await prisma.notificationPreference.findUnique({
+    where: { phone },
+    select: { whatsappOptIn: true, whatsappOptInAt: true, whatsappOptOutAt: true },
+  });
+  return !!row?.whatsappOptOutAt && !hasWhatsAppConsent(row);
+}
+
 // ── enqueueNotification ──────────────────────────────────────────────────────────────────────────
 
 export type EnqueueInput = {
@@ -206,7 +220,8 @@ export type EnqueueResult =
  * Write one WhatsApp notification, or return the one already written under the same key.
  *
  * Status on creation, in this order:
- *   - SKIPPED_NO_CONSENT — an attendee who has not opted in, or has opted out;
+ *   - SKIPPED_NO_CONSENT — an attendee who has not opted in, or has opted out; an organiser number
+ *                          that replied STOP;
  *   - FAILED             — a number Omnly cannot address (outside India), so it is visible;
  *   - SKIPPED_DISABLED   — the master switch is off;
  *   - QUEUED             — everything else, due at `scheduledFor`.
@@ -222,7 +237,11 @@ export async function enqueueNotification(input: EnqueueInput, deps: OutboxDeps 
 
     let status: NotificationStatus;
     let error: string | null = null;
-    if (input.recipientRole === "ATTENDEE" && !(await attendeeConsents(input.toPhone))) {
+    const noConsent =
+      input.recipientRole === "ATTENDEE"
+        ? !(await attendeeConsents(input.toPhone))
+        : await organiserOptedOut(input.toPhone);
+    if (noConsent) {
       status = "SKIPPED_NO_CONSENT";
     } else {
       const phone = splitE164(input.toPhone);
@@ -800,6 +819,8 @@ async function processRow(
         error: null,
       });
       summary.sent++;
+      // A receipt can beat this write (it lands after Omnly's HTTP response); apply any that did.
+      if (result.providerLogId) await adoptOrphanReceipts({ providerMessageId: result.providerLogId });
       return;
     }
     if (result.retryable && row.attempts < OUTBOX_MAX_ATTEMPTS) {
@@ -884,6 +905,9 @@ async function refuseStale(
     const org = await prisma.organization.findUnique({ where: { id: row.orgId }, select: { notificationPhone: true } });
     if (org?.notificationPhone !== row.toPhone) {
       return { status: "CANCELLED", error: "The organiser's notification number has changed" };
+    }
+    if (await organiserOptedOut(row.toPhone)) {
+      return { status: "SKIPPED_NO_CONSENT", error: "The organiser's number replied STOP" };
     }
     return null;
   }
@@ -1043,13 +1067,23 @@ export async function catchUpRecentOrders(deps: OutboxDeps = {}, limit = 500): P
   }
 }
 
-export type WhatsAppSweepSummary = { caughtUp: number; dispatch: DispatchSummary };
+export type WhatsAppSweepSummary = {
+  caughtUp: number;
+  dispatch: DispatchSummary;
+  /** Delivery receipts that arrived before their row had a Log ID, applied now. */
+  receiptsAdopted: number;
+};
 
-/** The daily tick's WhatsApp step: catch up missed enqueues, then send everything due. */
+/**
+ * The daily tick's WhatsApp step: catch up missed enqueues, send everything due, then apply any
+ * delivery receipt still waiting for its row (`adoptOrphanReceipts()` — the race it closes is in
+ * its comment).
+ */
 export async function sweepWhatsApp(opts: DispatchOptions = {}): Promise<WhatsAppSweepSummary> {
   const caughtUp = await catchUpRecentOrders(opts);
   const dispatch = await dispatchDueNotifications({ budgetMs: 45_000, ...opts });
-  return { caughtUp, dispatch };
+  const receiptsAdopted = await adoptOrphanReceipts({ now: opts.now?.() });
+  return { caughtUp, dispatch, receiptsAdopted };
 }
 
 // ── After the response ───────────────────────────────────────────────────────────────────────────

@@ -599,4 +599,77 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
     await outbox.catchUpRecentOrders(deps(ENV_ON, omnlyOk([])));
     expect((await rows({ orderId: order.orderId, type: "TICKET_ISSUED" })).length).toBe(1);
   });
+
+  // ── Phase 4: receipts and STOP, as the dispatcher sees them ──────────────────────────────────
+  //
+  // Here rather than in omnly-webhook-routes.test.ts because they run a dispatcher, and only this
+  // file may — see that file's header.
+
+  it("a delivery receipt that beat the dispatcher's write is applied as soon as the send is recorded", async () => {
+    const receipts = await import("@/lib/whatsapp-receipts");
+    const phone = newPhone();
+    await consent(phone);
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const order = await makePaidOrder({ eventId, tierId, phone });
+    await outbox.enqueueOrderWhatsApp(order.orderId, deps(ENV_ON, omnlyOk([])));
+
+    // Omnly answers the send with this Log ID — but its "delivered" receipt reaches us first.
+    const logId = `L-${TAG}-early-${Math.random().toString(36).slice(2, 8)}`;
+    // Recorded, not asserted, in here: a throw inside fetch reads to the client as a network error.
+    let earlyUnknown = -1;
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Sent;
+      const id = body.wid === "101" ? logId : `${logId}-${body.wid}`;
+      if (body.wid === "101") {
+        const early = await receipts.handleStatusWebhook({
+          kind: "records",
+          dropped: 0,
+          records: [{ logid: logId, status: "delivered", mobile: phone.slice(1) }],
+        });
+        earlyUnknown = early.unknown;
+      }
+      return new Response(JSON.stringify({ status: "success", logid: id }), { status: 200 });
+    });
+    await outbox.dispatchDueNotifications(deps(ENV_ON, fetchImpl));
+    expect(earlyUnknown).toBe(1); // it really did arrive before the row had its Log ID
+
+    const [ticket] = await rows({ orderId: order.orderId, type: "TICKET_ISSUED" });
+    expect(ticket.providerMessageId).toBe(logId);
+    expect(ticket.status).toBe("DELIVERED");
+    const events = await prisma.notificationEvent.findMany({ where: { providerMessageId: logId } });
+    expect(events).toHaveLength(1);
+    expect(events[0].notificationId).toBe(ticket.id);
+  });
+
+  it("an organiser number that replied STOP is not sent its queued new-booking message", async () => {
+    const receipts = await import("@/lib/whatsapp-receipts");
+    const original = await prisma.organization.findUniqueOrThrow({ where: { id: orgId }, select: { notificationPhone: true } });
+    const organiserPhone = newPhone();
+    await prisma.organization.update({ where: { id: orgId }, data: { notificationPhone: organiserPhone } });
+    try {
+      const enqueued = await outbox.enqueueNotification(
+        {
+          orgId,
+          type: "ORGANIZER_NEW_ORDER",
+          recipientRole: "ORGANIZER",
+          toPhone: organiserPhone,
+          idempotencyKey: `${TAG}:organiser-stop`,
+          scheduledFor: new Date(),
+          payload: { kind: "MESSAGE", bodyValues: { "1": "x", "2": "y", "3": "z", "4": "1", "5": "w" } },
+        },
+        deps(ENV_ON, omnlyOk([]))
+      );
+      expect(enqueued).toMatchObject({ ok: true, status: "QUEUED" });
+
+      await receipts.recordWhatsAppOptOut(organiserPhone, new Date());
+      const fetchImpl = omnlyOk([]);
+      await outbox.dispatchDueNotifications(deps(ENV_ON, fetchImpl));
+
+      const row = await prisma.notificationLog.findUniqueOrThrow({ where: { idempotencyKey: `${TAG}:organiser-stop` } });
+      expect(row.status).toBe("SKIPPED_NO_CONSENT");
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      await prisma.organization.update({ where: { id: orgId }, data: { notificationPhone: original.notificationPhone } });
+    }
+  });
 });
