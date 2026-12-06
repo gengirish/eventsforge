@@ -5,6 +5,7 @@ import type { OrderStatus } from "@prisma/client";
 import { Loader2 } from "lucide-react";
 import { formatDateTime } from "@/components/format";
 import { OrderStatusBadge } from "@/components/dashboard/states";
+import { Badge } from "@/components/ui/badge";
 import { useRefreshAfterMutation } from "@/components/use-refresh-after-mutation";
 
 /**
@@ -53,13 +54,31 @@ export function useOrderLive(): Ctx | null {
 
 export const orderLiveBase = (status: string, paidAt: string | null) => `${status}|${paidAt ?? ""}`;
 
-export function LiveOrderStatusBadge({ status, paidAt }: { status: OrderStatus; paidAt: string | null }) {
+/**
+ * `awaitingStale` is the server's `isAwaitingStale()` verdict (QA D8). It is shown only while the
+ * effective status is still PENDING, so a Verify on this page drops "Awaiting > 7 days" at the
+ * same instant the badge turns Paid instead of leaving the two side by side until the refresh.
+ */
+export function LiveOrderStatusBadge({
+  status,
+  paidAt,
+  awaitingStale = false,
+}: {
+  status: OrderStatus;
+  paidAt: string | null;
+  awaitingStale?: boolean;
+}) {
   const live = useOrderLive();
   const o = live?.override;
   const effective = o && o.base === orderLiveBase(status, paidAt) ? o.status : status;
   return (
-    <span data-testid="order-status">
-      <OrderStatusBadge status={effective} />
+    <span className="flex flex-wrap items-center gap-2">
+      <span data-testid="order-status">
+        <OrderStatusBadge status={effective} />
+      </span>
+      {awaitingStale && effective === "PENDING" ? (
+        <Badge variant="destructive">Awaiting &gt; 7 days</Badge>
+      ) : null}
     </span>
   );
 }

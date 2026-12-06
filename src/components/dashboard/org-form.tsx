@@ -32,8 +32,9 @@ import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
 /**
  * Organization profile and payout settings. `PUT /api/org`, OWNER only.
  *
- * `slug` is still not here and still not editable: it is the public /o/[orgSlug] URL that has
- * already been shared, and changing it breaks every link. That is a support action.
+ * `slug` is still not here: it is edited in its own card, `OrgSlugCard` -> `PUT /api/org/slug`
+ * (QA D10), which records the old slug so every shared link keeps redirecting. A slug change must
+ * never ride along with this form's whole-field-set save.
  *
  * The fee rates **are** editable now. Two things to understand before using them:
  *

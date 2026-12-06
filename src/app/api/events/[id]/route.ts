@@ -20,6 +20,7 @@ import { toEventDto, type EventDto } from "@/app/api/_dto";
 import { planLimitResponse } from "@/app/api/_plan";
 import { checkPublish, loadOrgPlan, paymentModeRefusal } from "@/lib/plans";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
+import { revalidatePublicPaths } from "@/lib/revalidate-public";
 
 /**
  * GET    /api/events/[id]  — one event with its tiers. MANAGER+.
@@ -281,6 +282,7 @@ export const PATCH = withApiErrors(
           longitude: input.longitude,
           paymentMode: input.paymentMode,
           transfersEnabled: input.transfersEnabled,
+          hiddenFromPublic: input.hiddenFromPublic,
           attendeeGroupUrl: nullable(input.attendeeGroupUrl),
           // `null` clears the deadline; `undefined` leaves it alone. Recomputed above rather
           // than passed straight through, because the check needs the merged value.
@@ -293,8 +295,16 @@ export const PATCH = withApiErrors(
         },
         include: {
           ticketTypes: { orderBy: TIER_ORDER_BY },
+          org: { select: { slug: true } },
         },
       });
+
+      // QA D9: hiding or listing an event changes what `/` and the org page list, so refresh
+      // them now rather than after their five-minute ISR window. Never throws.
+      if (input.hiddenFromPublic !== undefined) {
+        const orgSlug = event.org?.slug;
+        revalidatePublicPaths(["/", `/e/${event.slug}`, ...(orgSlug ? [`/o/${orgSlug}`] : [])]);
+      }
 
       return apiOk<EventDto>(toEventDto(event));
     } catch (err) {

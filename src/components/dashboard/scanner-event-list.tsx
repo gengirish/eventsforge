@@ -4,6 +4,7 @@ import { formatDateTime, formatEventWindow } from "@/components/format";
 import { ScannerLink } from "@/components/dashboard/scanner-link";
 import { EventStatusBadge } from "@/components/dashboard/states";
 import type { ScannerEventRow } from "@/components/dashboard/data";
+import { displayEventStatus, isFinishedEvent } from "@/lib/event-display-status";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -20,16 +21,22 @@ export function ScannerEventList({
   events,
   canManage,
   muted = false,
+  now,
 }: {
   events: readonly ScannerEventRow[];
   /** MANAGER+. Below it, the "set a PIN" link would land on a page the API refuses anyway. */
   canManage: boolean;
   /** Past and cancelled events: still reachable, visibly not today's job. */
   muted?: boolean;
+  /** Read once in the server page, never in render. */
+  now: Date;
 }) {
   return (
     <ul className="space-y-3">
-      {events.map((event) => (
+      {events.map((event) => {
+        // A finished event needs no door warning: nobody is about to open it. The PIN still works.
+        const finished = isFinishedEvent(event, now);
+        return (
         <li
           key={event.id}
           className={
@@ -69,7 +76,7 @@ export function ScannerEventList({
                 )}
               </p>
             </div>
-            <EventStatusBadge status={event.status} />
+            <EventStatusBadge status={displayEventStatus(event, now)} />
           </div>
 
           <p className="flex items-center gap-1.5 text-sm">
@@ -83,6 +90,8 @@ export function ScannerEventList({
                   : ""}
                 .
               </span>
+            ) : finished ? (
+              <span className="text-[var(--ink-muted)]">No PIN set.</span>
             ) : (
               <span className="text-warning">
                 No PIN set — door staff cannot open this scanner yet.
@@ -92,13 +101,14 @@ export function ScannerEventList({
 
           <ScannerLink eventId={event.id} />
 
-          {canManage && !event.hasScannerPin ? (
+          {canManage && !event.hasScannerPin && !finished ? (
             <Button asChild variant="outline" size="sm">
               <Link href={`/dashboard/events/${event.id}`}>Set a door PIN</Link>
             </Button>
           ) : null}
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }

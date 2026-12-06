@@ -21,6 +21,7 @@ import { FieldEditor } from "@/components/dashboard/field-editor";
 import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
+import { ListingToggle } from "@/components/dashboard/listing-toggle";
 import { SetupNotice } from "@/components/dashboard/setup-notice";
 import { parseSetupKind } from "@/components/dashboard/setup-kind";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
@@ -35,6 +36,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { displayEventStatus } from "@/lib/event-display-status";
 import Link from "next/link";
 import { Users } from "lucide-react";
 
@@ -154,7 +156,8 @@ export default async function EventPage({ params, searchParams }: Props) {
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-3">
             Status
-            <EventStatusBadge status={event.status} />
+            <EventStatusBadge status={displayEventStatus(event, new Date())} />
+            {event.hiddenFromPublic ? <Badge variant="outline">Hidden from public pages</Badge> : null}
             {event.status === "CANCELLED" && owed.count > 0 ? (
               <Link
                 href={`/dashboard/orders?eventId=${event.id}&refund=outstanding`}
@@ -190,6 +193,9 @@ export default async function EventPage({ params, searchParams }: Props) {
               <dd>{event.timezone}</dd>
             </div>
           </dl>
+          <div className="mt-6 border-t border-[var(--line)] pt-4">
+            <ListingToggle event={event} />
+          </div>
         </CardContent>
       </Card>
 

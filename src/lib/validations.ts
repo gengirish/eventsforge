@@ -232,6 +232,9 @@ export const orgBootstrapSchema = z.object({
 
 export type OrgBootstrapInput = z.infer<typeof orgBootstrapSchema>;
 
+/** `PUT /api/org/slug` -- the org's public `/o/<slug>` address (QA D10). */
+export const orgSlugUpdateSchema = z.object({ slug: slugSchema }).strict();
+
 export const orgUpdateSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
@@ -420,6 +423,11 @@ const eventBase = {
    * column default (true)" on create.
    */
   transfersEnabled: z.boolean().optional(),
+  /**
+   * `Event.hiddenFromPublic` -- unlisted from `/` and the org page, and noindex. Not a sales
+   * gate: `/e/<slug>` still sells. Absent means "leave it alone" / the column default (false).
+   */
+  hiddenFromPublic: z.boolean().optional(),
   /**
    * `Event.attendeeGroupUrl` — ticket holders only, see the schema note. **https only**, unlike
    * `optionalUrl`: this is printed as a button in an email and on a page a holder trusts, and a

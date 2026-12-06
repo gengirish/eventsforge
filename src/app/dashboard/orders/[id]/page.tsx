@@ -11,6 +11,7 @@ import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
+import { isAwaitingStale } from "@/lib/order-staleness";
 import { OrderMoneyCard } from "@/components/dashboard/order-money-card";
 import { UpiVerifyPanel } from "@/components/dashboard/upi-verify-panel";
 import { RegistrationAnswersCard } from "@/components/dashboard/registration-answers";
@@ -97,7 +98,13 @@ export default async function OrderDetailPage({ params }: Props) {
         description={order.eventTitle}
         backHref="/dashboard/orders"
         backLabel="Orders"
-        action={<LiveOrderStatusBadge status={order.status} paidAt={order.paidAt} />}
+        action={
+          <LiveOrderStatusBadge
+            status={order.status}
+            paidAt={order.paidAt}
+            awaitingStale={isAwaitingStale(order, new Date())}
+          />
+        }
       />
 
       <Card>

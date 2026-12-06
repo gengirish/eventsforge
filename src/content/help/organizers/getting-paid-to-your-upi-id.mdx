@@ -1,4 +1,4 @@
-{/* Sources: src/lib/upi.ts, src/app/api/checkout/claim/route.ts, src/components/public/upi-checkout-panel.tsx, src/components/dashboard/org-form.tsx, src/app/api/org/route.ts, src/lib/validations.ts */}
+{/* Sources: src/lib/upi.ts, src/app/api/checkout/claim/route.ts, src/components/public/upi-checkout-panel.tsx, src/components/dashboard/org-form.tsx, src/app/api/org/route.ts, src/lib/validations.ts, src/lib/order-staleness.ts, src/components/dashboard/order-table.tsx */}
 
 On this rail buyers pay straight into your own UPI address. The money is yours the moment it
 lands — it never passes through us, and there is nothing to settle.
@@ -45,7 +45,8 @@ make that automatic — an automatic version of this rail is "type twelve digits
 </Callout>
 
 The order sits at <Badge variant="warning">Awaiting verification</Badge>. Your orders page shows a
-banner counting them, and the order stats panel has a tile that filters straight to them.
+banner counting them, and the order stats panel has a tile that filters straight to them. A claim that has waited more than
+seven days also carries an <Badge variant="destructive">Awaiting &gt; 7 days</Badge> badge.
 
 Approving is one screen: <HelpLink to="organizers/verifying-a-upi-payment" label="Verifying a UPI payment" />.
 

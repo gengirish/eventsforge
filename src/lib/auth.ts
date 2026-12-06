@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { Prisma, type AdminRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { retiredSlugOwner } from "@/lib/org-slug";
 import type { ApiResponse } from "@/lib/api-response";
 import { getSigningKeys, type SigningKey } from "@/lib/tickets";
 
@@ -338,6 +339,8 @@ export type BootstrapResult =
  * unique, so two concurrent bootstraps cannot both land, and the loser is reported as a
  * conflict rather than silently creating a second orphan organization.
  */
+class SlugRetired extends Error {}
+
 export async function bootstrapOrganization(
   input: BootstrapInput
 ): Promise<BootstrapResult> {
@@ -359,6 +362,10 @@ export async function bootstrapOrganization(
         data: { name: input.orgName, slug: input.slug },
         select: { id: true, slug: true },
       });
+      // A renamed org's old slug keeps redirecting to it and is never handed to anyone else --
+      // including a brand-new org whose name happens to slugify to it (Phase 3 review H1).
+      // After the write, for the reason on `retiredSlugOwner()`.
+      if (await retiredSlugOwner(tx, org.slug)) throw new SlugRetired();
       const admin = await tx.admin.create({
         data: {
           orgId: org.id,
@@ -382,6 +389,9 @@ export async function bootstrapOrganization(
       },
     };
   } catch (err) {
+    if (err instanceof SlugRetired) {
+      return { ok: false, status: 409, error: "That organization handle is already taken" };
+    }
     if (
       err instanceof Prisma.PrismaClientKnownRequestError &&
       err.code === "P2002"

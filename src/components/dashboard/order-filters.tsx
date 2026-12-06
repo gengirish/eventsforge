@@ -44,7 +44,9 @@ const DELIVERY = [
 
 /** Only one value today — `?payment=awaiting`. A `Select` rather than a checkbox to match the
  * shape of every other filter on this row and leave room for a future value without a redesign. */
-const PAYMENT = [{ value: "awaiting", label: "Awaiting verification" }] as const;
+const PAYMENT = [
+  { value: "awaiting", label: "Awaiting verification" },
+] as const;
 
 /** `?refund=outstanding` — paid orders not yet fully refunded (cancelled events end up here). */
 const REFUND = [{ value: "outstanding", label: "Not yet refunded" }] as const;
@@ -81,7 +83,9 @@ export function OrderFilters({
     startTransition(() => {
       // `replace`, not `push`: typing four characters should not put four entries in the history
       // and make the back button a chore to escape.
-      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+      router.replace(query ? `${pathname}?${query}` : pathname, {
+        scroll: false,
+      });
     });
   }
 
@@ -103,7 +107,10 @@ export function OrderFilters({
   function onText(value: string) {
     setText(value);
     if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => setParam("q", value.trim() || null), 300);
+    debounce.current = setTimeout(
+      () => setParam("q", value.trim() || null),
+      300,
+    );
   }
 
   const status = params.get("status") ?? ALL;
@@ -112,34 +119,51 @@ export function OrderFilters({
   const payment = params.get("payment") ?? ALL;
   const refund = params.get("refund") ?? ALL;
   const active = Boolean(
-    q || params.get("status") || params.get("eventId") || params.get("delivery") || params.get("payment") || params.get("refund")
+    q ||
+    params.get("status") ||
+    params.get("eventId") ||
+    params.get("delivery") ||
+    params.get("payment") ||
+    params.get("refund"),
   );
 
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <div className="relative min-w-[16rem] flex-1">
-        <Search
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-faint)]"
-        />
-        <Input
-          type="search"
-          value={text}
-          onChange={(e) => onText(e.target.value)}
-          placeholder="Search reference, name or email"
-          aria-label="Search orders by reference, buyer name or buyer email"
-          className="pl-9"
-        />
-        {pending ? (
-          <Loader2
+      <div className="min-w-[16rem] flex-1">
+        <div className="relative">
+          <Search
             aria-hidden="true"
-            className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[var(--ink-faint)]"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--ink-faint)]"
           />
-        ) : null}
+          <Input
+            type="search"
+            value={text}
+            onChange={(e) => onText(e.target.value)}
+            placeholder="Search reference, name or email"
+            aria-label="Search orders by reference, buyer name or buyer email"
+            className="pl-9"
+            aria-describedby="order-search-hint"
+          />
+          {pending ? (
+            <Loader2
+              aria-hidden="true"
+              className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[var(--ink-faint)]"
+            />
+          ) : null}
+        </div>
+        <p
+          id="order-search-hint"
+          className="mt-1 text-xs text-[var(--ink-muted)]"
+        >
+          Searches as you type — reference, buyer name or email.
+        </p>
       </div>
 
       <Select value={status} onValueChange={(v) => setParam("status", v)}>
-        <SelectTrigger className="w-[11rem]" aria-label="Filter by order status">
+        <SelectTrigger
+          className="w-[11rem]"
+          aria-label="Filter by order status"
+        >
           <SelectValue placeholder="Any status" />
         </SelectTrigger>
         <SelectContent>
@@ -153,7 +177,10 @@ export function OrderFilters({
       </Select>
 
       <Select value={delivery} onValueChange={(v) => setParam("delivery", v)}>
-        <SelectTrigger className="w-[11rem]" aria-label="Filter by ticket email state">
+        <SelectTrigger
+          className="w-[11rem]"
+          aria-label="Filter by ticket email state"
+        >
           <SelectValue placeholder="Any ticket email" />
         </SelectTrigger>
         <SelectContent>
@@ -167,7 +194,10 @@ export function OrderFilters({
       </Select>
 
       <Select value={payment} onValueChange={(v) => setParam("payment", v)}>
-        <SelectTrigger className="w-[13rem]" aria-label="Filter by payment verification">
+        <SelectTrigger
+          className="w-[13rem]"
+          aria-label="Filter by payment verification"
+        >
           <SelectValue placeholder="Any payment" />
         </SelectTrigger>
         <SelectContent>
@@ -181,7 +211,10 @@ export function OrderFilters({
       </Select>
 
       <Select value={refund} onValueChange={(v) => setParam("refund", v)}>
-        <SelectTrigger className="w-[13rem]" aria-label="Filter by refund state">
+        <SelectTrigger
+          className="w-[13rem]"
+          aria-label="Filter by refund state"
+        >
           <SelectValue placeholder="Any refund state" />
         </SelectTrigger>
         <SelectContent>
@@ -211,7 +244,12 @@ export function OrderFilters({
       ) : null}
 
       {active ? (
-        <Button type="button" variant="ghost" size="sm" onClick={() => push(new URLSearchParams())}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => push(new URLSearchParams())}
+        >
           <X aria-hidden="true" className="size-4" />
           Clear
         </Button>
