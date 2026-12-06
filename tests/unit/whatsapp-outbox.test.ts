@@ -25,6 +25,7 @@ const AUTH_KEY = "omnly-test-key-Zx81Qp0w";
 let prisma: PrismaClient;
 let outbox: typeof import("@/lib/whatsapp-outbox");
 let checkout: typeof import("@/lib/checkout");
+let consentLib: typeof import("@/lib/whatsapp-consent");
 let orgId: string;
 const phones: string[] = [];
 
@@ -46,6 +47,8 @@ const ENV_ON = {
   OMNLY_WID_EVENT_CANCELLED: "104",
   OMNLY_WID_ORGANISER_NEW_BOOKING: "105",
   WHATSAPP_REMINDER_OFFSETS_HOURS: "24",
+  // A public origin, so Resend's dead-link guard (the one `deliverOrder()` applies) lets it through.
+  NEXT_PUBLIC_APP_URL: "https://www.eventsforge.test",
 };
 const ENV_OFF = { ...ENV_ON, WHATSAPP_NOTIFICATIONS_ENABLED: "false" };
 
@@ -114,8 +117,19 @@ async function makeEvent(startsAt: Date, opts: { price?: number } = {}) {
 }
 
 let refSeq = 0;
-/** A PAID order with `tickets` ISSUED tickets, written directly — for tests not about the money path. */
-async function makePaidOrder(input: { eventId: string; tierId: string; phone: string | null; tickets?: number; totalPaise?: number }) {
+/**
+ * A PAID order with `tickets` ISSUED tickets, written directly — for tests not about the money path.
+ * The booking's WhatsApp box is ticked unless `whatsappOptIn: false` says otherwise (and only when
+ * there is a phone to tick it for), so the phone-level consent is what most tests here vary.
+ */
+async function makePaidOrder(input: {
+  eventId: string;
+  tierId: string;
+  phone: string | null;
+  tickets?: number;
+  totalPaise?: number;
+  whatsappOptIn?: boolean;
+}) {
   refSeq += 1;
   const reference = `EF-${TAG.slice(-6).toUpperCase()}${refSeq}`;
   const order = await prisma.order.create({
@@ -135,6 +149,9 @@ async function makePaidOrder(input: { eventId: string; tierId: string; phone: st
       platformFeeBpsSnapshot: 0,
       totalPaise: input.totalPaise ?? 0,
       paymentModeSnapshot: "GATEWAY",
+      ...(input.phone && input.whatsappOptIn !== false
+        ? { whatsappOptIn: true, whatsappOptInAt: new Date() }
+        : {}),
     },
     select: { id: true },
   });
@@ -170,6 +187,7 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
     ({ prisma } = await import("@/lib/prisma"));
     outbox = await import("@/lib/whatsapp-outbox");
     checkout = await import("@/lib/checkout");
+    consentLib = await import("@/lib/whatsapp-consent");
     await prisma.$queryRaw`SELECT 1`;
     const org = await prisma.organization.create({
       data: { name: TAG, slug: TAG, plan: "PRO", notificationPhone: newPhone() },
@@ -216,6 +234,8 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
     });
     expect(pending.ok).toBe(true);
     if (!pending.ok) return;
+    // The box ticked at checkout — what `/api/checkout/hold` records right after this call.
+    expect(await consentLib.recordCheckoutWhatsAppConsent({ orderId: pending.order.id })).toEqual({ ok: true, phone });
 
     // Three deliveries of the same confirmation, the way Razorpay retries a webhook…
     const results = [];
@@ -275,6 +295,8 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
     expect(new Set((await attendee(a.orderId)).map((r) => r.status))).toEqual(new Set(["SKIPPED_NO_CONSENT"]));
     expect(new Set((await attendee(b.orderId)).map((r) => r.status))).toEqual(new Set(["SKIPPED_NO_CONSENT"]));
     expect(new Set((await attendee(c.orderId)).map((r) => r.status))).toEqual(new Set(["SKIPPED_DISABLED"]));
+    expect((await attendee(b.orderId))[0].error).toBe("This number has not agreed to WhatsApp, or replied STOP");
+    expect((await attendee(c.orderId))[0].error).toMatch(/switched off/);
     // A buyer who gave no number has nothing to consent with: no attendee row at all.
     expect(await attendee(noPhone.orderId)).toHaveLength(0);
 
@@ -466,6 +488,7 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
           orgId,
           type: "EVENT_REMINDER_24H",
           recipientRole: "ATTENDEE",
+          bookingConsent: true,
           toPhone: phone,
           idempotencyKey: `race:${TAG}:${i}`,
           scheduledFor: new Date(Date.now() - 1000),
@@ -671,5 +694,198 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
     } finally {
       await prisma.organization.update({ where: { id: orgId }, data: { notificationPhone: original.notificationPhone } });
     }
+  });
+  // ── Phase 5: consent is per booking ──────────────────────────────────────────────────────────
+
+  it("a booking whose box was not ticked gets no WhatsApp, even from a number that consented before", async () => {
+    const phone = newPhone();
+    await consent(phone); // an earlier booking ticked it — that does not carry over
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const order = await makePaidOrder({ eventId, tierId, phone, tickets: 2, whatsappOptIn: false });
+
+    const fetchImpl = omnlyOk([]);
+    await outbox.enqueueOrderWhatsApp(order.orderId, deps(ENV_ON, fetchImpl));
+
+    const attendee = await rows({ orderId: order.orderId, recipientRole: "ATTENDEE" });
+    // Recorded as declined, so the organiser's badge can say "No consent" rather than nothing.
+    expect(attendee.filter((r) => r.type === "TICKET_ISSUED").map((r) => r.status)).toEqual([
+      "SKIPPED_NO_CONSENT",
+      "SKIPPED_NO_CONSENT",
+    ]);
+    // …with the reason the organiser's notifications list shows.
+    expect(attendee[0].error).toBe("The buyer did not tick WhatsApp on this booking");
+    // No reminder row at all: a reminder is only ever scheduled for a booking that asked.
+    expect(attendee.filter((r) => r.type !== "TICKET_ISSUED")).toHaveLength(0);
+    // The organiser's own alert does not depend on the buyer's choice.
+    const organiser = await rows({ orderId: order.orderId, recipientRole: "ORGANIZER" });
+    expect(organiser.map((r) => r.status)).toEqual(["QUEUED"]);
+
+    await outbox.dispatchDueNotifications(deps(ENV_ON, fetchImpl));
+    expect(fetchImpl.mock.calls.filter(([, init]) => String(init?.body).includes(phone.slice(3)))).toHaveLength(0);
+  });
+
+  it("an event cancellation reaches only the bookings that ticked the box", async () => {
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const yes = newPhone();
+    const no = newPhone();
+    await consent(yes);
+    await consent(no);
+    const ticked = await makePaidOrder({ eventId, tierId, phone: yes });
+    await makePaidOrder({ eventId, tierId, phone: no, whatsappOptIn: false });
+
+    const cancelledAt = new Date();
+    const event = await prisma.event.update({
+      where: { id: eventId },
+      data: { status: "CANCELLED", cancelledAt },
+      select: { scheduleVersion: true },
+    });
+    const sent: Sent[] = [];
+    const fetchImpl = omnlyOk(sent);
+    await outbox.onEventCancelled(
+      { orgId, eventId, cancelledAt, scheduleVersion: event.scheduleVersion },
+      deps(ENV_ON, fetchImpl)
+    );
+    await outbox.dispatchDueNotifications(deps(ENV_ON, fetchImpl));
+
+    const notices = await rows({ eventId, type: "EVENT_CANCELLED", toPhone: { not: null } });
+    expect(notices.map((r) => r.orderId)).toEqual([ticked.orderId]);
+    expect(sent.some((m) => m.mobile === no.slice(3))).toBe(false);
+    expect(sent.filter((m) => m.mobile === yes.slice(3))).toHaveLength(1);
+  });
+
+  it("recordCheckoutWhatsAppConsent dates the booking and the number, and refuses a paid or phoneless order", async () => {
+    const phone = newPhone();
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const at = new Date("2026-12-06T10:00:00.000Z");
+
+    const pending = await checkout.createPendingOrder({
+      eventId,
+      buyer: { name: "Asha", email: `${TAG}-consent@example.test`, phone },
+      items: [{ ticketTypeId: tierId, quantity: 1 }],
+      form: { order: {}, tickets: [{}] },
+    });
+    expect(pending.ok).toBe(true);
+    if (!pending.ok) return;
+
+    expect(await consentLib.recordCheckoutWhatsAppConsent({ orderId: pending.order.id, now: at })).toEqual({
+      ok: true,
+      phone,
+    });
+    const order = await prisma.order.findUniqueOrThrow({ where: { id: pending.order.id } });
+    expect(order.whatsappOptIn).toBe(true);
+    expect(order.whatsappOptInAt?.toISOString()).toBe(at.toISOString());
+    const pref = await prisma.notificationPreference.findUniqueOrThrow({ where: { phone } });
+    expect(pref.whatsappOptIn).toBe(true);
+    expect(pref.whatsappOptInAt?.toISOString()).toBe(at.toISOString());
+
+    // A paid order's consent is fixed: a late call (a replayed hold body, say) changes nothing.
+    const paid = await makePaidOrder({ eventId, tierId, phone: newPhone(), whatsappOptIn: false });
+    expect((await consentLib.recordCheckoutWhatsAppConsent({ orderId: paid.orderId })).ok).toBe(false);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: paid.orderId } })).whatsappOptIn).toBe(false);
+
+    // No phone, nothing to consent with.
+    const noPhone = await checkout.createPendingOrder({
+      eventId,
+      buyer: { name: "Asha", email: `${TAG}-consent2@example.test` },
+      items: [{ ticketTypeId: tierId, quantity: 1 }],
+      form: { order: {}, tickets: [{}] },
+    });
+    expect(noPhone.ok).toBe(true);
+    if (!noPhone.ok) return;
+    expect((await consentLib.recordCheckoutWhatsAppConsent({ orderId: noPhone.order.id })).ok).toBe(false);
+  });
+
+  // ── Phase 5: Resend ticket ───────────────────────────────────────────────────────────────────
+
+  it("Resend queues one fresh message per held ticket, refuses for 10 minutes, then takes a new suffix", async () => {
+    const phone = newPhone();
+    await consent(phone);
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const order = await makePaidOrder({ eventId, tierId, phone, tickets: 2 });
+    await outbox.enqueueOrderWhatsApp(order.orderId, deps(ENV_ON, omnlyOk([])));
+
+    const first = await outbox.resendOrderTicketsWhatsApp({ orderId: order.orderId, orgId }, deps(ENV_ON, omnlyOk([])));
+    expect(first).toEqual({ ok: true, queued: 2, toPhone: phone, resendNumber: 1 });
+
+    const soon = await outbox.resendOrderTicketsWhatsApp({ orderId: order.orderId, orgId }, deps(ENV_ON, omnlyOk([])));
+    expect(soon).toMatchObject({ ok: false, reason: "TOO_SOON" });
+    if (!soon.ok && soon.reason === "TOO_SOON") {
+      expect(soon.retryAfterSeconds).toBeGreaterThan(9 * 60);
+      expect(soon.retryAfterSeconds).toBeLessThanOrEqual(10 * 60);
+    }
+
+    const later = new Date(Date.now() + 11 * 60_000);
+    const second = await outbox.resendOrderTicketsWhatsApp(
+      { orderId: order.orderId, orgId },
+      deps(ENV_ON, omnlyOk([]), later)
+    );
+    expect(second).toEqual({ ok: true, queued: 2, toPhone: phone, resendNumber: 2 });
+
+    const tickets = await rows({ orderId: order.orderId, type: "TICKET_ISSUED" });
+    const keys = tickets.map((r) => r.idempotencyKey ?? "");
+    expect(keys.filter((k) => !k.includes(":resend"))).toHaveLength(2); // the originals
+    expect(keys.filter((k) => k.endsWith(":resend1"))).toHaveLength(2);
+    expect(keys.filter((k) => k.endsWith(":resend2"))).toHaveLength(2);
+    expect(new Set(keys).size).toBe(6);
+  });
+
+  it("five concurrent Resend presses write one resend, not five", async () => {
+    const phone = newPhone();
+    await consent(phone);
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const order = await makePaidOrder({ eventId, tierId, phone, tickets: 2 });
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        outbox.resendOrderTicketsWhatsApp({ orderId: order.orderId, orgId }, deps(ENV_ON, omnlyOk([])))
+      )
+    );
+    // Presses that read before any row existed agree on resend #1 and collapse on the unique key;
+    // presses that read after one did are refused TOO_SOON. Either way: one resend's worth of rows.
+    const queued = results.reduce((n, r) => n + (r.ok ? r.queued : 0), 0);
+    expect(queued).toBe(2);
+    expect(results.every((r) => r.ok || r.reason === "TOO_SOON")).toBe(true);
+    const resends = await rows({ orderId: order.orderId, idempotencyKey: { contains: ":resend" } });
+    expect(resends).toHaveLength(2);
+    expect(resends.every((r) => r.idempotencyKey?.endsWith(":resend1"))).toBe(true);
+  });
+
+  it("Resend refusals write nothing", async () => {
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const consented = newPhone();
+    await consent(consented);
+    const stopped = newPhone();
+    await consent(stopped, "OUT");
+
+    const unticked = await makePaidOrder({ eventId, tierId, phone: consented, whatsappOptIn: false });
+    const stop = await makePaidOrder({ eventId, tierId, phone: stopped });
+    const noPhone = await makePaidOrder({ eventId, tierId, phone: null });
+    const ok = await makePaidOrder({ eventId, tierId, phone: consented });
+    const d = deps(ENV_ON, omnlyOk([]));
+
+    const resend = (orderId: string, dd = d, org = orgId) =>
+      outbox.resendOrderTicketsWhatsApp({ orderId, orgId: org }, dd);
+    expect(await resend(unticked.orderId)).toMatchObject({ ok: false, reason: "NO_CONSENT" });
+    expect(await resend(stop.orderId)).toMatchObject({ ok: false, reason: "NO_CONSENT" });
+    expect(await resend(noPhone.orderId)).toMatchObject({ ok: false, reason: "NO_PHONE" });
+    // Another organisation's order is "not found", never "not yours".
+    expect(await resend(ok.orderId, d, "someone-elses-org")).toMatchObject({ ok: false, reason: "NOT_FOUND" });
+    expect(await resend(ok.orderId, deps(ENV_OFF, omnlyOk([])))).toMatchObject({ ok: false, reason: "SWITCHED_OFF" });
+    expect(
+      await resend(ok.orderId, deps({ ...ENV_ON, OMNLY_WID_BOOKING_CONFIRMED: "" }, omnlyOk([])))
+    ).toMatchObject({ ok: false, reason: "NOT_CONFIGURED" });
+    // A localhost origin: the button would carry a token no live site can serve.
+    expect(
+      await resend(ok.orderId, deps({ ...ENV_ON, NEXT_PUBLIC_APP_URL: "http://localhost:3000" }, omnlyOk([])))
+    ).toMatchObject({ ok: false, reason: "LINK_UNUSABLE" });
+
+    await prisma.ticket.updateMany({ where: { orderId: ok.orderId }, data: { status: "VOIDED" } });
+    expect(await resend(ok.orderId)).toMatchObject({ ok: false, reason: "NO_TICKETS" });
+
+    const written = await rows({
+      orderId: { in: [unticked.orderId, stop.orderId, noPhone.orderId, ok.orderId] },
+      idempotencyKey: { contains: ":resend" },
+    });
+    expect(written).toHaveLength(0);
   });
 });

@@ -4,6 +4,7 @@ import { Prisma, type NotificationStatus } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import {
+  getOmnlyConfig,
   getOmnlyTemplateWid,
   OMNLY_WID_ENV,
   readReminderOffsets,
@@ -13,7 +14,9 @@ import {
 } from "@/lib/omnly/config";
 import { sendTemplate, type OmnlyDeps } from "@/lib/omnly/client";
 import { splitE164 } from "@/lib/omnly/phone";
+import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 import { adoptOrphanReceipts } from "@/lib/whatsapp-receipts";
+import { WHATSAPP_RESEND_COOLDOWN_MS } from "@/lib/whatsapp-status";
 import {
   bookingConfirmedTemplate,
   eventCancelledTemplate,
@@ -197,12 +200,6 @@ async function organiserOptedOut(phone: string): Promise<boolean> {
 export type EnqueueInput = {
   orgId: string;
   type: OmnlyNotificationType;
-  /**
-   * ATTENDEE: sent only with `NotificationPreference` consent for `toPhone`.
-   * ORGANIZER: `toPhone` is the org's own `notificationPhone`, which an OWNER set — that setting is
-   * the consent.
-   */
-  recipientRole: "ATTENDEE" | "ORGANIZER";
   toPhone: string;
   idempotencyKey: string;
   scheduledFor: Date;
@@ -210,7 +207,24 @@ export type EnqueueInput = {
   ticketId?: string | null;
   eventId?: string | null;
   payload: MessagePayload;
-};
+} & (
+  | {
+      /**
+       * Sent only when BOTH hold: this booking's checkout box was ticked (`bookingConsent`, from
+       * `Order.whatsappOptIn`) and the number has not withdrawn consent since
+       * (`NotificationPreference`). Required, so a new caller cannot forget the booking's half.
+       */
+      recipientRole: "ATTENDEE";
+      bookingConsent: boolean;
+    }
+  | {
+      /**
+       * `toPhone` is the org's own `notificationPhone`, which an OWNER set — that setting is the
+       * consent — unless the number has since replied STOP.
+       */
+      recipientRole: "ORGANIZER";
+    }
+);
 
 export type EnqueueResult =
   | { ok: true; id: string; status: NotificationStatus; created: boolean }
@@ -220,8 +234,8 @@ export type EnqueueResult =
  * Write one WhatsApp notification, or return the one already written under the same key.
  *
  * Status on creation, in this order:
- *   - SKIPPED_NO_CONSENT — an attendee who has not opted in, or has opted out; an organiser number
- *                          that replied STOP;
+ *   - SKIPPED_NO_CONSENT — a booking whose WhatsApp box was not ticked, a number that has opted
+ *                          out since (STOP), or an organiser number that replied STOP;
  *   - FAILED             — a number Omnly cannot address (outside India), so it is visible;
  *   - SKIPPED_DISABLED   — the master switch is off;
  *   - QUEUED             — everything else, due at `scheduledFor`.
@@ -237,12 +251,21 @@ export async function enqueueNotification(input: EnqueueInput, deps: OutboxDeps 
 
     let status: NotificationStatus;
     let error: string | null = null;
-    const noConsent =
+    // The reason is recorded with the skip, so the organiser's notifications list can say *why*
+    // nothing was sent rather than only that it was not.
+    const noConsentReason =
       input.recipientRole === "ATTENDEE"
-        ? !(await attendeeConsents(input.toPhone))
-        : await organiserOptedOut(input.toPhone);
-    if (noConsent) {
+        ? !input.bookingConsent
+          ? "The buyer did not tick WhatsApp on this booking"
+          : !(await attendeeConsents(input.toPhone))
+            ? "This number has not agreed to WhatsApp, or replied STOP"
+            : null
+        : (await organiserOptedOut(input.toPhone))
+          ? "The organiser's number replied STOP"
+          : null;
+    if (noConsentReason) {
       status = "SKIPPED_NO_CONSENT";
+      error = noConsentReason;
     } else {
       const phone = splitE164(input.toPhone);
       if (!phone.ok) {
@@ -250,6 +273,7 @@ export async function enqueueNotification(input: EnqueueInput, deps: OutboxDeps 
         error = phone.error;
       } else if (!readWhatsAppFlag(deps.env).enabled) {
         status = "SKIPPED_DISABLED";
+        error = "WhatsApp sending was switched off (WHATSAPP_NOTIFICATIONS_ENABLED)";
       } else {
         status = "QUEUED";
       }
@@ -348,6 +372,7 @@ async function enqueueReminders(
           orgId: order.orgId,
           type,
           recipientRole: "ATTENDEE",
+          bookingConsent: true, // only reached for a ticked booking — see enqueueOrderWhatsApp()
           toPhone: order.buyerPhone,
           idempotencyKey: outboxKey.reminder(type, order.id, event.scheduleVersion, order.buyerPhone),
           scheduledFor: at,
@@ -391,6 +416,7 @@ export async function enqueueOrderWhatsApp(orderId: string, deps: OutboxDeps = {
         status: true,
         buyerName: true,
         buyerPhone: true,
+        whatsappOptIn: true,
         totalPaise: true,
         org: { select: { notificationPhone: true } },
         tickets: {
@@ -424,6 +450,7 @@ export async function enqueueOrderWhatsApp(orderId: string, deps: OutboxDeps = {
               orgId: order.orgId,
               type: "TICKET_ISSUED",
               recipientRole: "ATTENDEE",
+              bookingConsent: order.whatsappOptIn,
               toPhone: buyerPhone,
               idempotencyKey: outboxKey.ticketIssued(ticket.id, buyerPhone),
               scheduledFor: now,
@@ -446,7 +473,9 @@ export async function enqueueOrderWhatsApp(orderId: string, deps: OutboxDeps = {
           )
         );
       }
-      if (held.length > 0) {
+      // An unticked booking keeps its "No consent" ticket rows (the dashboard badge reads them)
+      // but writes no reminder rows — there is nothing to remind about on a channel it never chose.
+      if (held.length > 0 && order.whatsappOptIn) {
         results.push(
           ...(await enqueueReminders(
             { id: order.id, orgId: order.orgId, reference: order.reference, buyerName: order.buyerName, buyerPhone },
@@ -494,6 +523,172 @@ export async function enqueueOrderWhatsApp(orderId: string, deps: OutboxDeps = {
     console.error(`[whatsapp] enqueueOrderWhatsApp failed for order ${orderId}`, errorName(err));
     return { attempted: false, results: [] };
   }
+}
+
+// ── Resend (the organiser's "Resend ticket on WhatsApp") ──────────────────────────────────────────
+
+/** Marks a resend's idempotency key: `TICKET_ISSUED:{ticketId}:{e164}:resend{n}`. */
+const RESEND_MARKER = ":resend";
+const RESEND_NUMBER = /:resend(\d+)$/;
+
+export type ResendRefusal =
+  | "NOT_FOUND"
+  | "NOT_PAID"
+  | "NO_PHONE"
+  | "NO_CONSENT"
+  | "EVENT_OVER"
+  | "NO_TICKETS"
+  | "SWITCHED_OFF"
+  | "NOT_CONFIGURED"
+  | "LINK_UNUSABLE";
+
+export type ResendResult =
+  | { ok: true; queued: number; toPhone: string; resendNumber: number }
+  | { ok: false; reason: ResendRefusal; message: string }
+  | { ok: false; reason: "TOO_SOON"; message: string; retryAfterSeconds: number };
+
+/**
+ * Queue the booking-confirmed message again for every ticket the buyer still holds, under a fresh
+ * idempotency key, and start a dispatch. Organiser-initiated; the route is MANAGER+ and org-scoped.
+ *
+ * **Once per booking per `WHATSAPP_RESEND_COOLDOWN_MS` (10 min), and the database decides.** The
+ * window is measured from the newest resend row for the order — not an in-memory counter, which on
+ * serverless is one per instance. Two clicks racing past that read compute the same resend number,
+ * so they write the same keys and the unique index collapses them into one; a later resend gets the
+ * next number and therefore new keys. A fresh key is the whole point: the original row's key is
+ * spent, and reusing it would return the old row and send nothing.
+ *
+ * Refused **before anything is written** when it could not be sent — no consent for this booking,
+ * the switch off, Omnly or the template not configured — so a refusal never leaves a row behind
+ * and the organiser is told why rather than seeing a quiet "skipped" later.
+ */
+export async function resendOrderTicketsWhatsApp(
+  input: { orderId: string; orgId: string },
+  deps: OutboxDeps = {}
+): Promise<ResendResult> {
+  if (!readWhatsAppFlag(deps.env).enabled) {
+    return { ok: false, reason: "SWITCHED_OFF", message: "WhatsApp sending is switched off for this site." };
+  }
+  const config = deps.omnly?.config !== undefined ? deps.omnly.config : getOmnlyConfig(deps.env);
+  if (!config || !getOmnlyTemplateWid("TICKET_ISSUED", deps.env)) {
+    return { ok: false, reason: "NOT_CONFIGURED", message: "WhatsApp delivery is not set up yet." };
+  }
+  // The same guard `deliverOrder()` applies before it queues anything: a ticket button carrying a
+  // token this deployment's public origin cannot serve (a localhost dev box) is a dead link.
+  const linkProblem = unusableBaseUrl(deps.env?.NEXT_PUBLIC_APP_URL ?? siteUrl());
+  if (linkProblem) {
+    return {
+      ok: false,
+      reason: "LINK_UNUSABLE",
+      message: "This site cannot send ticket links yet: its public address is not set.",
+    };
+  }
+
+  const order = await prisma.order.findFirst({
+    where: { id: input.orderId, orgId: input.orgId },
+    select: {
+      id: true,
+      orgId: true,
+      eventId: true,
+      reference: true,
+      status: true,
+      buyerName: true,
+      buyerPhone: true,
+      whatsappOptIn: true,
+      totalPaise: true,
+      tickets: {
+        select: {
+          id: true,
+          token: true,
+          code: true,
+          status: true,
+          ticketType: { select: { name: true } },
+          transfers: { where: { status: "CLAIMED" }, take: 1, select: { id: true } },
+        },
+        orderBy: { code: "asc" },
+      },
+    },
+  });
+  if (!order) return { ok: false, reason: "NOT_FOUND", message: "Order not found." };
+  if (order.status !== "PAID" && order.status !== "PARTIALLY_REFUNDED") {
+    return { ok: false, reason: "NOT_PAID", message: "Only a paid booking has a ticket to resend." };
+  }
+  const phone = order.buyerPhone;
+  if (!phone) return { ok: false, reason: "NO_PHONE", message: "This booking has no phone number." };
+  if (!order.whatsappOptIn || !(await attendeeConsents(phone))) {
+    return {
+      ok: false,
+      reason: "NO_CONSENT",
+      message: "The buyer did not ask for WhatsApp on this booking, or has replied STOP. Use email instead.",
+    };
+  }
+  const event = await prisma.event.findUnique({ where: { id: order.eventId }, select: EVENT_SELECT });
+  if (!event || event.status === "CANCELLED" || event.endsAt <= nowOf(deps)) {
+    return { ok: false, reason: "EVENT_OVER", message: "The event is over or cancelled." };
+  }
+  const held = order.tickets.filter((t) => t.status === "ISSUED" && t.transfers.length === 0);
+  if (held.length === 0) {
+    return { ok: false, reason: "NO_TICKETS", message: "The buyer holds no valid ticket on this booking." };
+  }
+
+  const previous = await prisma.notificationLog.findMany({
+    where: {
+      orderId: order.id,
+      channel: "WHATSAPP",
+      type: "TICKET_ISSUED",
+      idempotencyKey: { contains: RESEND_MARKER },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { idempotencyKey: true, createdAt: true },
+    take: 200,
+  });
+  const now = nowOf(deps);
+  if (previous.length > 0) {
+    const waitMs = previous[0].createdAt.getTime() + WHATSAPP_RESEND_COOLDOWN_MS - now.getTime();
+    if (waitMs > 0) {
+      const minutes = Math.ceil(waitMs / 60_000);
+      return {
+        ok: false,
+        reason: "TOO_SOON",
+        message: `Already resent recently. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
+        retryAfterSeconds: Math.ceil(waitMs / 1000),
+      };
+    }
+  }
+  const resendNumber =
+    1 + Math.max(0, ...previous.map((p) => Number(RESEND_NUMBER.exec(p.idempotencyKey ?? "")?.[1] ?? 0)));
+
+  let queued = 0;
+  for (const [index, ticket] of held.entries()) {
+    const result = await enqueueNotification(
+      {
+        orgId: order.orgId,
+        type: "TICKET_ISSUED",
+        recipientRole: "ATTENDEE",
+        bookingConsent: order.whatsappOptIn,
+        toPhone: phone,
+        idempotencyKey: `${outboxKey.ticketIssued(ticket.id, phone)}${RESEND_MARKER}${resendNumber}`,
+        scheduledFor: now,
+        orderId: order.id,
+        ticketId: ticket.id,
+        eventId: event.id,
+        payload: messagePayload(
+          bookingConfirmedTemplate({
+            buyerName: order.buyerName,
+            event: templateEvent(event),
+            ticket: { token: ticket.token, code: ticket.code, tierName: ticket.ticketType.name },
+            position: index + 1,
+            ticketCount: held.length,
+            reference: order.reference,
+            totalPaise: order.totalPaise,
+          })
+        ),
+      },
+      deps
+    );
+    if (result.ok && result.created && result.status === "QUEUED") queued++;
+  }
+  return { ok: true, queued, toPhone: phone, resendNumber };
 }
 
 // ── Trigger 2: an event's schedule changed, or it was cancelled ──────────────────────────────────
@@ -960,6 +1155,9 @@ async function expandFanout(
         eventId: event.id,
         status: { in: ["PAID", "PARTIALLY_REFUNDED"] },
         buyerPhone: { not: null },
+        // Only bookings that ticked the WhatsApp box. Recording a skip per unticked booking on
+        // every change to a large event would be noise, not a record.
+        whatsappOptIn: true,
         tickets: { some: { status: "ISSUED" } },
         ...(cursor ? { id: { gt: cursor } } : {}),
       },
@@ -978,6 +1176,7 @@ async function expandFanout(
               orgId: order.orgId,
               type: "EVENT_UPDATED",
               recipientRole: "ATTENDEE",
+              bookingConsent: true,
               toPhone: phone,
               idempotencyKey: outboxKey.eventUpdated(order.id, event.scheduleVersion, phone),
               scheduledFor: now,
@@ -1000,6 +1199,7 @@ async function expandFanout(
               orgId: order.orgId,
               type: "EVENT_CANCELLED",
               recipientRole: "ATTENDEE",
+              bookingConsent: true,
               toPhone: phone,
               idempotencyKey: outboxKey.eventCancelled(order.id, (event.cancelledAt ?? now).getTime(), phone),
               scheduledFor: now,

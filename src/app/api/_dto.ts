@@ -781,15 +781,19 @@ export type OrderStatsDto = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * `POST /api/orders/[id]/whatsapp` success body — the WhatsApp analogue of `OrderResendDto`.
+ * `POST /api/orders/[id]/whatsapp` success body — "Resend ticket on WhatsApp", through Omnly.
  *
- * `toPhones` is reported by the sender (which numbers `notify()` actually delivered to), not
- * re-derived after the fact, for the identical reason `OrderResendDto.toEmails` is — see that
- * type's doc comment and CLAUDE.md's note on `groupByCurrentHolder()`. A list, not one phone,
- * because a transferred ticket reaches its new holder's number and not the buyer's.
+ * `toPhone` is the number the queued messages are addressed to, reported by
+ * `resendOrderTicketsWhatsApp()` rather than re-derived — the same reason `OrderResendDto.toEmails`
+ * is. One number, not a list: WhatsApp goes to the booking's buyer only, and only for tickets they
+ * still hold (a transferred ticket is not resent to the buyer, whose link was rotated away).
+ *
+ * `queued` is how many messages this press wrote; 0 means a racing press already queued the same
+ * resend. Queued is not delivered — the badge on the order shows what happened next.
  */
 export type OrderWhatsappDto = {
-  toPhones: string[];
+  toPhone: string;
+  queued: number;
   resentAt: string;
 };
 

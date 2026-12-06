@@ -1,164 +1,70 @@
-import type { NextRequest } from "next/server";
-import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { rateLimitAsync } from "@/lib/rate-limit";
-import { groupByCurrentHolderPhone } from "@/lib/delivery-recipients";
-import { notify } from "@/lib/notifications";
-import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
+import { NextResponse, type NextRequest } from "next/server";
+import { apiOk, requireRole, withApiErrors } from "@/lib/auth";
+import type { ApiResponse } from "@/lib/api-response";
+import {
+  resendOrderTicketsWhatsApp,
+  scheduleWhatsAppDispatch,
+  type ResendRefusal,
+} from "@/lib/whatsapp-outbox";
 import type { OrderWhatsappDto } from "@/app/api/_dto";
 
 /**
- * POST /api/orders/[id]/whatsapp — re-send a paid order's ticket links over WhatsApp. MANAGER+,
- * org-scoped. Mirrors `POST /api/orders/[id]/resend` (`src/app/api/orders/[id]/resend/route.ts`)
- * exactly in shape: same role floor, same rate-limit key (the **order**, not the caller — the
- * harm is one attendee's phone filling up, a property of the order, not of who clicks the
- * button), same "report what the sender actually reached" contract.
+ * POST /api/orders/[id]/whatsapp — "Resend ticket on WhatsApp". MANAGER+, org-scoped.
  *
- * Deliberately a separate endpoint from `.../resend` rather than a channel flag on it: the two
- * channels have different consent gates (`NotificationPreference.whatsappOptIn`, resolved per
- * holder below) and different failure shapes, and collapsing them would make "resend" silently
- * try a channel nobody asked for.
+ * **Sends through Omnly now, not the hub.** This route used to call `notify()`'s WhatsApp channel,
+ * which goes to the IntelliForge hub — never configured, so every press answered "nobody reached".
+ * Phase 0 of the WhatsApp work made Omnly the provider; the hub client is kept but nothing here
+ * reaches it. The work is `resendOrderTicketsWhatsApp()` (src/lib/whatsapp-outbox.ts): a fresh
+ * booking-confirmed message per ticket the buyer still holds, under a new idempotency key, then a
+ * dispatch after the response.
  *
- * `toPhones` is built from `notify()`'s own outcome, not re-derived — same reasoning as
- * `OrderResendDto.toEmails` (CLAUDE.md's note on `groupByCurrentHolder()`): a panel naming a
- * number the send never reached is worse than no panel.
+ * **One resend per booking per 10 minutes**, decided from the database rather than an in-memory
+ * counter (which on serverless is one per instance) — see that function's comment. A refusal is
+ * decided before anything is written, so a refused press leaves no row behind.
  *
- * **An empty `toPhones` is success, not a failure status.** WhatsApp is opt-in per contact and
- * the hub itself may be unconfigured (CLAUDE.md, "Notifications" — `deliverWhatsApp()` returns
- * `NOT_CONFIGURED` until the hub is wired), so "nobody on this order is WhatsApp-reachable right
- * now" is an ordinary outcome of pressing the button, not an operational error — the caller
- * renders it as "no WhatsApp-reachable number on file" rather than a red toast. Only a real
- * problem with the *order itself* (not found, not paid, no tickets, or an unusable link base) is
- * a non-2xx response.
+ *   200 — queued; `queued` may be 0 when a racing press already queued the same resend.
+ *   404 — no such order in this organization.
+ *   409 — nothing to send: not paid, no phone, no WhatsApp consent on this booking, no held
+ *         ticket, or the event is over. `code` says which.
+ *   429 — resent less than 10 minutes ago; `Retry-After` says how long.
+ *   503 — WhatsApp sending is switched off, Omnly / the template is not configured, or this
+ *         deployment has no public origin to put in a ticket link (`unusableBaseUrl()`).
  */
 
 type Ctx = { params: Promise<{ id: string }> };
 
-const WHATSAPP_RESEND_LIMIT = 3;
-const WHATSAPP_RESEND_WINDOW_MS = 5 * 60_000;
-
-const ORDER_SELECT = {
-  id: true,
-  status: true,
-  eventId: true,
-  reference: true,
-  buyerName: true,
-  buyerPhone: true,
-  event: { select: { title: true } },
-  tickets: {
-    select: {
-      id: true,
-      code: true,
-      token: true,
-      attendeeName: true,
-      attendeePhone: true,
-      transfers: { where: { status: "CLAIMED" }, take: 1, select: { id: true } },
-    },
-    orderBy: { code: "asc" as const },
-  },
-} as const;
+const STATUS_BY_REASON: Record<ResendRefusal | "TOO_SOON", number> = {
+  NOT_FOUND: 404,
+  NOT_PAID: 409,
+  NO_PHONE: 409,
+  NO_CONSENT: 409,
+  EVENT_OVER: 409,
+  NO_TICKETS: 409,
+  TOO_SOON: 429,
+  SWITCHED_OFF: 503,
+  NOT_CONFIGURED: 503,
+  LINK_UNUSABLE: 503,
+};
 
 export const POST = withApiErrors(async (_req: NextRequest, ctx: Ctx): Promise<Response> => {
   const session = await requireRole("MANAGER");
   const { id } = await ctx.params;
 
-  const allowed = await rateLimitAsync(`wa-resend:${id}`, WHATSAPP_RESEND_LIMIT, WHATSAPP_RESEND_WINDOW_MS);
-  if (!allowed) {
-    return apiError(
-      "This order's WhatsApp tickets were re-sent a few times just now. Wait a few minutes before trying again.",
-      429
-    );
-  }
-
-  const order = await prisma.order.findFirst({
-    where: { id, orgId: session.orgId },
-    select: ORDER_SELECT,
-  });
-  if (!order) {
-    return apiError("Order not found", 404);
-  }
-  if (order.status !== "PAID") {
-    return apiError("Only a paid order has tickets to send.", 409);
-  }
-  if (order.tickets.length === 0) {
-    return apiError("This order has no tickets to send.", 409);
-  }
-
-  const base = siteUrl();
-  const unusable = unusableBaseUrl(base);
-  if (unusable) {
-    return apiError("Ticket links are not configured for sending yet.", 502);
-  }
-
-  // Current-holder grouping by phone — `groupByCurrentHolderPhone()`, the same definition
-  // `GET .../whatsapp-forward` uses. This was an inline copy of the rule until the manual forward
-  // needed it too; the two must agree, or the dashboard describes a message that never happened.
-  const { groups, orphans } = groupByCurrentHolderPhone(
-    order.tickets.map((t) => ({
-      id: t.id,
-      attendeeName: t.attendeeName,
-      attendeePhone: t.attendeePhone,
-      transferred: t.transfers.length > 0,
-    })),
-    { name: order.buyerName, phone: order.buyerPhone }
-  );
-
-  // No holder has a phone on file at all — a normal outcome (`toPhones: []`), not an error; see
-  // the file header. The orphan list exists only for the log line below.
-  if (orphans.length > 0) {
-    console.warn(
-      `[orders/whatsapp] order ${order.id}: no phone on file for tickets ${orphans
-        .map((t) => t.id)
-        .join(", ")}`
-    );
-  }
-
-  const byId = new Map(order.tickets.map((t) => [t.id, t]));
-  const toPhones: string[] = [];
-
-  for (const group of groups) {
-    const mine = group.ticketIds.map((tid) => byId.get(tid)!);
-    const links = mine.map((t) => `${t.attendeeName} · ${t.code}: ${base}/t/${t.token}`);
-    const shortText = [
-      `Hi ${group.name}, here ${mine.length === 1 ? "is your ticket" : "are your tickets"} for ${order.event.title}:`,
-      ...links,
-    ].join("\n");
-
-    const pref = await prisma.notificationPreference.findUnique({
-      where: { phone: group.phone },
-      select: { whatsappOptIn: true },
-    });
-
-    const result = await notify(
+  const result = await resendOrderTicketsWhatsApp({ orderId: id, orgId: session.orgId });
+  if (!result.ok) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, error: result.message, code: result.reason },
       {
-        orgId: session.orgId,
-        name: group.name,
-        phone: group.phone,
-        whatsappOptIn: pref?.whatsappOptIn ?? false,
-      },
-      "TICKET_ISSUED",
-      {
-        subject: `Your ticket${mine.length === 1 ? "" : "s"} for ${order.event.title}`,
-        text: shortText,
-        short: shortText,
-      },
-      { orderId: order.id }
+        status: STATUS_BY_REASON[result.reason],
+        headers: result.reason === "TOO_SOON" ? { "retry-after": String(result.retryAfterSeconds) } : undefined,
+      }
     );
-
-    if (result.delivered) {
-      toPhones.push(group.phone);
-    } else {
-      const reason = result.outcomes.map((o) => `${o.channel}: ${o.error ?? "failed"}`).join("; ");
-      console.warn(
-        `[orders/whatsapp] order ${order.id}: ${group.phone} not reached (${reason || "not opted in to WhatsApp"})`
-      );
-    }
   }
 
-  // Whatever fraction of holders were actually reached — including zero — is a successful
-  // response. See the file header: an empty list is a normal outcome, not a failure status.
+  scheduleWhatsAppDispatch(`resend ${id}`);
   return apiOk<OrderWhatsappDto>({
-    toPhones,
+    toPhone: result.toPhone,
+    queued: result.queued,
     resentAt: new Date().toISOString(),
   });
 });
