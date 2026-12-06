@@ -537,6 +537,13 @@ the blast radius, the counter is what stops it from hiding corruption.
 unreaped hold still owns its seats, so converting them cannot oversell; reaping first would
 hand a paying buyer's seats to someone else.
 
+**The reap never takes a hold whose order carries an unverified UPI claim** (`PENDING` with
+`paymentClaimedAt` set) — a `NOT EXISTS` conjunct in `reapExpiredHolds()`'s candidate query,
+mirrored in `sweepExpiredHolds()`'s event picker so protected holds cannot starve other events.
+That buyer has paid and is waiting on a human; reaping turns "Verify" into `HOLD_EXPIRED` and a
+refund (2026-08-18). Rejecting the claim clears `paymentClaimedAt` and the next reap takes the
+seats back. Added 2026-12-06; `tests/unit/claimed-hold-reap.test.ts` fails 4 of 6 without it.
+
 ### Payment — dual-path idempotency
 
 Payment is confirmed by two independent paths that must both stay idempotent:
