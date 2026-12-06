@@ -10,6 +10,7 @@ import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
+import { isAwaitingStale } from "@/lib/order-staleness";
 import { OrderMoneyCard } from "@/components/dashboard/order-money-card";
 import { UpiVerifyPanel } from "@/components/dashboard/upi-verify-panel";
 import { RegistrationAnswersCard } from "@/components/dashboard/registration-answers";
@@ -20,6 +21,7 @@ import {
   ROLE_LABELS,
   TicketStatusBadge,
 } from "@/components/dashboard/states";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
@@ -89,7 +91,14 @@ export default async function OrderDetailPage({ params }: Props) {
         description={order.eventTitle}
         backHref="/dashboard/orders"
         backLabel="Orders"
-        action={<OrderStatusBadge status={order.status} />}
+        action={
+          <span className="flex flex-wrap items-center gap-2">
+            <OrderStatusBadge status={order.status} />
+            {isAwaitingStale(order, new Date()) ? (
+              <Badge variant="destructive">Awaiting &gt; 7 days</Badge>
+            ) : null}
+          </span>
+        }
       />
 
       <Card>
