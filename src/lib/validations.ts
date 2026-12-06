@@ -448,6 +448,13 @@ export type EventCreateInput = z.infer<typeof eventCreateSchema>;
  * The start/end ordering check only runs when both are present; a PATCH that moves only the
  * end date is validated against the stored start in the handler.
  */
+/** `409 code` for an unpublish that would take the public page away from ticket holders. */
+export const UNPUBLISH_HAS_TICKETS_CODE = "UNPUBLISH_HAS_TICKETS";
+
+export function unpublishHasTicketsMessage(count: number): string {
+  return `${count} ${count === 1 ? "person holds a ticket" : "people hold tickets"} to this event. Unpublishing removes its public page; their tickets stay valid. If the event is not happening, cancel it instead.`;
+}
+
 export const eventUpdateSchema = z
   .object({
     ...eventBase,
@@ -455,6 +462,13 @@ export const eventUpdateSchema = z
     startsAt: isoDateTimeSchema.optional(),
     endsAt: isoDateTimeSchema.optional(),
     status: eventStatusSchema.optional(),
+    /**
+     * Not a column. Confirms an unpublish (PUBLISHED -> DRAFT) of an event that has ISSUED
+     * tickets (`UNPUBLISH_HAS_TICKETS`). Read by the PATCH handler only; the handler's update
+     * `data` is an explicit field list, so this can never be persisted, and it is ignored on
+     * every other transition.
+     */
+    acknowledgeIssuedTickets: z.boolean().optional(),
   })
   .refine(
     (v) =>
@@ -472,7 +486,11 @@ export const eventUpdateSchema = z
     message: DEADLINE_MESSAGE,
     path: ["registrationClosesAt"],
   })
-  .refine((v) => Object.keys(v).length > 0, "Nothing to update");
+  // The acknowledgement is not an edit: a body carrying only it changes nothing.
+  .refine(
+    (v) => Object.keys(v).filter((k) => k !== "acknowledgeIssuedTickets").length > 0,
+    "Nothing to update"
+  );
 
 export type EventUpdateInput = z.infer<typeof eventUpdateSchema>;
 
