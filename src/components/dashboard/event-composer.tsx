@@ -30,6 +30,7 @@ import {
   CATEGORIES,
   CITIES,
   DEFAULT_TIMEZONE,
+  GATEWAY_LABELS,
   RAZORPAY_CONNECT_LABELS,
   UNLIMITED_CAPACITY,
 } from "@/lib/constants";
@@ -237,8 +238,7 @@ export function EventComposer({
       endDate: end.date,
       endTime: end.time,
       paymentMode:
-        orgDefaultPaymentMode === "GATEWAY" ||
-        (orgDefaultPaymentMode === "RAZORPAY_CONNECT" && !plan.razorpayConnect)
+        orgDefaultPaymentMode === "RAZORPAY_CONNECT" && !plan.razorpayConnect
           ? "UPI_VPA"
           : orgDefaultPaymentMode,
       priceRupees: "",
@@ -868,7 +868,7 @@ export function EventComposer({
                 ? "Money goes straight to your UPI id. You confirm each payment by hand."
                 : draft.paymentMode === "RAZORPAY_CONNECT"
                   ? RAZORPAY_CONNECT_LABELS.hint
-                  : "Money goes straight to your UPI id. You confirm each payment by hand."
+                  : GATEWAY_LABELS.hint
             }
             error={fieldErrors.paymentMode}
           >
@@ -879,6 +879,7 @@ export function EventComposer({
               disabled={pending}
             >
               <option value="UPI_VPA">Direct UPI</option>
+              <option value="GATEWAY">{GATEWAY_LABELS.short}</option>
               <option
                 value="RAZORPAY_CONNECT"
                 disabled={

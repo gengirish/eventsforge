@@ -21,7 +21,13 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { EventWithPaymentMode } from "@/components/dashboard/data";
-import { CATEGORIES, CITIES, DEFAULT_TIMEZONE, RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
+import {
+  CATEGORIES,
+  CITIES,
+  DEFAULT_TIMEZONE,
+  GATEWAY_LABELS,
+  RAZORPAY_CONNECT_LABELS,
+} from "@/lib/constants";
 import { HelpLink } from "@/components/help/help-link";
 import { eventUpdateSchema } from "@/lib/validations";
 
@@ -504,11 +510,7 @@ export function EventForm({
               disabled={pending}
             >
               <option value="UPI_VPA">Direct UPI — money goes straight to you, you confirm each payment by hand</option>
-              {event.paymentMode === "GATEWAY" ? (
-                <option value="GATEWAY" disabled>
-                  Razorpay gateway (retired — choose another rail)
-                </option>
-              ) : null}
+              <option value="GATEWAY">{GATEWAY_LABELS.long}</option>
               <option
                 value="RAZORPAY_CONNECT"
                 disabled={!razorpayConnect.configured && draft.paymentMode !== "RAZORPAY_CONNECT"}
@@ -518,16 +520,6 @@ export function EventForm({
                   : RAZORPAY_CONNECT_LABELS.unavailable}
               </option>
             </SelectInput>
-            {draft.paymentMode === "GATEWAY" ? (
-              <p
-                role="alert"
-                className="mt-1.5 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-3 py-2 text-xs text-[var(--warning)]"
-              >
-                The Razorpay gateway is retired. This event keeps selling on it for now, but
-                should be switched to Direct UPI (add a UPI ID in Settings first) or Your Razorpay
-                account. Once you switch, you cannot switch back.
-              </p>
-            ) : null}
             {draft.paymentMode === "UPI_VPA" && !orgHasCollectionVpa ? (
               <p
                 role="alert"

@@ -174,30 +174,13 @@ const optionalUrl = z
 const optionalText = (max: number) => z.string().trim().max(max).optional().nullable();
 
 /**
- * Every rail that can appear in the database. Mirrors `PaymentMode` in prisma/schema.prisma
- * exactly. `GATEWAY` is LEGACY: IntelliForge stopped collecting buyer money into its own Razorpay
- * account on 2026-12-04 and it is retired for every NEW choice, but historical orders and a few
- * still-selling stragglers carry it, so this full enum is for reading/echoing stored values only.
+ * Every rail. Mirrors `PaymentMode` in prisma/schema.prisma exactly.
+ *
+ * `GATEWAY` (IntelliForge's own Razorpay merchant account) was retired for new choices on
+ * 2026-12-04 and **re-opened on 2026-12-06** beside Direct UPI and Razorpay Connect. It is the
+ * only rail that charges a platform fee; the rate is the operator's (src/lib/platform-fees.ts).
  */
 export const paymentModeSchema = z.enum(["UPI_VPA", "GATEWAY", "RAZORPAY_CONNECT"]);
-
-/**
- * Refusal copy and code for the retired rail. Shared by the routes so the dashboard and e2e
- * assert one wording.
- */
-export const GATEWAY_RETIRED_MESSAGE =
-  'The IntelliForge payment gateway is retired. Choose "Direct UPI" or "Your Razorpay account" instead.';
-export const GATEWAY_RETIRED_PUBLISH_MESSAGE =
-  'This event is still on the retired IntelliForge gateway and cannot be published. Choose "Direct UPI" or "Your Razorpay account" as its payment method first.';
-export const GATEWAY_RETIRED_CODE = "GATEWAY_RETIRED";
-
-/*
- * Both input schemas below (`orgUpdateSchema.defaultPaymentMode`, `eventBase.paymentMode`) accept
- * the literal `GATEWAY` on purpose: the schema cannot see the stored value, and an edit form
- * sends its whole field set, so a straggler still on GATEWAY echoes it back unchanged. The ROUTES
- * decide: event create and org default refuse it outright, event PATCH refuses only a switch
- * ONTO it. All answer 409 `GATEWAY_RETIRED`.
- */
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Organization
@@ -246,27 +229,6 @@ export const orgUpdateSchema = z
      */
     supportPhone: optionalPhoneSchema,
     feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
-    /**
-     * The platform take rate, editable by an OWNER.
-     *
-     * Bounded rather than free: bps is capped at 2500 (25%) and the flat component at ₹100,
-     * because these multiply into every order and a fat-fingered `30000` would otherwise be a
-     * silently-accepted 300% fee. `computeOrderMoney()` does the arithmetic in integer paise
-     * and each order snapshots the rate it was priced at, so a change here never rewrites
-     * history.
-     */
-    platformFeeBps: z
-      .number()
-      .int("Use a whole number of basis points")
-      .min(0, "Cannot be negative")
-      .max(2500, "That is over 25% — enter basis points, where 300 = 3%")
-      .optional(),
-    platformFeeFlatPaise: z
-      .number()
-      .int("Use a whole number of paise")
-      .min(0, "Cannot be negative")
-      .max(10_000, "That is over ₹100 per ticket")
-      .optional(),
     payoutAccountName: optionalText(120),
     payoutAccountLast4: z
       .union([z.string().regex(/^\d{4}$/, "Last 4 digits only"), z.literal("")])
@@ -1507,3 +1469,54 @@ export const orgPlanSetSchema = z
   });
 
 export type OrgPlanSetInput = z.infer<typeof orgPlanSetSchema>;
+
+/**
+ * The platform take rate on GATEWAY orders, as the operator sets it. Bounded rather than free:
+ * bps is capped at 2500 (25%) and the flat component at ₹100, because these multiply into every
+ * gateway order and a fat-fingered `30000` would otherwise be a silently accepted 300% fee. The
+ * same bounds are CHECKed in SQL (migration 20261206120000_platform_fee_settings).
+ */
+/** Also imported by src/lib/platform-fees.ts — defined here so this client-safe module never
+ *  imports the Prisma-backed one. */
+export const MAX_FEE_BPS = 2500;
+export const MAX_FEE_FLAT_PAISE = 10_000;
+
+const feeBps = z
+  .number()
+  .int("Use a whole number of basis points")
+  .min(0, "Cannot be negative")
+  .max(MAX_FEE_BPS, "That is over 25% — enter basis points, where 300 = 3%");
+const feeFlatPaise = z
+  .number()
+  .int("Use a whole number of paise")
+  .min(0, "Cannot be negative")
+  .max(MAX_FEE_FLAT_PAISE, "That is over ₹100 per ticket");
+
+const orgRef = {
+  orgId: z.string().trim().min(1).max(64).optional(),
+  orgSlug: z.string().trim().min(1).max(80).optional(),
+};
+const oneOrgRef = (v: { orgId?: string; orgSlug?: string }) =>
+  (v.orgId === undefined) !== (v.orgSlug === undefined);
+const ONE_ORG_REF = "Name the organization by orgId or orgSlug, not both";
+
+/**
+ * POST /api/admin/fees. Three shapes:
+ *
+ *   { scope: "PLATFORM", bps, flatPaise }             the platform rate
+ *   { scope: "ORG", orgSlug | orgId, bps, flatPaise }  an org override (always a pair)
+ *   { scope: "ORG", orgSlug | orgId, inherit: true }   clear the override
+ */
+export const feeSetSchema = z.union([
+  z.object({ scope: z.literal("PLATFORM"), bps: feeBps, flatPaise: feeFlatPaise }).strict(),
+  z
+    .object({ scope: z.literal("ORG"), ...orgRef, bps: feeBps, flatPaise: feeFlatPaise })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+  z
+    .object({ scope: z.literal("ORG"), ...orgRef, inherit: z.literal(true) })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+]);
+
+export type FeeSetInput = z.infer<typeof feeSetSchema>;

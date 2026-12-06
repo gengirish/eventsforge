@@ -8,6 +8,11 @@ import Link from "next/link";
 import { formatCapacity } from "@/components/format";
 import { Badge } from "@/components/ui/badge";
 import {
+  gatewayFeeBearerText,
+  gatewayFeeRateText,
+  gatewayFeeSourceText,
+} from "@/components/dashboard/gateway-fee-text";
+import {
   PLAN_LABELS,
   getPlanEntitlements,
   loadPlanUsage,
@@ -21,12 +26,13 @@ export const metadata: Metadata = { title: "Billing" };
  * `/dashboard/billing` — OWNER only. The fee configuration the platform applies, and the payout
  * history it produced.
  *
- * **Read-only on both halves.** The fee fields are edited through the settings form; settlements
- * are cut and marked paid behind `ADMIN_SECRET` (PLAN-SETTLEMENT.md D1), because an organizer
- * asserting their own payout landed is an assertion about money they are the interested party in.
+ * **Read-only on both halves**, and both for the same reason: the organizer is the interested
+ * party. The fee rate is set by the operator at platform or org level (`POST /api/admin/fees`,
+ * src/lib/platform-fees.ts); settlements are cut and marked paid behind `ADMIN_SECRET`
+ * (PLAN-SETTLEMENT.md D1).
  *
- * No rail charges a platform fee any more (GATEWAY, which did, was retired 2026-12-04); the
- * settlement list below is history for events that sold through the old gateway.
+ * Only the IntelliForge Razorpay gateway (GATEWAY) charges a platform fee and produces
+ * settlements. It was retired for new choices on 2026-12-04 and re-opened on 2026-12-06.
  */
 export default async function BillingPage() {
   const state = await loadDashboard();
@@ -51,7 +57,7 @@ export default async function BillingPage() {
     <div className="space-y-6">
       <PageHeader
         title="Billing"
-        description="Your plan, platform fee status, and what has been paid out to you for older gateway events."
+        description="Your plan, the platform fee on IntelliForge Razorpay events, and what has been paid out to you for them."
       />
 
       <PlanCard
@@ -66,11 +72,25 @@ export default async function BillingPage() {
         <CardHeader>
           <CardTitle>Platform fee</CardTitle>
           <CardDescription>
-            No platform fee applies to events sold through Direct UPI or Your Razorpay account.
-            Orders from older events that sold through the IntelliForge Razorpay gateway keep the
-            fee they were priced at.
+            Charged only on events that sell through IntelliForge Razorpay. Direct UPI and Your
+            Razorpay account events carry no platform fee.
           </CardDescription>
         </CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          {finance.gatewayFee ? (
+            <dl className="grid gap-2 sm:grid-cols-[12rem_1fr]">
+              <dt className="text-[var(--ink-muted)]">IntelliForge Razorpay</dt>
+              <dd className="numeric font-medium">{gatewayFeeRateText(finance.gatewayFee)}</dd>
+              <dt className="text-[var(--ink-muted)]">Who pays it</dt>
+              <dd>{gatewayFeeBearerText(finance.feeBearer)}</dd>
+              <dt className="text-[var(--ink-muted)]">Rate</dt>
+              <dd>{gatewayFeeSourceText(finance.gatewayFee.source)}, set by IntelliForge</dd>
+            </dl>
+          ) : null}
+          <p className="text-[var(--ink-muted)]">
+            A rate change applies to new orders only. Every order keeps the fee it was priced at.
+          </p>
+        </CardContent>
       </Card>
 
       <Card>
@@ -106,7 +126,7 @@ export default async function BillingPage() {
         <CardHeader>
           <CardTitle>Settlements</CardTitle>
           <CardDescription>
-            Payout history for older events that sold through the IntelliForge Razorpay gateway,
+            Payout history for events that sold through IntelliForge Razorpay,
             one entry per bank transfer. Each transfer covers one or more events. Events set to &ldquo;Your Razorpay account&rdquo; are not part of
             payouts: Razorpay pays those out to you directly, so they never appear here.
           </CardDescription>

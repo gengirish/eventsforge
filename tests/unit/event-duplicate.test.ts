@@ -92,9 +92,8 @@ async function makeSourceEvent(
       pincode: "571201",
       latitude: 12.4244,
       longitude: 75.7382,
-      // Not GATEWAY: that rail is retired (2026-12-04) and a copy of it deliberately lands on
-      // UPI_VPA — asserted in its own test below. RAZORPAY_CONNECT is still a non-default value,
-      // so the derived "every column is carried" check still catches a dropped paymentMode.
+      // RAZORPAY_CONNECT is a non-default value, so the derived "every column is carried" check
+      // catches a dropped paymentMode. GATEWAY gets its own test below.
       paymentMode: "RAZORPAY_CONNECT",
       scannerPinHash: "scrypt$fixture$not-a-real-hash",
       scannerPinSetAt: new Date("2027-03-01T00:00:00.000Z"),
@@ -297,11 +296,11 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
   });
 
   /*
-   * The one rail the copy rewrites. GATEWAY is retired for every NEW choice (`GATEWAY_RETIRED`,
-   * 2026-12-04) and a duplicate is a new event, so a straggler's copy lands on Direct UPI. The
-   * source itself must not move — it is a live event selling on the old rail.
+   * GATEWAY used to be the one rail the copy rewrote (to UPI_VPA) while it was retired for new
+   * choices, 2026-12-04 to 2026-12-06. It is a live choice again, so a copy keeps it like any
+   * other rail — and the source never moves.
    */
-  it("a GATEWAY source copies onto UPI_VPA and the source stays on GATEWAY", async () => {
+  it("a GATEWAY source copies as GATEWAY and the source stays on GATEWAY", async () => {
     const orgId = await makeOrg();
     const source = await makeSourceEvent(orgId, { paymentMode: "GATEWAY" });
 
@@ -311,7 +310,7 @@ describe.skipIf(!RAW_DATABASE_URL)("duplicateEvent (real Postgres)", () => {
       startsAt: new Date(SRC_START.getTime() + 7 * DAY),
     });
     const copy = await prisma.event.findUniqueOrThrow({ where: { id: copyId } });
-    expect(copy.paymentMode).toBe("UPI_VPA");
+    expect(copy.paymentMode).toBe("GATEWAY");
     expect(copy.status).toBe("DRAFT");
 
     const after = await prisma.event.findUniqueOrThrow({ where: { id: source.id } });

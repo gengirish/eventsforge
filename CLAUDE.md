@@ -57,6 +57,7 @@ under `src/`:
 | Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
 | Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
 | Organization plans | `Organization.plan` (`OrgPlan`), `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/plan`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
+| Platform fee config | `PlatformSetting`, nullable `Organization.platformFee*` overrides, `src/lib/platform-fees.ts`, `api/admin/fees`, `gateway-fee-text.ts` — see below |
 
 Both halves are proven in production, not merely built:
 
@@ -81,27 +82,58 @@ Both halves are proven in production, not merely built:
   scanner compared them with `!==`, so it refused **every genuine ticket**. Its unit test
   passed throughout, because the fixture used the same string on both sides.
 
-### `GATEWAY` is retired for new choices (2026-12-04)
+### `GATEWAY` — retired 2026-12-04, re-opened 2026-12-06
 
-The owner's decision: **IntelliForge no longer collects buyer money into its own Razorpay merchant
-account.** New events sell on `UPI_VPA` or `RAZORPAY_CONNECT`. Migration
+Three rails are live choices for a new event: `UPI_VPA`, `GATEWAY` (IntelliForge's own Razorpay
+merchant account, labelled **IntelliForge Razorpay** — `GATEWAY_LABELS` in `src/lib/constants.ts`)
+and `RAZORPAY_CONNECT`. Every plan may choose `GATEWAY`.
+
+For two days it was not. The owner retired it on 2026-12-04 (migration
 `20261204120000_retire_gateway_rail` moved every `GATEWAY` event and org default to `UPI_VPA`, except
-a published, not-ended event whose org had no usable collection VPA: that one stays on `GATEWAY` and
-keeps selling (a "straggler"), because moving it would leave a live page that refuses every cart.
-`node --env-file=.env.local scripts/retire-gateway.mjs` lists the stragglers and the legacy gateway
-back-office still open; `--execute` moves each straggler once its org has a VPA.
+published "stragglers" whose org had no collection VPA), and every write path answered 409
+`GATEWAY_RETIRED`. On 2026-12-06 the owner re-opened it; the refusals, the code and the
+edit-form "retired" alert are gone, and a duplicated `GATEWAY` event now stays on `GATEWAY`. **The
+data migration was not reversed**: events and org defaults it moved stay on `UPI_VPA` until an
+organizer switches them back. `scripts/retire-gateway.mjs` is history; do not run `--execute`.
 
-- **The refusal is at the write boundary, never at checkout.** `GATEWAY_RETIRED` (409) on create,
-  on switching onto it, on publishing a non-published one, and on an org default. Echoing an unchanged
-  `GATEWAY` on a straggler PATCH is accepted (the edit form sends its whole field set). `/hold` is
-  untouched so stragglers sell, and every legacy path — platform webhook, confirm, refunds, settlement,
-  reconcile — stays, because money for older orders is still in IntelliForge's account.
-- A duplicated straggler lands on `UPI_VPA` (`event-duplicate.ts`).
-- Moving an **already-published** event onto UPI now requires a collection VPA, like publishing one
-  (`enteringUpiRail`). It used to be unchecked, and it is the exact switch a straggler is told to make.
-- **No rail charges a platform fee any more** — only `GATEWAY` ever did. The fee fields are gone from
-  the settings form; `PUT /api/org` still accepts them and they still snapshot onto any straggler order.
-- The enum value, `Order.paymentModeSnapshot`'s `GATEWAY` default and every historical order keep it.
+What carried through the retirement unchanged, and still must: `/hold` never refused the rail, and
+every gateway path — platform webhook, confirm, refunds, settlement, reconcile — kept running.
+Moving an **already-published** event onto UPI requires a collection VPA, like publishing one
+(`enteringUpiRail`); that check was added during the retirement and stays.
+
+### The platform fee — operator-set, platform rate plus org override (2026-12-06)
+
+**Only `GATEWAY` charges a platform fee** (`computeOrderMoney()`'s allowlist of one, below). Its rate
+is configured at two levels, by the platform operator only:
+
+```
+PlatformSetting.gatewayFeeBps / gatewayFeeFlatPaise    the platform rate — ONE row, id = 'default'
+Organization.platformFeeBps / platformFeeFlatPaise     nullable OVERRIDE; NULL = use the platform rate
+```
+
+`src/lib/platform-fees.ts` is **the one definition of the effective rate**: `feeRateForOrder()` prices
+checkout (and reads the platform row only for a `GATEWAY` order on an inheriting org, so UPI and
+Connect checkouts cost no extra query), `resolveGatewayFee()` / `loadGatewayFee()` feed the OWNER-only
+`OrgFinanceDto.gatewayFee` that Settings and Billing render read-only through
+`gateway-fee-text.ts`. Do not read the raw columns anywhere else — they are nullable now, and a
+second resolver is how Billing ends up quoting a rate checkout does not charge.
+
+- **Written through `POST /api/admin/fees` only** (`requireAdminSecret()`), bodies
+  `{scope:"PLATFORM",bps,flatPaise}`, `{scope:"ORG",orgSlug|orgId,bps,flatPaise}` and
+  `{scope:"ORG",…,inherit:true}`; `GET /api/admin/fees[?orgSlug=]` reads. `PUT /api/org` refuses any
+  body naming either fee field with 403 `FEE_OPERATOR_ONLY` and writes nothing — refused out loud,
+  not stripped, because a 200 would read as "saved". `feeBearer` stays the OWNER's choice.
+- **An override is a pair.** `Organization_fee_override_complete` CHECKs both-NULL-or-both-set, and
+  `resolveGatewayFee()` treats a half-set row as inheriting rather than inventing a mixed rate.
+- **Bounds are in SQL and Zod alike**: 0..2500 bps, 0..10000 paise (`PlatformSetting_fee_bounds`,
+  `Organization_fee_override_bounds`, `feeSetSchema`). `MAX_FEE_*` live in `validations.ts` so that
+  client-safe module never imports the Prisma-backed one.
+- **The migration moved no effective rate.** It seeded the platform row at 300/300 and cleared only
+  orgs sitting on exactly 300/300 to NULL; any other pair (0/0 included) became an override.
+- **A missing singleton row falls back to `SEEDED_PLATFORM_FEE` and logs**, rather than refusing a
+  sale. The admin POST upserts, so it also repairs the row.
+- `verify-constraints.mjs` asserts all four CHECKs, the singleton, and a new org inheriting.
+- Help articles never quote a rate (the existing rule) — they point at the Billing page.
 
 ### The third rail — `RAZORPAY_CONNECT` (built 2026-12-04, unproven)
 
@@ -789,8 +821,8 @@ The rules a later edit must not break, each with a test in `tests/unit/plan-limi
 
 - **No check in `takeHold()`, `createPendingOrder()` or any checkout route.** Capacity is capped
   when a tier is sized, so a FREE event sells out at its ceiling; the live-event cap is checked at
-  publish. A buyer is never refused for the organizer's plan — the same posture as
-  `GATEWAY_RETIRED`.
+  publish. A buyer is never refused for the organizer's plan — the same posture the `GATEWAY`
+  retirement took while it lasted (2026-12-04 to 2026-12-06).
 - **A change that does not move an event further past a limit is always accepted.** `seatRefusal()`
   refuses only when the new total is over the cap *and* above the old one, so an over-cap event
   (every legacy org's, on day one) can still shrink, rename and edit. Echoing an unchanged
@@ -910,8 +942,8 @@ It was restored a week ahead of the planned 2026-09-03 revisit, and the reason g
 **`platformFeeBpsSnapshot` freezes the rate per order, so a rate change during a sale window
 charges early and late buyers differently on the same tier.** Change the rate *between* sales,
 never during one. Nothing in the code reads a hardcoded rate — `computeOrderMoney()` takes it as
-an argument and every caller sources it from `Organization` — so the whole restoration was a
-default plus an UPDATE.
+an argument and its one caller sources it from `feeRateForOrder()` (originally straight from
+`Organization`) — so the whole restoration was a default plus an UPDATE.
 
 Razorpay's own cut is unaffected either way and still recorded per order in `gatewayFeePaise`.
 
@@ -919,11 +951,11 @@ Razorpay's own cut is unaffected either way and still recorded per order in `gat
 "Direct UPI collection" below. So an org's rate is the rate its *gateway* events charge, and
 `/dashboard/billing` showing 3% does not mean a direct-UPI buyer pays it.
 
-Both rates are editable by an `OWNER` through `PUT /api/org` and the settings form, bounded at
-2500 bps and ₹100 — they multiply into every order, and a fat-fingered `30000` would otherwise
-be a silently accepted 300% fee. Note that `OWNER` is the *organizer's* role, not a platform
-superadmin: as built, any organizer can zero their own platform fee. Fine while the platform
-runs one organization; move these two fields behind `ADMIN_SECRET` before onboarding others.
+Both rates are set by the platform operator only, at platform or org level — see "The platform
+fee — operator-set" above. They used to be editable by an `OWNER` through `PUT /api/org`, which let
+any organizer zero their own fee; that moved behind `ADMIN_SECRET` on 2026-12-06. Bounded at 2500
+bps and ₹100, because they multiply into every order and a fat-fingered `30000` would otherwise be
+a silently accepted 300% fee.
 
 **The fee is visible against the order that paid it** — `order-money-card.tsx` on
 `/dashboard/orders/[id]`, the only screen that shows one. It reads `platformFeeBpsSnapshot` /

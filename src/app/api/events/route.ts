@@ -1,11 +1,8 @@
-import { NextResponse, type NextRequest } from "next/server";
-import type { ApiResponse } from "@/lib/api-response";
+import type { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
-  GATEWAY_RETIRED_CODE,
-  GATEWAY_RETIRED_MESSAGE,
   eventCreateSchema,
   eventListQuerySchema,
   firstIssueMessage,
@@ -85,8 +82,8 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   // name one — the column default (`UPI_VPA`) is the *backfill* value for rows written before
   // this setting existed, per the schema note; a live create must read the org's actual
   // preference, or an organizer who set their default to Razorpay Connect would still get UPI_VPA
-  // events. GATEWAY is retired for new choices (2026-12-04): neither an explicit body value nor a
-  // stale org default may create a new event on it.
+  // events. All three rails are live choices: GATEWAY was retired on 2026-12-04 and re-opened on
+  // 2026-12-06, in every plan.
   const org = await prisma.organization.findUnique({
     where: { id: session.orgId },
     select: { defaultPaymentMode: true, plan: true },
@@ -94,12 +91,6 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   if (!org) return apiError("Organization not found", 404);
 
   const paymentMode = input.paymentMode ?? org.defaultPaymentMode;
-  if (paymentMode === "GATEWAY") {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
-      { status: 409 }
-    );
-  }
   // Plan limit: a FREE org cannot start an event on Razorpay Connect — explicitly, or through a
   // default set while it was on a larger plan. Refused rather than silently moved to UPI.
   const planRefusal = paymentModeRefusal(org.plan, paymentMode);

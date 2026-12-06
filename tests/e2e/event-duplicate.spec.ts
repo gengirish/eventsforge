@@ -112,9 +112,9 @@ test.beforeAll(async ({ baseURL }) => {
         status: "DRAFT",
         tiers: [{ name: "GA", pricePaise: 0, quantityTotal: 10 }],
       },
-      // The two live rails. Only GATEWAY is rewritten on copy (retired 2026-12-04); a copy that
-      // forced *every* rail to UPI_VPA would pass the UPI case, so the Connect case is the one
-      // that can tell "rewrite the retired rail" from "always UPI".
+      // The other two rails. A copy keeps its source's rail whichever it is; a copy that forced
+      // *every* rail to UPI_VPA would pass the UPI case, so the Connect and GATEWAY cases are
+      // the ones that can tell "keep the rail" from "always UPI".
       {
         slug: "upi",
         title: `Upi Draft ${TAG}`,
@@ -328,10 +328,9 @@ test("submitting copies configuration into a DRAFT and none of the history", asy
   expect(copy.startsAt.toISOString()).toBe("2027-01-17T04:00:00.000Z");
   expect(copy.slug).not.toBe(`${TAG}-src`);
 
-  // The source sells on the retired gateway (a straggler); a copy is a NEW event, and no new
-  // event may land on GATEWAY (`GATEWAY_RETIRED`, 2026-12-04). It lands on Direct UPI — as a
-  // DRAFT, so publishing it still has to clear the collection-VPA check.
-  expect(copy.paymentMode).toBe("UPI_VPA");
+  // The source sells on the IntelliForge gateway. GATEWAY is a live choice again (2026-12-06),
+  // so the copy keeps the rail — as a DRAFT, so publishing it is still a deliberate step.
+  expect(copy.paymentMode).toBe("GATEWAY");
 
   // Tiers: same configuration, counters from zero.
   expect(copy.ticketTypes.map((t) => [t.name, t.pricePaise, t.quantityTotal])).toEqual([
@@ -378,7 +377,7 @@ test("submitting copies configuration into a DRAFT and none of the history", asy
     include: { promoCodes: true, ticketTypes: true },
   });
   expect(source.status).toBe("PUBLISHED");
-  // Duplicating must not migrate the straggler itself — it keeps selling where it was.
+  // Duplicating must not touch the source — it keeps selling where it was.
   expect(source.paymentMode).toBe("GATEWAY");
   expect(source.promoCodes[0].active).toBe(true);
   expect(source.ticketTypes.find((t) => t.id === tierAId)!.quantitySold).toBe(3);
