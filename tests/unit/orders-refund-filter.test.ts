@@ -86,6 +86,19 @@ describe.skipIf(!hasDatabase)("loadOrders refund=outstanding (real Postgres)", (
     expect(res.total).toBe(2);
   });
 
+  /*
+   * The refund predicate carries its own status set, and it must INTERSECT a status filter the
+   * organizer picked rather than replace it. A spread would let `status: { in: [...] }` overwrite
+   * `status: "PENDING"`, and `?status=PENDING&refund=outstanding` would list paid orders under a
+   * "Pending" chip.
+   */
+  it("intersects with a status filter instead of replacing it", async () => {
+    const pending = await loadOrders(session, { status: "PENDING", refundOutstanding: true });
+    expect(pending.total).toBe(0);
+    const paid = await loadOrders(session, { status: "PAID", refundOutstanding: true });
+    expect(paid.items.map((o) => o.reference)).toEqual([`${TAG}-paid`]);
+  });
+
   it("without the flag nothing is narrowed", async () => {
     const res = await loadOrders(session, { refundOutstanding: false });
     expect(res.total).toBe(4);

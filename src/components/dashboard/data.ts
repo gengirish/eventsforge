@@ -690,8 +690,10 @@ export async function loadOrders(
     // email, and letting PENDING rows match "Never sent" would bury the real failures.
     ...(opts?.delivery ? { status: "PAID" as const, ...deliveryWhere(opts.delivery) } : {}),
     ...(opts?.awaitingPayment ? AWAITING_PAYMENT_WHERE : {}),
-    // Replaces any `status` above on purpose: the predicate names its own status set.
-    ...(opts?.refundOutstanding ? refundOutstandingWhere() : {}),
+    // Intersects with every filter above rather than replacing its `status`: under `AND`, a
+    // `status=PENDING&refund=outstanding` URL matches nothing (true — a pending order owes no
+    // refund) instead of silently dropping the status the organizer picked.
+    ...(opts?.refundOutstanding ? { AND: [refundOutstandingWhere()] } : {}),
     ...(q
       ? {
           OR: [

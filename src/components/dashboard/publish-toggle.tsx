@@ -8,6 +8,7 @@ import { api } from "@/components/api-client";
 import { FormError } from "@/components/dashboard/form-parts";
 import { Button } from "@/components/ui/button";
 import type { EventDto } from "@/app/api/_dto";
+import { UNPUBLISH_HAS_TICKETS_CODE } from "@/lib/validations";
 import {
   Dialog,
   DialogContent,
@@ -54,10 +55,9 @@ export function PublishToggle({ event }: { event: EventDto }) {
         router.push("/sign-in?redirect_url=/dashboard");
         return;
       }
-      // `api` does not carry the response `code`. A 409 on an *unacknowledged* PUBLISHED -> DRAFT
-      // can only be UNPUBLISH_HAS_TICKETS (the other 409s on this route concern publishing,
-      // rails or slugs), so status + direction identifies it without touching api-client.
-      if (res.status === 409 && published && !acknowledge) {
+      // Branch on the server's code, not on "a 409 while unpublishing": this route has several
+      // 409s, and a guard added later would otherwise open this dialog with its own sentence.
+      if (res.code === UNPUBLISH_HAS_TICKETS_CODE && !acknowledge) {
         setConfirmText(res.error);
         return;
       }
