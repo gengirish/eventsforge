@@ -2713,7 +2713,7 @@ export async function verifyUpiPayment(input: {
     };
   }
 
-  return markOrderPaidManually(order.id, {
+  const result = await markOrderPaidManually(order.id, {
     adminId: input.adminId,
     note: input.note ?? null,
     /**
@@ -2739,6 +2739,72 @@ export async function verifyUpiPayment(input: {
     method: "upi",
     now: input.now,
   });
+
+  // Only the call that actually won the claim records the decision. `alreadyPaid` is a
+  // concurrent verifier (or a webhook) that got there first; a failure minted nothing. Done
+  // AFTER the payment transaction, never inside it: that body is a four-statement lock window
+  // (CLAUDE.md) and a history row is not worth a millisecond of it.
+  if (result.ok && !result.alreadyPaid) {
+    await recordVerificationEvent({
+      orgId: result.orgId,
+      orderId: result.orderId,
+      action: "VERIFIED",
+      adminId: input.adminId,
+      note: input.note ?? null,
+      utr: order.upiUtr,
+      at: input.now,
+    });
+  }
+  return result;
+}
+
+/**
+ * Append one row to `OrderVerificationEvent` for the VERIFIED path. **Best-effort and it never
+ * throws**: by the time this runs the order is PAID and tickets exist, so a failed history write
+ * must not turn a successful verification into an error the organizer then retries. The loss is a
+ * missing line in the panel — `Order.verifiedAt` still records that it happened — and is logged.
+ *
+ * REJECTED is not written here: `rejectUpiClaim()` writes its event in the same statement as the
+ * UPDATE, so a lost race writes none. This one cannot, because the mint is a separate transaction.
+ */
+async function recordVerificationEvent(input: {
+  orgId: string;
+  orderId: string;
+  action: "VERIFIED";
+  adminId: string;
+  note: string | null;
+  utr: string | null;
+  at?: Date;
+}): Promise<void> {
+  try {
+    const admin = await prisma.admin.findFirst({
+      where: { id: input.adminId, orgId: input.orgId },
+      select: { name: true, email: true },
+    });
+    await prisma.orderVerificationEvent.create({
+      data: {
+        orgId: input.orgId,
+        orderId: input.orderId,
+        action: input.action,
+        adminId: input.adminId,
+        actorLabel: admin ? adminDisplayLabel(admin) : null,
+        note: input.note?.trim() || null,
+        utr: input.utr,
+        ...(input.at ? { createdAt: input.at } : {}),
+      },
+    });
+  } catch (err) {
+    console.error("[verification-history] could not record event", {
+      orderId: input.orderId,
+      action: input.action,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/** What an `Admin` row is called in a history line: the name if they set one, else the email. */
+function adminDisplayLabel(admin: { name: string | null; email: string }): string {
+  return admin.name?.trim() || admin.email;
 }
 
 /** Prefix on `Order.verificationNote` for a rejected claim. Greppable, like the escalation. */
@@ -2853,17 +2919,33 @@ export async function rejectUpiClaim(input: {
     order.upiUtr ? ` (utr ${order.upiUtr})` : ""
   }${reason ? `: ${reason}` : ""}`;
 
+  // The history row is written by the SAME statement as the UPDATE (a data-modifying CTE), so a
+  // reject that loses its race matches zero rows and writes no event — there is no window in
+  // which the order is cleared and the record is missing, or the reverse. The actor label is
+  // snapshotted by a subselect for the same reason it is a column: the Admin row can change.
   const rows = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
-    UPDATE "Order"
-    SET "upiUtr" = NULL,
-        "paymentClaimedAt" = NULL,
-        "verifiedByAdminId" = ${input.adminId},
-        "verificationNote" = ${note},
-        "updatedAt" = now()
-    WHERE "id" = ${order.id}
-      AND "status" = 'PENDING'::"OrderStatus"
-      AND ("upiUtr" IS NOT NULL OR "paymentClaimedAt" IS NOT NULL)
-    RETURNING "id"
+    WITH upd AS (
+      UPDATE "Order"
+      SET "upiUtr" = NULL,
+          "paymentClaimedAt" = NULL,
+          "verifiedByAdminId" = ${input.adminId},
+          "verificationNote" = ${note},
+          "updatedAt" = now()
+      WHERE "id" = ${order.id}
+        AND "status" = 'PENDING'::"OrderStatus"
+        AND ("upiUtr" IS NOT NULL OR "paymentClaimedAt" IS NOT NULL)
+      RETURNING "id", "orgId"
+    ), ev AS (
+      INSERT INTO "OrderVerificationEvent"
+        ("id", "orgId", "orderId", "action", "adminId", "actorLabel", "note", "utr", "createdAt")
+      SELECT ${newId()}, upd."orgId", upd."id", 'REJECTED'::"OrderVerificationAction",
+             ${input.adminId},
+             (SELECT COALESCE(NULLIF(btrim(a."name"), ''), a."email")
+                FROM "Admin" a WHERE a."id" = ${input.adminId} AND a."orgId" = upd."orgId"),
+             ${reason || null}, ${order.upiUtr}, ${now}::timestamptz
+      FROM upd
+    )
+    SELECT "id" FROM upd
   `);
 
   if (rows.length === 0) {
