@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { loadDashboard } from "@/components/dashboard/data";
 import { OrgForm } from "@/components/dashboard/org-form";
+import { OrgSlugCard } from "@/components/dashboard/org-slug-card";
 import { RazorpayConnectCard } from "@/components/dashboard/razorpay-connect-card";
 import { parseRazorpayOutcome, reconnectDue } from "@/components/dashboard/razorpay-outcome";
 import { NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
@@ -45,6 +46,7 @@ export default async function SettingsPage({
         connectedByYou={state.org.razorpayConnect.connectedByAdminId === state.session.adminId}
       />
       <OrgForm org={state.org} />
+      <OrgSlugCard slug={state.org.slug} />
     </div>
   );
 }

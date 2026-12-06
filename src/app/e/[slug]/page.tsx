@@ -100,6 +100,9 @@ async function eventMetadata(slug: string): Promise<Metadata> {
   return {
     title: event.title,
     description,
+    // An unlisted event (QA D9) keeps its page for whoever has the link, but asks search engines
+    // not to list it -- otherwise "hidden from the public pages" is undone by a web search.
+    ...(event.unlisted ? { robots: { index: false, follow: false } } : {}),
     alternates: { canonical: `/e/${event.slug}` },
     openGraph: {
       type: "website",

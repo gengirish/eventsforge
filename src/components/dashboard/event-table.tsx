@@ -97,6 +97,11 @@ export function EventTable({
                 </TableCell>
                 <TableCell>
                   <EventStatusBadge status={displayEventStatus(event, now)} />
+                  {event.hiddenFromPublic ? (
+                    <Badge variant="outline" className="mt-1.5">
+                      Hidden
+                    </Badge>
+                  ) : null}
                   {owed && owed.count > 0 ? (
                     <Badge variant="warning" className="mt-1.5">
                       Refunds not started ({owed.count})

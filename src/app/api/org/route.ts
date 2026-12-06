@@ -95,8 +95,9 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     }
   }
 
-  // `slug` is absent on purpose: it is the /o/[orgSlug] URL and renaming it breaks every link
-  // already shared. Changing it is a support action, not a settings toggle.
+  // `slug` is absent on purpose: it has its own route, `PUT /api/org/slug` (QA D10), which
+  // records the old slug so its links keep redirecting. This form sends its whole field set on
+  // every save, and a slug change must never ride along with an unrelated edit.
   //
   // `payoutVpa` and `collectionVpa` are written from two *different* input fields
   // (`input.payoutVpa`, `input.collectionVpa`) into two *different* columns, and that is the

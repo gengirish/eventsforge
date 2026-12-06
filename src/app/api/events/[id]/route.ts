@@ -281,6 +281,7 @@ export const PATCH = withApiErrors(
           longitude: input.longitude,
           paymentMode: input.paymentMode,
           transfersEnabled: input.transfersEnabled,
+          hiddenFromPublic: input.hiddenFromPublic,
           attendeeGroupUrl: nullable(input.attendeeGroupUrl),
           // `null` clears the deadline; `undefined` leaves it alone. Recomputed above rather
           // than passed straight through, because the check needs the merged value.

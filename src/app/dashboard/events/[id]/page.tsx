@@ -21,6 +21,7 @@ import { FieldEditor } from "@/components/dashboard/field-editor";
 import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
+import { ListingToggle } from "@/components/dashboard/listing-toggle";
 import { SetupNotice } from "@/components/dashboard/setup-notice";
 import { parseSetupKind } from "@/components/dashboard/setup-kind";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
@@ -156,6 +157,7 @@ export default async function EventPage({ params, searchParams }: Props) {
           <CardTitle className="flex flex-wrap items-center gap-3">
             Status
             <EventStatusBadge status={displayEventStatus(event, new Date())} />
+            {event.hiddenFromPublic ? <Badge variant="outline">Hidden from public pages</Badge> : null}
             {event.status === "CANCELLED" && owed.count > 0 ? (
               <Link
                 href={`/dashboard/orders?eventId=${event.id}&refund=outstanding`}
@@ -191,6 +193,9 @@ export default async function EventPage({ params, searchParams }: Props) {
               <dd>{event.timezone}</dd>
             </div>
           </dl>
+          <div className="mt-6 border-t border-[var(--line)] pt-4">
+            <ListingToggle event={event} />
+          </div>
         </CardContent>
       </Card>
 
