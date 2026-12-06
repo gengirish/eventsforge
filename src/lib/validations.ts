@@ -1466,3 +1466,39 @@ export const orgPlanSetSchema = z
   });
 
 export type OrgPlanSetInput = z.infer<typeof orgPlanSetSchema>;
+
+/**
+ * WhatsApp notification list — `/dashboard/notifications` and `GET /api/admin/notifications`.
+ * Same posture as `orderListQuerySchema`: a malformed param narrows nothing rather than erroring,
+ * and `pageSize` is bounded because it becomes a `take`. `orgSlug` is read only by the admin route;
+ * the dashboard page scopes by the session's org and ignores it.
+ */
+export const NOTIFICATION_FILTER_STATES = [
+  "QUEUED",
+  "SENT",
+  "DELIVERED",
+  "READ",
+  "FAILED",
+  "NO_CONSENT",
+  "OFF",
+  "CANCELLED",
+] as const;
+export const NOTIFICATION_FILTER_TYPES = [
+  "TICKET_ISSUED",
+  "EVENT_REMINDER_24H",
+  "EVENT_REMINDER_2H",
+  "EVENT_UPDATED",
+  "EVENT_CANCELLED",
+  "ORGANIZER_NEW_ORDER",
+] as const;
+
+export const notificationListQuerySchema = z.object({
+  state: z.enum(NOTIFICATION_FILTER_STATES).optional().catch(undefined),
+  type: z.enum(NOTIFICATION_FILTER_TYPES).optional().catch(undefined),
+  eventId: z.string().trim().min(1).max(64).optional().catch(undefined),
+  orgSlug: z.string().trim().min(1).max(80).optional().catch(undefined),
+  page: z.coerce.number().int().min(1).default(1).catch(1),
+  pageSize: z.coerce.number().int().min(10).max(200).default(50).catch(50),
+});
+
+export type NotificationListQuery = z.infer<typeof notificationListQuerySchema>;

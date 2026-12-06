@@ -14,6 +14,8 @@ import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
+import { loadBookingWhatsApp, loadNotificationList, type NotificationListItem } from "@/lib/whatsapp-dashboard";
+import type { BookingWhatsApp } from "@/lib/whatsapp-status";
 import {
   renderAnswers,
   restoreForm,
@@ -444,6 +446,12 @@ export type OrderListItem = {
   /** When an organizer verified the claim. Null while it is still waiting, and stays null on a
    * rejected claim (`upiUtr` is cleared instead — see `verificationNote`, not read here). */
   verifiedAt: string | null;
+  /** The booking-confirmed WhatsApp badge — latest message per ticket, aggregated. Null when no
+   * WhatsApp message was ever written for this booking (no phone, or paid before the rail). */
+  whatsapp: BookingWhatsApp | null;
+  /** Whether the buyer ticked the WhatsApp box on this booking — decides whether Resend is offered. */
+  whatsappOptIn: boolean;
+  hasPhone: boolean;
 };
 
 export type OrderTicketRow = {
@@ -506,6 +514,13 @@ export type OrderDetail = {
   eventSlug: string;
   eventTimezone: string;
   tickets: OrderTicketRow[];
+  /** See `OrderListItem.whatsapp`. */
+  whatsapp: BookingWhatsApp | null;
+  whatsappOptIn: boolean;
+  /** When the WhatsApp box was ticked — the consent record, shown beside the badge. */
+  whatsappOptInAt: string | null;
+  /** Every WhatsApp message written for this booking, newest first (capped), with its reason. */
+  whatsappMessages: NotificationListItem[];
   /** See `OrderListItem.paymentMode` — same snapshot column, same reasoning. */
   paymentMode: PaymentMode;
   upiUtr: string | null;
@@ -674,7 +689,14 @@ export async function loadOrders(
     upiUtr: o.upiUtr,
     paymentClaimedAt: o.paymentClaimedAt ? o.paymentClaimedAt.toISOString() : null,
     verifiedAt: o.verifiedAt ? o.verifiedAt.toISOString() : null,
+    whatsapp: null as BookingWhatsApp | null,
+    whatsappOptIn: o.whatsappOptIn,
+    hasPhone: o.buyerPhone !== null,
   }));
+
+  // One query for the whole page, never one per row.
+  const badges = await loadBookingWhatsApp(session.orgId, items.map((i) => i.id));
+  for (const item of items) item.whatsapp = badges.get(item.id) ?? null;
 
   return { items, total, page, pageSize };
 }
@@ -734,8 +756,16 @@ export async function loadOrder(
   const refundExecutor = refundExecutorFor(order, liveAccountId);
 
   const priceByTier = new Map(order.items.map((i) => [i.ticketTypeId, i.unitPricePaise]));
+  const [badges, messages] = await Promise.all([
+    loadBookingWhatsApp(session.orgId, [order.id]),
+    loadNotificationList({ orgId: session.orgId, orderId: order.id, pageSize: 20 }),
+  ]);
 
   return {
+    whatsapp: badges.get(order.id) ?? null,
+    whatsappOptIn: order.whatsappOptIn,
+    whatsappOptInAt: order.whatsappOptInAt ? order.whatsappOptInAt.toISOString() : null,
+    whatsappMessages: messages.items,
     id: order.id,
     reference: order.reference,
     status: order.status,
