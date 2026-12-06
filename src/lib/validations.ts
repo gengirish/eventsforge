@@ -853,6 +853,12 @@ export const checkoutHoldSchema = z.object({
    * that sets this is the only thing that may.
    */
   marketingOptIn: z.boolean().default(false),
+  /**
+   * "Send my tickets and event updates on WhatsApp" — for THIS booking, to `buyer.phone`.
+   * Defaults **false**, ships unticked, never derived from `marketingOptIn` or from a phone being
+   * present. Ignored when there is no phone. Written by `recordCheckoutWhatsAppConsent()`.
+   */
+  whatsappOptIn: z.boolean().default(false),
 });
 
 export type CheckoutHoldInput = z.infer<typeof checkoutHoldSchema>;

@@ -173,6 +173,10 @@ export function CheckoutForm({
   // the only signal that ever sets it — never inferred from filling in a phone number or from
   // completing checkout itself.
   const [marketingOptIn, setMarketingOptIn] = useState(false);
+  // "Send my tickets and event updates on WhatsApp" — for THIS booking. Ships unticked, like the
+  // box above, and is never inferred from a phone number being filled in. Only sent while there
+  // is a number for it to go to (`whatsappPhone` below).
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
   const [promoCode, setPromoCode] = useState("");
   /**
    * The discount the server actually applied, echoed back on the hold.
@@ -357,6 +361,16 @@ export function CheckoutForm({
     return { ok: true, phone: parsed.data ? parsed.data : null };
   }
 
+  /**
+   * The number the WhatsApp box would use, exactly as it will be stored — or `null` while the
+   * box has nothing to go to (blank, or not yet a valid number). The box names this number, so
+   * the buyer sees where their tickets will land before they agree to it.
+   */
+  const whatsappPhone = (() => {
+    const read = readPhone(buyer.phone);
+    return read.ok ? read.phone : null;
+  })();
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -442,6 +456,9 @@ export function CheckoutForm({
           // refusal, with typecheck and lint both green. A silently dropped field is the failure
           // mode this whole shape is meant to make impossible; keep the three in step.
           marketingOptIn,
+          // Top-level for the same reason as `marketingOptIn`. `phone` is the normalised number
+          // from this submit; without one there is nothing to consent to, so nothing is sent.
+          whatsappOptIn: whatsappOptIn && Boolean(phone),
           items: [{ ticketTypeId, quantity }],
           // Omitted entirely when blank, rather than sent as "". The schema takes an optional
           // nullable string and `createPendingOrder` only looks it up when it is non-empty, so an
@@ -634,6 +651,45 @@ export function CheckoutForm({
               {phoneError}
             </p>
           ) : null}
+
+          {/*
+            WhatsApp delivery for this booking. Beside the phone box rather than with the marketing
+            box below: it is about *this* ticket, and the number it names is the one just above.
+            Disabled — not hidden — while there is no number, so the option is discoverable and
+            the reason it cannot be ticked yet is on screen.
+          */}
+          <div className="flex items-start gap-3 pt-1">
+            <Checkbox
+              id={`${formId}-whatsapp`}
+              checked={whatsappOptIn && whatsappPhone !== null}
+              disabled={whatsappPhone === null}
+              onCheckedChange={(checked) => setWhatsappOptIn(checked === true)}
+              aria-describedby={`${formId}-whatsapp-help`}
+              className="mt-0.5"
+            />
+            <div className="text-sm leading-relaxed">
+              <label
+                htmlFor={`${formId}-whatsapp`}
+                className={
+                  whatsappPhone === null
+                    ? "font-medium text-[var(--ink-muted)]"
+                    : "font-medium text-[var(--ink)]"
+                }
+              >
+                Send my tickets and event updates on WhatsApp
+              </label>
+              <p id={`${formId}-whatsapp-help`} className="text-[var(--ink-muted)]">
+                {whatsappPhone === null ? (
+                  "Add a phone number above to choose this."
+                ) : (
+                  <>
+                    To <span className="numeric text-[var(--ink)]">{whatsappPhone}</span>. Optional — your
+                    tickets are emailed either way. Reply STOP on WhatsApp to stop.
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
         </div>
 
         {/*
