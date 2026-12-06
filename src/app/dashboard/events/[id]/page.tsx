@@ -5,8 +5,15 @@ import {
   loadEvent,
   loadEventFields,
   loadEventPromos,
+  loadEventSeatStats,
+  loadExpiredHeldByTier,
 } from "@/components/dashboard/data";
-import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
+import {
+  formatCapacity,
+  formatDateTime,
+  formatEventWindow,
+  isoToZonedInput,
+} from "@/components/format";
 import { DuplicateEvent } from "@/components/dashboard/duplicate-event";
 import { EventDangerZone } from "@/components/dashboard/event-danger-zone";
 import { EventForm } from "@/components/dashboard/event-form";
@@ -14,6 +21,7 @@ import { FieldEditor } from "@/components/dashboard/field-editor";
 import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
+import { ListingToggle } from "@/components/dashboard/listing-toggle";
 import { SetupNotice } from "@/components/dashboard/setup-notice";
 import { parseSetupKind } from "@/components/dashboard/setup-kind";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
@@ -25,8 +33,10 @@ import {
   PageHeader,
   ROLE_LABELS,
 } from "@/components/dashboard/states";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { displayEventStatus } from "@/lib/event-display-status";
 import Link from "next/link";
 import { Users } from "lucide-react";
 
@@ -34,6 +44,12 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+/** Today's `YYYY-MM-DD` in `timezone` — the `min` for the duplicate dialog's date box. This page
+ *  is dynamic (it reads the session), so a clock read here is not baked into a cached render. */
+function todayIn(timezone: string): string {
+  return isoToZonedInput(new Date().toISOString(), timezone).split("T")[0];
+}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const state = await loadDashboard();
@@ -63,20 +79,40 @@ export default async function EventPage({ params, searchParams }: Props) {
   }
 
   const { id } = await params;
-  const event = await loadEvent(state.session, id);
-  if (!event) notFound();
+  const found = await loadEvent(state.session, id);
+  if (!found) notFound();
 
-  const [promos, form] = await Promise.all([
+  /*
+   * Expired holds are SHOWN as such, never released from here. An ended event's expired holds
+   * sit ACTIVE for ever (nothing calls `takeHold()` on it again and release-holds is
+   * unscheduled), which is how "1 held" survived 45 days (QA D2). Sweeping them on page load was
+   * tried and refused in review: an expired hold can belong to a UPI buyer who has paid and is
+   * waiting for this organizer to verify — `consumeHold()` accepts that hold on purpose, and
+   * reaping it first turns "Verify" into a refund (the 2026-08-18 incident). A dashboard GET
+   * must not be able to do that, so this is a read.
+   */
+  const event = found;
+
+  const [promos, form, statsMap, expiredHeldByTier] = await Promise.all([
     loadEventPromos(state.session, event.id),
     loadEventFields(state.session, event.id),
+    loadEventSeatStats(state.session.orgId, [event.id]),
+    loadExpiredHeldByTier(state.session.orgId, event.id),
   ]);
 
   // An enum, never text: any other value is ignored (see setup-notice.tsx).
   const setupKind = parseSetupKind((await searchParams).setup);
 
   const activeTiers = event.tiers.filter((t) => t.archivedAt === null);
-  const sold = event.tiers.reduce((n, t) => n + t.quantitySold, 0);
-  const capacity = activeTiers.reduce((n, t) => n + t.quantityTotal, 0);
+  // The same definition the events list uses — see `loadEventSeatStats()`.
+  const stats = statsMap.get(event.id) ?? {
+    sold: 0,
+    total: 0,
+    refundsPending: { count: 0, outstandingPaise: 0 },
+  };
+  const sold = stats.sold;
+  const capacity = stats.total;
+  const owed = stats.refundsPending;
 
   return (
     <div className="space-y-6">
@@ -95,7 +131,7 @@ export default async function EventPage({ params, searchParams }: Props) {
                 Attendees
               </Link>
             </Button>
-            <DuplicateEvent event={event} />
+            <DuplicateEvent event={event} minDate={todayIn(event.timezone)} />
             <PublishToggle event={event} />
           </div>
         }
@@ -120,7 +156,16 @@ export default async function EventPage({ params, searchParams }: Props) {
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-3">
             Status
-            <EventStatusBadge status={event.status} />
+            <EventStatusBadge status={displayEventStatus(event, new Date())} />
+            {event.hiddenFromPublic ? <Badge variant="outline">Hidden from public pages</Badge> : null}
+            {event.status === "CANCELLED" && owed.count > 0 ? (
+              <Link
+                href={`/dashboard/orders?eventId=${event.id}&refund=outstanding`}
+                className="rounded-[var(--radius-pill)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+              >
+                <Badge variant="warning">Refunds not started ({owed.count})</Badge>
+              </Link>
+            ) : null}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -148,6 +193,9 @@ export default async function EventPage({ params, searchParams }: Props) {
               <dd>{event.timezone}</dd>
             </div>
           </dl>
+          <div className="mt-6 border-t border-[var(--line)] pt-4">
+            <ListingToggle event={event} />
+          </div>
         </CardContent>
       </Card>
 
@@ -157,6 +205,7 @@ export default async function EventPage({ params, searchParams }: Props) {
         // birth; the tier editor says so rather than letting the gap surface at a gate.
         hasDateOfBirthField={Object.values(form.semantics).includes("DATE_OF_BIRTH")}
         seatCap={state.org.planLimits.maxSeatsPerEvent}
+        expiredHeldByTier={expiredHeldByTier}
       />
 
       {/* Directly under the tiers, because a question is routinely scoped to one of them and
@@ -202,6 +251,7 @@ export default async function EventPage({ params, searchParams }: Props) {
         event={event}
         orderCount={event.orderCount}
         ticketCount={event.ticketCount}
+        refundsPending={owed}
       />
     </div>
   );

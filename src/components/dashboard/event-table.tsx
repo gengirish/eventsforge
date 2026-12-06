@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { formatCapacity, formatEventWindow } from "@/components/format";
+import { formatCapacity, formatEventWindow, formatPaise } from "@/components/format";
+import { Badge } from "@/components/ui/badge";
+import type { EventSeatStats } from "@/components/dashboard/data";
 import { EventStatusBadge } from "@/components/dashboard/states";
 import {
   Table,
@@ -10,6 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { EventListItemDto } from "@/app/api/_dto";
+import { displayEventStatus } from "@/lib/event-display-status";
 import { categoryClass } from "@/lib/categories";
 import { CATEGORY_LABELS, getCity } from "@/lib/constants";
 
@@ -27,9 +30,12 @@ import { CATEGORY_LABELS, getCity } from "@/lib/constants";
 export function EventTable({
   events,
   seats,
+  now,
 }: {
   events: EventListItemDto[];
-  seats: Map<string, { sold: number; total: number }>;
+  seats: Map<string, EventSeatStats>;
+  /** Read once in the server page; a clock read in here would be a hydration hazard. */
+  now: Date;
 }) {
   return (
     // The table scrolls inside its own container, never the page (DESIGN.md §8).
@@ -46,7 +52,12 @@ export function EventTable({
         </TableHeader>
         <TableBody>
           {events.map((event) => {
-            const count = seats.get(event.id) ?? { sold: 0, total: 0 };
+            const count = seats.get(event.id) ?? {
+              sold: 0,
+              total: 0,
+              refundsPending: { count: 0, outstandingPaise: 0 },
+            };
+            const owed = event.status === "CANCELLED" ? count.refundsPending : null;
             const city = event.city ? getCity(event.city) : undefined;
             return (
               <TableRow key={event.id}>
@@ -85,13 +96,34 @@ export function EventTable({
                   </span>
                 </TableCell>
                 <TableCell>
-                  <EventStatusBadge status={event.status} />
+                  <EventStatusBadge status={displayEventStatus(event, now)} />
+                  {event.hiddenFromPublic ? (
+                    <Badge variant="outline" className="mt-1.5">
+                      Hidden
+                    </Badge>
+                  ) : null}
+                  {owed && owed.count > 0 ? (
+                    <Badge variant="warning" className="mt-1.5">
+                      Refunds not started ({owed.count})
+                    </Badge>
+                  ) : null}
                 </TableCell>
                 <TableCell className="text-sm whitespace-nowrap text-[var(--ink-muted)]">
                   {formatEventWindow(event.startsAt, event.endsAt, event.timezone)}
                 </TableCell>
                 <TableCell className="numeric text-right font-medium">
-                  {count.sold} / {formatCapacity(count.total)}
+                  {owed && owed.count > 0 ? (
+                    <>
+                      {count.sold} sold ·{" "}
+                      <span title={`${formatPaise(owed.outstandingPaise)} not yet refunded`}>
+                        {owed.count} not refunded
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      {count.sold} / {formatCapacity(count.total)}
+                    </>
+                  )}
                 </TableCell>
                 <TableCell className="numeric text-right font-medium">
                   {event.tierCount}

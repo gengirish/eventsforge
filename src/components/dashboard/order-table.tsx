@@ -14,6 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { isAwaitingStale } from "@/lib/order-staleness";
 import type { OrderListItem } from "@/components/dashboard/data";
 
 /**
@@ -37,7 +38,7 @@ function isAwaitingPayment(order: OrderListItem): boolean {
   return order.status === "PENDING" && order.paymentClaimedAt !== null;
 }
 
-export function OrderTable({ orders }: { orders: OrderListItem[] }) {
+export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date }) {
   return (
     <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)]">
       <Table>
@@ -45,12 +46,16 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
           <TableRow>
             <TableHead>Order</TableHead>
             <TableHead>Buyer</TableHead>
-            <TableHead>Event</TableHead>
+            {/*
+              Event, ticket count, refunded amount and placed date live inside the Order cell, not
+              in columns of their own (QA D11). The dashboard's content column is capped by
+              `max-w-6xl` in dashboard/layout.tsx, so this table never gets more than ~1100px however
+              wide the screen is, and nine columns need ~1180px even with every cell wrapping. A
+              viewport breakpoint cannot help a container that stops growing: one layout, at every
+              width. tests/e2e/qa-2026-12-05.spec.ts measures it at 1024, 1280 and 1536.
+            */}
             <TableHead>Status</TableHead>
-            <TableHead className="text-right">Tickets</TableHead>
             <TableHead className="text-right">Total</TableHead>
-            <TableHead className="text-right">Refunded</TableHead>
-            <TableHead>Placed</TableHead>
             <TableHead>Ticket email</TableHead>
           </TableRow>
         </TableHeader>
@@ -64,13 +69,17 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                 >
                   {order.reference}
                 </Link>
+                <span className="mt-0.5 block font-sans text-xs whitespace-normal text-[var(--ink-muted)]">
+                  {order.eventTitle}
+                  <br />
+                  {formatDate(order.createdAt, IST)} · {order.ticketCount}{" "}
+                  {order.ticketCount === 1 ? "ticket" : "tickets"}
+                  {order.refundedPaise > 0 ? ` · ${formatPaise(order.refundedPaise)} refunded` : ""}
+                </span>
               </TableCell>
-              <TableCell className="min-w-[12rem] max-w-[16rem] whitespace-normal">
+              <TableCell className="max-w-[14rem] whitespace-normal">
                 <span className="block font-medium">{order.buyerName}</span>
-                <span className="block text-xs text-[var(--ink-muted)]">{order.buyerEmail}</span>
-              </TableCell>
-              <TableCell className="min-w-[12rem] max-w-[18rem] whitespace-normal">
-                {order.eventTitle}
+                <span className="block text-xs [overflow-wrap:anywhere] text-[var(--ink-muted)]">{order.buyerEmail}</span>
               </TableCell>
               <TableCell>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -78,19 +87,13 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                   {isAwaitingPayment(order) ? (
                     <Badge variant="warning">Awaiting verification</Badge>
                   ) : null}
+                  {isAwaitingStale(order, now) ? (
+                    <Badge variant="destructive">Awaiting &gt; 7 days</Badge>
+                  ) : null}
                 </div>
               </TableCell>
               <TableCell className="numeric text-right font-medium">
-                {order.ticketCount}
-              </TableCell>
-              <TableCell className="numeric text-right font-medium">
                 {formatPaise(order.totalPaise)}
-              </TableCell>
-              <TableCell className="numeric text-right font-medium">
-                {order.refundedPaise > 0 ? formatPaise(order.refundedPaise) : "—"}
-              </TableCell>
-              <TableCell className="text-sm whitespace-nowrap text-[var(--ink-muted)]">
-                {formatDate(order.createdAt, IST)}
               </TableCell>
               {/*
                 State first, action second — deliberately in that order and in one cell.
@@ -101,9 +104,9 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                 telling their claim arrived — that row gets `payment-received` instead of a dash, so
                 a backlog of UPI claims can be worked from this list without opening each one.
               */}
-              <TableCell className="whitespace-nowrap">
+              <TableCell className="max-w-[16rem] whitespace-normal">
                 {order.status === "PAID" ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {order.deliveryError ? (
                       <Badge variant="destructive" title={order.deliveryError}>
                         Failed

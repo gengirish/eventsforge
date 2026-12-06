@@ -1,5 +1,6 @@
 "use client";
 
+import { DateEcho } from "@/components/dashboard/date-echo";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Ticket } from "lucide-react";
@@ -409,6 +410,7 @@ function TierForm({
             onChange={(e) => set("salesStartAt", e.target.value)}
             disabled={pending}
           />
+          <DateEcho value={draft.salesStartAt} />
         </Field>
 
         <Field
@@ -424,6 +426,7 @@ function TierForm({
             onChange={(e) => set("salesEndAt", e.target.value)}
             disabled={pending}
           />
+          <DateEcho value={draft.salesEndAt} />
         </Field>
       </div>
 
@@ -508,11 +511,14 @@ function TierRow({
   onEdit,
   onArchiveToggle,
   busy,
+  expiredHeld = 0,
 }: {
   tier: TierDto;
   onEdit: () => void;
   onArchiveToggle: () => void;
   busy: boolean;
+  /** Of `tier.quantityHeld`, how many seats sit in holds already past expiry. */
+  expiredHeld?: number;
 }) {
   const archived = tier.archivedAt !== null;
   return (
@@ -532,7 +538,10 @@ function TierRow({
             "999,993 of 1,000,000 available" would be true and useless, so both halves go
             through `formatCapacity` — the same predicate the composer and `/e/[slug]` use. */}
         <p className="mt-0.5 text-sm text-muted-foreground">
-          {formatPaise(tier.pricePaise)} · {tier.quantitySold} sold · {tier.quantityHeld} held ·{" "}
+          {formatPaise(tier.pricePaise)} · {tier.quantitySold} sold · {tier.quantityHeld} held
+          {/* A bare "1 held" read as a live checkout 45 days after it lapsed (QA D2). Say how
+              much of it is expired, without releasing it — see `loadExpiredHeldByTier()`. */}
+          {expiredHeld > 0 ? ` (${expiredHeld} in expired checkouts)` : null} ·{" "}
           {isUnlimitedCapacity(tier.quantityTotal)
             ? "unlimited capacity"
             : `${formatCapacity(tier.quantityAvailable)} of ${formatCapacity(tier.quantityTotal)} available`}
@@ -560,12 +569,15 @@ export function TierEditor({
   event,
   hasDateOfBirthField = false,
   seatCap = null,
+  expiredHeldByTier = {},
 }: {
   event: EventDto;
   /** From `loadEventFields()`. Drives the warning on the Minimum age row. */
   hasDateOfBirthField?: boolean;
   /** `OrgDto.planLimits.maxSeatsPerEvent`. The server enforces it either way. */
   seatCap?: number | null;
+  /** From `loadExpiredHeldByTier()`: seats in ACTIVE holds already past expiry, per tier id. */
+  expiredHeldByTier?: Record<string, number>;
 }) {
   const router = useRouter();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -654,6 +666,7 @@ export function TierEditor({
               key={tier.id}
               tier={tier}
               busy={busyId === tier.id}
+              expiredHeld={expiredHeldByTier[tier.id] ?? 0}
               onEdit={() => {
                 setAdding(false);
                 setEditingId(tier.id);

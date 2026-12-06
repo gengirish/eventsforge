@@ -203,6 +203,27 @@ export const GATEWAY_RETIRED_CODE = "GATEWAY_RETIRED";
 // Organization
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * True when the payout UPI id (where IntelliForge pays the organizer) and the collection UPI id
+ * (where buyers pay the organizer, printed publicly) are the same destination. VPAs are
+ * case-insensitive at NPCI, so the comparison trims and lowercases; an empty or absent value on
+ * either side is never "the same".
+ *
+ * Equal values are allowed — an organizer may well use one UPI id for both — but only when said
+ * on purpose: the settings page has always warned that the two "must never hold the same value by
+ * accident", and nothing enforced it (QA D4, 05/12/2026). Existing stored values are not touched;
+ * the confirmation is asked for on the next save.
+ */
+export function sameVpa(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = (a ?? "").trim().toLowerCase();
+  const y = (b ?? "").trim().toLowerCase();
+  return x !== "" && x === y;
+}
+
+export const SAME_VPA_CODE = "SAME_VPA";
+export const SAME_VPA_MESSAGE =
+  "Your payout UPI id and your collection UPI id are the same. Tick “Yes, these are intentionally the same” to save, or change one of them.";
+
 export const orgBootstrapSchema = z.object({
   name: z.string().trim().min(2, "Name is required").max(120),
   /** Optional — derived from the name when absent. */
@@ -210,6 +231,9 @@ export const orgBootstrapSchema = z.object({
 });
 
 export type OrgBootstrapInput = z.infer<typeof orgBootstrapSchema>;
+
+/** `PUT /api/org/slug` -- the org's public `/o/<slug>` address (QA D10). */
+export const orgSlugUpdateSchema = z.object({ slug: slugSchema }).strict();
 
 export const orgUpdateSchema = z
   .object({
@@ -334,8 +358,25 @@ export const orgUpdateSchema = z
       ])
       .optional()
       .nullable(),
+    /**
+     * Not a column. Confirms that `payoutVpa` and `collectionVpa` are *intentionally* the same
+     * UPI id (QA D4, 05/12/2026). Read by the refine below and by `PUT /api/org`, which also
+     * checks it against the stored value when a body carries only one of the two; the handler's
+     * update `data` is an explicit field list, so this can never be persisted.
+     */
+    acknowledgeSameVpa: z.boolean().optional(),
   })
-  .refine((v) => Object.keys(v).length > 0, "Nothing to update");
+  .refine((v) => Object.keys(v).filter((k) => k !== "acknowledgeSameVpa").length > 0, "Nothing to update")
+  /*
+   * Both arrive in one body (the settings form always sends both): refuse equal values unless
+   * the owner ticked "these are intentionally the same". The handler repeats the check with the
+   * stored value filling in whichever side the body left out, so a partial PUT cannot walk round
+   * it.
+   */
+  .refine((v) => v.acknowledgeSameVpa === true || !sameVpa(v.payoutVpa, v.collectionVpa), {
+    message: SAME_VPA_MESSAGE,
+    path: ["acknowledgeSameVpa"],
+  });
 
 export type OrgUpdateInput = z.infer<typeof orgUpdateSchema>;
 
@@ -382,6 +423,11 @@ const eventBase = {
    * column default (true)" on create.
    */
   transfersEnabled: z.boolean().optional(),
+  /**
+   * `Event.hiddenFromPublic` -- unlisted from `/` and the org page, and noindex. Not a sales
+   * gate: `/e/<slug>` still sells. Absent means "leave it alone" / the column default (false).
+   */
+  hiddenFromPublic: z.boolean().optional(),
   /**
    * `Event.attendeeGroupUrl` — ticket holders only, see the schema note. **https only**, unlike
    * `optionalUrl`: this is printed as a button in an email and on a page a holder trusts, and a
@@ -444,10 +490,51 @@ export const eventCreateSchema = z
 export type EventCreateInput = z.infer<typeof eventCreateSchema>;
 
 /**
+ * How far in the past a *new* event's start may be. An organizer who types "starts now" and
+ * spends a few minutes on the rest of the form must not be refused for the clock having moved;
+ * a start an hour or a day ago is a mistake (usually the wrong year or date) and is.
+ */
+export const START_PAST_GRACE_MS = 10 * 60_000;
+
+export const START_IN_PAST_MESSAGE = "The event can't start in the past";
+
+/**
+ * True when `startsAtIso` is earlier than `now` by more than `START_PAST_GRACE_MS`. Pure: the
+ * clock is an argument, so callers read it inside a handler (never during render) and tests
+ * pin it. An unparseable value is not "in the past" — shape errors are the schema's business.
+ */
+export function startIsInPast(startsAtIso: string, now: Date): boolean {
+  const t = new Date(startsAtIso).getTime();
+  if (Number.isNaN(t)) return false;
+  return t < now.getTime() - START_PAST_GRACE_MS;
+}
+
+/**
+ * `eventCreateSchema` plus "start not in the past", for **create and duplicate only**.
+ *
+ * Kept out of `eventCreateSchema` itself so that schema stays time-independent (its tests use
+ * fixed dates) and so edits of existing events — which legitimately keep a past start — can
+ * never inherit the rule. `eventUpdateSchema` deliberately has no counterpart.
+ */
+export function eventCreateSchemaAt(now: Date) {
+  return eventCreateSchema.refine((v) => !startIsInPast(v.startsAt, now), {
+    message: START_IN_PAST_MESSAGE,
+    path: ["startsAt"],
+  });
+}
+
+/**
  * Every field optional, including `status` — publishing is `{ status: "PUBLISHED" }`.
  * The start/end ordering check only runs when both are present; a PATCH that moves only the
  * end date is validated against the stored start in the handler.
  */
+/** `409 code` for an unpublish that would take the public page away from ticket holders. */
+export const UNPUBLISH_HAS_TICKETS_CODE = "UNPUBLISH_HAS_TICKETS";
+
+export function unpublishHasTicketsMessage(count: number): string {
+  return `${count} ${count === 1 ? "person holds a ticket" : "people hold tickets"} to this event. Unpublishing removes its public page; their tickets stay valid. If the event is not happening, cancel it instead.`;
+}
+
 export const eventUpdateSchema = z
   .object({
     ...eventBase,
@@ -455,6 +542,13 @@ export const eventUpdateSchema = z
     startsAt: isoDateTimeSchema.optional(),
     endsAt: isoDateTimeSchema.optional(),
     status: eventStatusSchema.optional(),
+    /**
+     * Not a column. Confirms an unpublish (PUBLISHED -> DRAFT) of an event that has ISSUED
+     * tickets (`UNPUBLISH_HAS_TICKETS`). Read by the PATCH handler only; the handler's update
+     * `data` is an explicit field list, so this can never be persisted, and it is ignored on
+     * every other transition.
+     */
+    acknowledgeIssuedTickets: z.boolean().optional(),
   })
   .refine(
     (v) =>
@@ -472,7 +566,11 @@ export const eventUpdateSchema = z
     message: DEADLINE_MESSAGE,
     path: ["registrationClosesAt"],
   })
-  .refine((v) => Object.keys(v).length > 0, "Nothing to update");
+  // The acknowledgement is not an edit: a body carrying only it changes nothing.
+  .refine(
+    (v) => Object.keys(v).filter((k) => k !== "acknowledgeIssuedTickets").length > 0,
+    "Nothing to update"
+  );
 
 export type EventUpdateInput = z.infer<typeof eventUpdateSchema>;
 

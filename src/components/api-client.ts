@@ -17,7 +17,12 @@ import type { ApiResponse } from "@/lib/api-response";
 
 export type ApiResult<T> =
   | { ok: true; data: T }
-  | { ok: false; error: string; status: number };
+  /**
+   * `code` is the server's machine-readable refusal (`ApiResponse.code`), present only where a
+   * caller must branch on *which* refusal it was. Branch on it, never on `status` alone: a 409
+   * means "refused for a reason you can act on", and one route can have several.
+   */
+  | { ok: false; error: string; status: number; code?: string };
 
 async function send<T>(
   method: string,
@@ -45,6 +50,7 @@ async function send<T>(
   return {
     ok: false,
     status: res.status,
+    ...(parsed && !parsed.success && parsed.code ? { code: parsed.code } : {}),
     error:
       parsed && !parsed.success && parsed.error
         ? parsed.error

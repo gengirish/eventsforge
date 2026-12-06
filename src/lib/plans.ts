@@ -127,28 +127,60 @@ export async function checkTierSeats(input: {
   return seatRefusal(plan, before, committedSeats(afterTiers));
 }
 
+/** A live event above the plan's seat cap — sized before the cap existed, still selling. */
+export type GrandfatheredEvent = { id: string; title: string; seats: number };
+
 /** What `/dashboard/billing` shows: the plan, its limits, and how much of each is used. */
 export type PlanUsage = {
   plan: OrgPlan;
   limits: PlanLimits;
+  /**
+   * PUBLISHED and not yet ended — the only events the live-event cap counts. Billing used to
+   * label this "Published events at a time", which read as a contradiction next to an events list
+   * showing five PUBLISHED events whose dates had passed (QA D3). The count was right; the label
+   * did not say what it counted. `endedPublishedEvents` is the other half of that picture.
+   */
   liveEvents: number;
+  /** PUBLISHED events whose `endsAt` has passed. Shown so the two numbers add up on screen. */
+  endedPublishedEvents: number;
   /** The largest committed-seat count among the org's live events, for the seats row. */
   largestLiveEventSeats: number;
+  /**
+   * Live events above `maxSeatsPerEvent`, largest first. The cap is checked where an organizer
+   * configures, never at checkout (see `plan-limits.ts`), so an event sized before the org landed
+   * on FREE keeps selling. Billing says so by name rather than showing "Up to 100" beside an
+   * event that has 1,000,000 — the grandfathering is a decision, so it is stated, not implied.
+   * Empty on an unlimited plan.
+   */
+  grandfatheredEvents: GrandfatheredEvent[];
 };
 
 export async function loadPlanUsage(orgId: string, now = new Date()): Promise<PlanUsage> {
   const plan = await loadOrgPlan(orgId);
-  const live = await prisma.event.findMany({
-    where: liveEventWhere(orgId, now),
-    select: {
-      ticketTypes: { select: { quantityTotal: true, quantitySold: true, archivedAt: true } },
-    },
-  });
+  const [live, endedPublishedEvents] = await Promise.all([
+    prisma.event.findMany({
+      where: liveEventWhere(orgId, now),
+      select: {
+        id: true,
+        title: true,
+        ticketTypes: { select: { quantityTotal: true, quantitySold: true, archivedAt: true } },
+      },
+    }),
+    prisma.event.count({ where: { orgId, status: "PUBLISHED", endsAt: { lte: now } } }),
+  ]);
+  const limits = PLAN_LIMITS[plan];
+  const seats = live.map((e) => ({ id: e.id, title: e.title, seats: committedSeats(e.ticketTypes) }));
+  const cap = limits.maxSeatsPerEvent;
   return {
     plan,
-    limits: PLAN_LIMITS[plan],
+    limits,
     liveEvents: live.length,
-    largestLiveEventSeats: live.reduce((m, e) => Math.max(m, committedSeats(e.ticketTypes)), 0),
+    endedPublishedEvents,
+    largestLiveEventSeats: seats.reduce((m, e) => Math.max(m, e.seats), 0),
+    grandfatheredEvents:
+      cap === null
+        ? []
+        : seats.filter((e) => e.seats > cap).sort((a, b) => b.seats - a.seats || a.id.localeCompare(b.id)),
   };
 }
 

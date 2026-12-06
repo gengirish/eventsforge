@@ -70,6 +70,46 @@ export function planLimits(plan: OrgPlan): PlanLimits {
   return PLAN_LIMITS[plan];
 }
 
+/**
+ * Whether "Your own Razorpay account" can actually be used, not merely whether the plan includes
+ * it. `COMING_SOON` is a plan that includes it on a deployment where the partner OAuth app is not
+ * configured yet (`RazorpayConnectDto.configured` false) — which is production today.
+ */
+export type RazorpayConnectAvailability = "AVAILABLE" | "COMING_SOON" | "NOT_IN_PLAN";
+
+export type PlanEntitlements = PlanLimits & {
+  plan: OrgPlan;
+  razorpayConnectAvailability: RazorpayConnectAvailability;
+};
+
+/**
+ * **The one answer to "what may this organization do", for every surface that says so** (QA D3,
+ * 05/12/2026). Billing said "Your own Razorpay account: Included" from `PLAN_LIMITS` alone, while
+ * Settings and the new-event screen said "not available yet" from the deployment's Connect
+ * configuration — two true facts, read separately, adding up to a contradiction.
+ *
+ * The numbers are `PLAN_LIMITS` unchanged, which is also what every server-side rule in this file
+ * (`seatRefusal`, `liveEventRefusal`, `fieldTypeRefusal`, `paymentModeRefusal`) reads — so a
+ * display built from this and a refusal from the server can never disagree about a limit. What
+ * this adds is the feature switch that `PLAN_LIMITS` cannot know: `razorpayConnectConfigured` is
+ * `RazorpayConnectDto.configured`, the same flag Settings reads.
+ */
+export function getPlanEntitlements(
+  plan: OrgPlan,
+  deployment: { razorpayConnectConfigured: boolean }
+): PlanEntitlements {
+  const limits = PLAN_LIMITS[plan];
+  return {
+    ...limits,
+    plan,
+    razorpayConnectAvailability: !limits.razorpayConnect
+      ? "NOT_IN_PLAN"
+      : deployment.razorpayConnectConfigured
+        ? "AVAILABLE"
+        : "COMING_SOON",
+  };
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Pure rules
 // ─────────────────────────────────────────────────────────────────────────────

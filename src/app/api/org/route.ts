@@ -6,9 +6,12 @@ import type { ApiResponse } from "@/lib/api-response";
 import {
   GATEWAY_RETIRED_CODE,
   GATEWAY_RETIRED_MESSAGE,
+  SAME_VPA_CODE,
+  SAME_VPA_MESSAGE,
   firstIssueMessage,
   nullable,
   orgUpdateSchema,
+  sameVpa,
 } from "@/lib/validations";
 import { toOrgDto, type OrgDto } from "@/app/api/_dto";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
@@ -46,9 +49,28 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
   const raw = await req.json().catch(() => null);
   const parsed = orgUpdateSchema.safeParse(raw);
   if (!parsed.success) {
+    // The same-VPA refusal is a confirmation the client can give, not a malformed body, so it
+    // answers like the handler check below rather than as a generic 400.
+    if (parsed.error.issues.some((i) => i.code === "custom" && i.path[0] === "acknowledgeSameVpa")) {
+      return sameVpaResponse();
+    }
     return apiError(firstIssueMessage(parsed.error), 400);
   }
   const input = parsed.data;
+
+  // QA D4: payout and collection UPI ids may be equal only on purpose. The schema refine covers a
+  // body carrying both; this covers a body carrying one, with the stored value standing in for
+  // the other. Stored values are never rewritten here — an org that already holds equal values
+  // is asked to confirm on its next save, nothing more.
+  if (input.acknowledgeSameVpa !== true && (input.payoutVpa !== undefined || input.collectionVpa !== undefined)) {
+    const stored = await prisma.organization.findUnique({
+      where: { id: session.orgId },
+      select: { payoutVpa: true, collectionVpa: true },
+    });
+    const payout = input.payoutVpa !== undefined ? input.payoutVpa : stored?.payoutVpa;
+    const collection = input.collectionVpa !== undefined ? input.collectionVpa : stored?.collectionVpa;
+    if (sameVpa(payout, collection)) return sameVpaResponse();
+  }
 
   // GATEWAY (IntelliForge's own Razorpay account) was retired for new choices on 2026-12-04. The
   // data migration moved every org default off it, so there is no "unchanged" value to tolerate.
@@ -73,8 +95,9 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     }
   }
 
-  // `slug` is absent on purpose: it is the /o/[orgSlug] URL and renaming it breaks every link
-  // already shared. Changing it is a support action, not a settings toggle.
+  // `slug` is absent on purpose: it has its own route, `PUT /api/org/slug` (QA D10), which
+  // records the old slug so its links keep redirecting. This form sends its whole field set on
+  // every save, and a slug change must never ride along with an unrelated edit.
   //
   // `payoutVpa` and `collectionVpa` are written from two *different* input fields
   // (`input.payoutVpa`, `input.collectionVpa`) into two *different* columns, and that is the
@@ -117,3 +140,10 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
 
   return apiOk<OrgDto>(toOrgDto(org, true, await loadRazorpayConnectDto(session.orgId, true)));
 });
+
+function sameVpaResponse(): Response {
+  return NextResponse.json<ApiResponse<never>>(
+    { success: false, code: SAME_VPA_CODE, error: SAME_VPA_MESSAGE },
+    { status: 409 }
+  );
+}

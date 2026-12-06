@@ -138,12 +138,18 @@ export default async function TicketPage({ params }: Props) {
             </div>
             <div className="min-w-0 space-y-1">
               <h1 className="text-[22px] leading-[1.15] tracking-[-0.02em] text-balance [overflow-wrap:anywhere]">
-                <Link
-                  href={`/e/${ticket.event.slug}`}
-                  className="underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
-                >
-                  {ticket.event.title}
-                </Link>
+                {ticket.event.listed ? (
+                  <Link
+                    href={`/e/${ticket.event.slug}`}
+                    className="underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+                  >
+                    {ticket.event.title}
+                  </Link>
+                ) : (
+                  // Not publicly listed (a draft, or a cancelled event): /e/[slug] would 404, so
+                  // there is nothing to link to.
+                  ticket.event.title
+                )}
               </h1>
               <p className="flex items-center gap-1.5 text-sm text-[var(--ink-muted)]">
                 <OrgMark org={ticket.org} size={20} />
@@ -342,6 +348,14 @@ function TicketState({ ticket }: { ticket: WalletTicket }) {
         })}
         .
       </Banner>
+    );
+  }
+  if (!ticket.event.listed && !ticket.event.cancelled) {
+    return (
+      <p className="rounded-[var(--radius-tight)] border border-[var(--line)] px-4 py-3 text-sm text-[var(--ink-muted)]">
+        This event isn&apos;t listed publicly right now. Your ticket is still valid — contact the
+        organizer if you have questions.
+      </p>
     );
   }
   return null;

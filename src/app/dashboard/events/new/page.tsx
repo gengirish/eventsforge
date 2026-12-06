@@ -3,7 +3,7 @@ import Link from "next/link";
 import { loadDashboard } from "@/components/dashboard/data";
 import { EventComposer } from "@/components/dashboard/event-composer";
 import { NoAccessPanel, ROLE_LABELS } from "@/components/dashboard/states";
-import { loadPlanUsage } from "@/lib/plans";
+import { getPlanEntitlements, loadPlanUsage } from "@/lib/plans";
 
 export const metadata: Metadata = { title: "New event" };
 
@@ -57,7 +57,11 @@ export default async function NewEventPage() {
   // Plan limits the composer can pre-empt. Counting live events needs the clock and the
   // database, so it happens here rather than in the client component.
   const usage = await loadPlanUsage(state.session.orgId);
-  const maxLive = usage.limits.maxLiveEvents;
+  // The same entitlements Billing shows (QA D3) — see `getPlanEntitlements()`.
+  const entitlements = getPlanEntitlements(usage.plan, {
+    razorpayConnectConfigured: state.org.razorpayConnect.configured,
+  });
+  const maxLive = entitlements.maxLiveEvents;
 
   return (
     <div className="space-y-4">
@@ -77,9 +81,11 @@ export default async function NewEventPage() {
           connected: state.org.razorpayConnect.connected,
         }}
         plan={{
-          maxSeatsPerEvent: usage.limits.maxSeatsPerEvent,
+          maxSeatsPerEvent: entitlements.maxSeatsPerEvent,
           liveEventsFull: maxLive !== null && usage.liveEvents >= maxLive,
-          razorpayConnect: usage.limits.razorpayConnect,
+          // Plan inclusion only; the composer combines it with `razorpayConnect.configured` above,
+          // which is the other half of `entitlements.razorpayConnectAvailability`.
+          razorpayConnect: entitlements.razorpayConnect,
         }}
         {...defaultWindow()}
       />
