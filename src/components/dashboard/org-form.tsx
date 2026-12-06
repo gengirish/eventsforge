@@ -18,7 +18,14 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { OrgWithCollection } from "@/components/dashboard/data";
-import { optionalPhoneSchema, orgUpdateSchema } from "@/lib/validations";
+import {
+  SAME_VPA_CODE,
+  SAME_VPA_MESSAGE,
+  optionalPhoneSchema,
+  orgUpdateSchema,
+  sameVpa,
+} from "@/lib/validations";
+import { Checkbox } from "@/components/ui/checkbox";
 import { isValidVpa } from "@/lib/upi";
 import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
 
@@ -154,6 +161,15 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  /**
+   * QA D4: "Yes, these are intentionally the same". Asked only while the payout and collection
+   * UPI ids are equal, and on every save while they are — the server refuses the save otherwise
+   * (`SAME_VPA`). Never pre-ticked, even when the stored values already match: an org that set
+   * them equal by accident is exactly who this question is for.
+   */
+  const [sameVpaAck, setSameVpaAck] = useState(false);
+  const [sameVpaError, setSameVpaError] = useState<string | null>(null);
+  const vpasEqual = sameVpa(draft.payoutVpa, draft.collectionVpa);
 
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -179,6 +195,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     if (pending) return;
     setError(null);
     setFieldErrors({});
+    setSameVpaError(null);
 
     const parsed = orgUpdateSchema.safeParse({
       name: draft.name.trim(),
@@ -211,6 +228,11 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
       setFieldErrors({ collectionVpa: "Use a UPI id like name@bank" });
       return;
     }
+    // The server enforces the same rule (`SAME_VPA`); asking here keeps the save one click.
+    if (vpasEqual && !sameVpaAck) {
+      setSameVpaError(SAME_VPA_MESSAGE);
+      return;
+    }
 
     // The box shows what was sent, whether or not the field was ever blurred — `supportPhone` is
     // normalised by the schema above, and a form that posts one number while displaying another
@@ -225,12 +247,18 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
       collectionVpa,
       collectionVpaName: draft.collectionVpaName.trim(),
       defaultPaymentMode: draft.defaultPaymentMode,
+      // Sent only while the two are equal, so a stale tick never confirms a later, different pair.
+      ...(vpasEqual && sameVpaAck ? { acknowledgeSameVpa: true } : {}),
     });
     setPending(false);
 
     if (!res.ok) {
       if (res.status === 401) {
         router.push("/sign-in?redirect_url=/dashboard/settings");
+        return;
+      }
+      if (res.code === SAME_VPA_CODE) {
+        setSameVpaError(res.error);
         return;
       }
       setError(res.error);
@@ -562,6 +590,44 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               />
             </Field>
           </div>
+
+          {vpasEqual ? (
+            <div
+              role="group"
+              aria-labelledby="org-form-same-vpa-title"
+              className="space-y-3 rounded-[var(--radius-lg)] border border-[var(--warning)] p-3"
+            >
+              <p id="org-form-same-vpa-title" className="flex items-start gap-2 text-sm">
+                <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" />
+                <span>
+                  This is the same UPI id as your payout account under Fees and payouts. That is
+                  fine if you use one UPI id for everything — but it will be shown to every buyer
+                  at checkout.
+                </span>
+              </p>
+              <div className="flex items-center gap-3">
+                <Checkbox
+                  id="org-form-same-vpa-ack"
+                  checked={sameVpaAck}
+                  onCheckedChange={(v) => {
+                    setSameVpaAck(v === true);
+                    if (v === true) setSameVpaError(null);
+                  }}
+                  aria-invalid={sameVpaError ? true : undefined}
+                  aria-describedby={sameVpaError ? "org-form-same-vpa-error" : undefined}
+                  disabled={pending}
+                />
+                <label htmlFor="org-form-same-vpa-ack" className="text-sm">
+                  Yes, these are intentionally the same
+                </label>
+              </div>
+              {sameVpaError ? (
+                <p id="org-form-same-vpa-error" role="alert" className="text-sm text-[var(--critical)]">
+                  {sameVpaError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           <Field
             id="org-form-default-payment-mode"

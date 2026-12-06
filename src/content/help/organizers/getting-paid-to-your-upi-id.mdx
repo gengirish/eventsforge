@@ -1,4 +1,4 @@
-{/* Sources: src/lib/upi.ts, src/app/api/checkout/claim/route.ts, src/components/public/upi-checkout-panel.tsx, src/components/dashboard/org-form.tsx */}
+{/* Sources: src/lib/upi.ts, src/app/api/checkout/claim/route.ts, src/components/public/upi-checkout-panel.tsx, src/components/dashboard/org-form.tsx, src/app/api/org/route.ts, src/lib/validations.ts */}
 
 On this rail buyers pay straight into your own UPI address. The money is yours the moment it
 lands — it never passes through us, and there is nothing to settle.
@@ -21,6 +21,10 @@ you hit that message on the publish button, this is the field it means.
 Payout is where *we* pay *you*. Collection is where *buyers* pay you. Same string shape, opposite
 exposure — one is masked, the other is printed on a public page. Separate sections of the settings
 form, deliberately.
+
+You can use the same UPI id for both. If you do, Settings shows a warning and asks you to tick
+**Yes, these are intentionally the same** each time you save while they match — so it can only be
+the same on purpose, never by a copy-paste slip.
 </Callout>
 
 ## What the buyer sees

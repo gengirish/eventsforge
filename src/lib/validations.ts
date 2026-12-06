@@ -203,6 +203,27 @@ export const GATEWAY_RETIRED_CODE = "GATEWAY_RETIRED";
 // Organization
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * True when the payout UPI id (where IntelliForge pays the organizer) and the collection UPI id
+ * (where buyers pay the organizer, printed publicly) are the same destination. VPAs are
+ * case-insensitive at NPCI, so the comparison trims and lowercases; an empty or absent value on
+ * either side is never "the same".
+ *
+ * Equal values are allowed — an organizer may well use one UPI id for both — but only when said
+ * on purpose: the settings page has always warned that the two "must never hold the same value by
+ * accident", and nothing enforced it (QA D4, 05/12/2026). Existing stored values are not touched;
+ * the confirmation is asked for on the next save.
+ */
+export function sameVpa(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = (a ?? "").trim().toLowerCase();
+  const y = (b ?? "").trim().toLowerCase();
+  return x !== "" && x === y;
+}
+
+export const SAME_VPA_CODE = "SAME_VPA";
+export const SAME_VPA_MESSAGE =
+  "Your payout UPI id and your collection UPI id are the same. Tick “Yes, these are intentionally the same” to save, or change one of them.";
+
 export const orgBootstrapSchema = z.object({
   name: z.string().trim().min(2, "Name is required").max(120),
   /** Optional — derived from the name when absent. */
@@ -334,8 +355,25 @@ export const orgUpdateSchema = z
       ])
       .optional()
       .nullable(),
+    /**
+     * Not a column. Confirms that `payoutVpa` and `collectionVpa` are *intentionally* the same
+     * UPI id (QA D4, 05/12/2026). Read by the refine below and by `PUT /api/org`, which also
+     * checks it against the stored value when a body carries only one of the two; the handler's
+     * update `data` is an explicit field list, so this can never be persisted.
+     */
+    acknowledgeSameVpa: z.boolean().optional(),
   })
-  .refine((v) => Object.keys(v).length > 0, "Nothing to update");
+  .refine((v) => Object.keys(v).filter((k) => k !== "acknowledgeSameVpa").length > 0, "Nothing to update")
+  /*
+   * Both arrive in one body (the settings form always sends both): refuse equal values unless
+   * the owner ticked "these are intentionally the same". The handler repeats the check with the
+   * stored value filling in whichever side the body left out, so a partial PUT cannot walk round
+   * it.
+   */
+  .refine((v) => v.acknowledgeSameVpa === true || !sameVpa(v.payoutVpa, v.collectionVpa), {
+    message: SAME_VPA_MESSAGE,
+    path: ["acknowledgeSameVpa"],
+  });
 
 export type OrgUpdateInput = z.infer<typeof orgUpdateSchema>;
 
