@@ -1,5 +1,6 @@
 "use client";
 
+import { DateEcho } from "@/components/dashboard/date-echo";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Ticket } from "lucide-react";
@@ -409,6 +410,7 @@ function TierForm({
             onChange={(e) => set("salesStartAt", e.target.value)}
             disabled={pending}
           />
+          <DateEcho value={draft.salesStartAt} />
         </Field>
 
         <Field
@@ -424,6 +426,7 @@ function TierForm({
             onChange={(e) => set("salesEndAt", e.target.value)}
             disabled={pending}
           />
+          <DateEcho value={draft.salesEndAt} />
         </Field>
       </div>
 
