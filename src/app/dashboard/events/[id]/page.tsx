@@ -5,6 +5,7 @@ import {
   loadEvent,
   loadEventFields,
   loadEventPromos,
+  loadEventSeatStats,
 } from "@/components/dashboard/data";
 import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
 import { DuplicateEvent } from "@/components/dashboard/duplicate-event";
@@ -25,9 +26,11 @@ import {
   PageHeader,
   ROLE_LABELS,
 } from "@/components/dashboard/states";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import Link from "next/link";
+import { sweepExpiredHolds } from "@/lib/inventory";
 import { Users } from "lucide-react";
 
 type Props = {
@@ -63,20 +66,42 @@ export default async function EventPage({ params, searchParams }: Props) {
   }
 
   const { id } = await params;
-  const event = await loadEvent(state.session, id);
-  if (!event) notFound();
+  const found = await loadEvent(state.session, id);
+  if (!found) notFound();
 
-  const [promos, form] = await Promise.all([
+  // An ended event is never touched by `takeHold()` again, so its expired holds would sit ACTIVE
+  // (and read as "held") for ever — the release-holds cron is deliberately unscheduled. Sweep
+  // this one event, org-scoped by the load above, and never let it fail the page. Reload only
+  // when something moved, so the tiers shown are the ones the sweep left.
+  let event = found;
+  try {
+    const swept = await sweepExpiredHolds({ eventIds: [found.id] });
+    if (swept.holdsReleased > 0) {
+      event = (await loadEvent(state.session, found.id)) ?? found;
+    }
+  } catch (err) {
+    console.error("[dashboard] expired-hold sweep failed; showing current counters", err);
+  }
+
+  const [promos, form, statsMap] = await Promise.all([
     loadEventPromos(state.session, event.id),
     loadEventFields(state.session, event.id),
+    loadEventSeatStats(state.session.orgId, [event.id]),
   ]);
 
   // An enum, never text: any other value is ignored (see setup-notice.tsx).
   const setupKind = parseSetupKind((await searchParams).setup);
 
   const activeTiers = event.tiers.filter((t) => t.archivedAt === null);
-  const sold = event.tiers.reduce((n, t) => n + t.quantitySold, 0);
-  const capacity = activeTiers.reduce((n, t) => n + t.quantityTotal, 0);
+  // The same definition the events list uses — see `loadEventSeatStats()`.
+  const stats = statsMap.get(event.id) ?? {
+    sold: 0,
+    total: 0,
+    refundsPending: { count: 0, outstandingPaise: 0 },
+  };
+  const sold = stats.sold;
+  const capacity = stats.total;
+  const owed = stats.refundsPending;
 
   return (
     <div className="space-y-6">
@@ -121,6 +146,14 @@ export default async function EventPage({ params, searchParams }: Props) {
           <CardTitle className="flex flex-wrap items-center gap-3">
             Status
             <EventStatusBadge status={event.status} />
+            {event.status === "CANCELLED" && owed.count > 0 ? (
+              <Link
+                href={`/dashboard/orders?eventId=${event.id}&refund=outstanding`}
+                className="rounded-[var(--radius-pill)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+              >
+                <Badge variant="warning">Refunds pending ({owed.count})</Badge>
+              </Link>
+            ) : null}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -202,6 +235,7 @@ export default async function EventPage({ params, searchParams }: Props) {
         event={event}
         orderCount={event.orderCount}
         ticketCount={event.ticketCount}
+        refundsPending={owed}
       />
     </div>
   );

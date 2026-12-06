@@ -385,21 +385,87 @@ export async function loadEventFields(
   return { fields: fields.map(toFormFieldDef), answerCounts, semantics, optionLimits };
 }
 
-/** Seats sold across a event's tiers, for the list view. */
-export async function loadSeatCounts(
-  session: Session
-): Promise<Map<string, { sold: number; total: number }>> {
-  const rows = await prisma.ticketType.groupBy({
-    by: ["eventId"],
-    where: { event: { orgId: session.orgId }, archivedAt: null },
-    _sum: { quantitySold: true, quantityTotal: true },
-  });
-  return new Map(
-    rows.map((r) => [
-      r.eventId,
-      { sold: r._sum.quantitySold ?? 0, total: r._sum.quantityTotal ?? 0 },
-    ])
-  );
+/**
+ * Orders that are paid for and not yet fully paid back. A partial refund moves an order to
+ * `PARTIALLY_REFUNDED` (`src/lib/refunds.ts`), so `status = PAID` alone would silently drop
+ * exactly the orders that still owe somebody money. A fully refunded one is `REFUNDED` with
+ * `refundedPaise = totalPaise` and fails the second conjunct either way.
+ *
+ * Built lazily because `prisma.order.fields` is a field reference (Prisma 6): the comparison
+ * stays in Postgres rather than being filtered in JS.
+ */
+export function refundOutstandingWhere(): Prisma.OrderWhereInput {
+  return {
+    status: { in: ["PAID", "PARTIALLY_REFUNDED"] },
+    refundedPaise: { lt: prisma.order.fields.totalPaise },
+  };
+}
+
+export type EventSeatStats = {
+  /** SUM(quantitySold) over every tier, **archived ones included** — they sold real seats. */
+  sold: number;
+  /** SUM(quantityTotal) over live (non-archived) tiers only. */
+  total: number;
+  /** Paid orders that still owe money back, and how much (paise, exact). */
+  refundsPending: { count: number; outstandingPaise: number };
+};
+
+/**
+ * The one definition of per-event seat and refund numbers, used by the events list **and** the
+ * event detail page. They used to disagree: the list grouped only non-archived tiers, so a tier
+ * that sold seats and was then archived vanished and a cancelled event with two paid orders read
+ * "0 / 0 seats sold". Counters are read, never written.
+ *
+ * Scoped by `orgId` explicitly (never from the request); `eventIds` narrows further.
+ */
+export async function loadEventSeatStats(
+  orgId: string,
+  eventIds?: string[]
+): Promise<Map<string, EventSeatStats>> {
+  const out = new Map<string, EventSeatStats>();
+  if (eventIds && eventIds.length === 0) return out;
+  const eventScope = eventIds ? { eventId: { in: eventIds } } : {};
+  const get = (id: string) => {
+    let v = out.get(id);
+    if (!v) {
+      v = { sold: 0, total: 0, refundsPending: { count: 0, outstandingPaise: 0 } };
+      out.set(id, v);
+    }
+    return v;
+  };
+
+  const [soldRows, totalRows, refundRows] = await Promise.all([
+    prisma.ticketType.groupBy({
+      by: ["eventId"],
+      where: { event: { orgId }, ...eventScope },
+      _sum: { quantitySold: true },
+    }),
+    prisma.ticketType.groupBy({
+      by: ["eventId"],
+      where: { event: { orgId }, archivedAt: null, ...eventScope },
+      _sum: { quantityTotal: true },
+    }),
+    prisma.order.groupBy({
+      by: ["eventId"],
+      where: { orgId, ...eventScope, ...refundOutstandingWhere() },
+      _count: { _all: true },
+      _sum: { totalPaise: true, refundedPaise: true },
+    }),
+  ]);
+  for (const r of soldRows) get(r.eventId).sold = r._sum.quantitySold ?? 0;
+  for (const r of totalRows) get(r.eventId).total = r._sum.quantityTotal ?? 0;
+  for (const r of refundRows) {
+    get(r.eventId).refundsPending = {
+      count: r._count._all,
+      outstandingPaise: (r._sum.totalPaise ?? 0) - (r._sum.refundedPaise ?? 0),
+    };
+  }
+  return out;
+}
+
+/** Per-event stats for the list view — see `loadEventSeatStats()`. */
+export async function loadSeatCounts(session: Session): Promise<Map<string, EventSeatStats>> {
+  return loadEventSeatStats(session.orgId);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -606,6 +672,8 @@ export async function loadOrders(
      * `@@index([orgId, status, paymentClaimedAt])` this queue reads through — the organizer
      * works the backlog in the order the buyers have been waiting, not newest-first. */
     awaitingPayment?: boolean;
+    /** `?refund=outstanding` — paid orders not yet fully refunded. */
+    refundOutstanding?: boolean;
     /** 1-based, clamped against the real match count — see the note above. */
     page?: number;
     pageSize?: number;
@@ -622,6 +690,8 @@ export async function loadOrders(
     // email, and letting PENDING rows match "Never sent" would bury the real failures.
     ...(opts?.delivery ? { status: "PAID" as const, ...deliveryWhere(opts.delivery) } : {}),
     ...(opts?.awaitingPayment ? AWAITING_PAYMENT_WHERE : {}),
+    // Replaces any `status` above on purpose: the predicate names its own status set.
+    ...(opts?.refundOutstanding ? refundOutstandingWhere() : {}),
     ...(q
       ? {
           OR: [

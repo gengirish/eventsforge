@@ -46,6 +46,9 @@ const DELIVERY = [
  * shape of every other filter on this row and leave room for a future value without a redesign. */
 const PAYMENT = [{ value: "awaiting", label: "Awaiting verification" }] as const;
 
+/** `?refund=outstanding` — paid orders not yet fully refunded (cancelled events end up here). */
+const REFUND = [{ value: "outstanding", label: "Refund outstanding" }] as const;
+
 export function OrderFilters({
   events,
 }: {
@@ -107,8 +110,9 @@ export function OrderFilters({
   const eventId = params.get("eventId") ?? ALL;
   const delivery = params.get("delivery") ?? ALL;
   const payment = params.get("payment") ?? ALL;
+  const refund = params.get("refund") ?? ALL;
   const active = Boolean(
-    q || params.get("status") || params.get("eventId") || params.get("delivery") || params.get("payment")
+    q || params.get("status") || params.get("eventId") || params.get("delivery") || params.get("payment") || params.get("refund")
   );
 
   return (
@@ -171,6 +175,20 @@ export function OrderFilters({
           {PAYMENT.map((p) => (
             <SelectItem key={p.value} value={p.value}>
               {p.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      <Select value={refund} onValueChange={(v) => setParam("refund", v)}>
+        <SelectTrigger className="w-[13rem]" aria-label="Filter by refund state">
+          <SelectValue placeholder="Any refund state" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>Any refund state</SelectItem>
+          {REFUND.map((r) => (
+            <SelectItem key={r.value} value={r.value}>
+              {r.label}
             </SelectItem>
           ))}
         </SelectContent>
