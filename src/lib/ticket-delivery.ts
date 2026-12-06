@@ -13,6 +13,7 @@ import { prisma } from "@/lib/prisma";
 import { renderLabelledQrPng, type TicketLabel } from "@/lib/qr-label";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
+import { scheduleOrderWhatsApp } from "@/lib/whatsapp-outbox";
 
 /**
  * The delivery implementation `fulfillOrder()` calls after a payment commits — the seam
@@ -160,6 +161,16 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
     const base = siteUrl();
     const unusable = unusableBaseUrl(base);
     if (unusable) return { ok: false, error: unusable };
+
+    /*
+     * WhatsApp, through the Omnly outbox (`src/lib/whatsapp-outbox.ts`). One synchronous call that
+     * returns at once: the enqueue and the send both run after the response has gone out
+     * (`after()`), so a payment webhook never waits on — or fails because of — WhatsApp. Each row is
+     * keyed, so a replayed webhook, a reconcile retry and a dashboard resend all land on the rows
+     * the first call wrote. Placed after the link guard above for the same reason that guard
+     * exists: a ticket button pointing at a token this deployment cannot serve is a dead link.
+     */
+    scheduleOrderWhatsApp(ctx.orderId);
 
     /*
      * The QR travels IN the email, as an inline `cid:` image.
@@ -372,15 +383,13 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
           // WhatsApp is off either way — but passing the buyer's number under someone else's name
           // is the kind of thing that becomes a real message the day the hub is wired.
           phone: group.isBuyer ? ctx.buyerPhone : null,
-          // WhatsApp stays off on the AUTOMATIC path, deliberately and permanently — not because
-          // the plumbing is missing. `src/lib/whatsapp-hub.ts` now exists and
-          // `NotificationPreference.whatsappOptIn` is the consent store.
-          //
-          // Sending a ticket over WhatsApp is an *option an organizer takes*, not something that
-          // fires on every mint: `POST /api/orders/[id]/whatsapp` resolves the preference per phone
-          // and sends on request. Flipping this to a lookup would message every past opted-in
-          // number automatically from the payment path, which is both a surprise to the recipient
-          // and a per-message cost nobody authorised at checkout.
+          // Off for `notify()`'s WhatsApp channel (the IntelliForge hub) — but no longer off for
+          // WhatsApp. Automatic WhatsApp on payment was reversed on purpose (2026-12-06, the Omnly
+          // brief): it now goes through `scheduleOrderWhatsApp()` above, which sends approved
+          // per-type templates to a buyer who ticked the checkout box
+          // (`NotificationPreference.whatsappOptIn`, with its date), only while
+          // `WHATSAPP_NOTIFICATIONS_ENABLED` is on. Turning this flag on as well would send a
+          // second, hub-routed copy of the same ticket.
           whatsappOptIn: false,
         },
         "TICKET_ISSUED",
