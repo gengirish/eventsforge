@@ -13,6 +13,7 @@ import type {
   RefundStatus,
   TicketType,
 } from "@prisma/client";
+import { seatsAvailable } from "@/lib/seats";
 import type { ForwardTarget } from "@/lib/whatsapp-forward";
 import { planLimits, type PlanLimits } from "@/lib/plan-limits";
 import type {
@@ -228,10 +229,7 @@ export function toTierDto(tier: TicketType): TierDto {
     quantityTotal: tier.quantityTotal,
     quantityHeld: tier.quantityHeld,
     quantitySold: tier.quantitySold,
-    quantityAvailable: Math.max(
-      0,
-      tier.quantityTotal - tier.quantityHeld - tier.quantitySold
-    ),
+    quantityAvailable: seatsAvailable(tier),
     minPerOrder: tier.minPerOrder,
     maxPerOrder: tier.maxPerOrder,
     includesMeal: tier.includesMeal,

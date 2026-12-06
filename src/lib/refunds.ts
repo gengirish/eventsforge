@@ -7,6 +7,7 @@ import {
   type RefundStatus,
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { revalidateEventPageForOrder } from "@/lib/revalidate-event";
 import {
   releaseSoldSeats,
   VOID_BATCH_LIMIT,
@@ -1154,7 +1155,7 @@ export async function voidAndQueueRefund(
   const liveAccountId = await liveConnectedAccountId(input.orgId);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    const queued = await prisma.$transaction(async (tx) => {
       // 1 + 2. Locked read. Everything the decision needs, before any lock that a buyer waits on.
       const snapshot = await loadSnapshot(tx, input.orderId, input.orgId, true);
       if (!snapshot) throw new RefundRollback("ORDER_NOT_FOUND");
@@ -1274,6 +1275,12 @@ export async function voidAndQueueRefund(
         order: { refundedPaise: bumped[0].refundedPaise, status: bumped[0].status },
       };
     }, REFUND_TX_OPTIONS);
+    // Committed. A void returns seats to sale, so the public page may be showing them as taken.
+    // After the transaction, never inside the tier lock; never throws.
+    if (queued.voided && queued.voided.voidedTicketIds.length > 0) {
+      await revalidateEventPageForOrder(input.orderId, { seatsReturned: true });
+    }
+    return queued;
   } catch (err) {
     const rolledBack = err instanceof RefundRollback;
     if (!rolledBack && !isRequestKeyConflict(err)) throw err;

@@ -77,8 +77,8 @@ const ORG_SELECT = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function toPublicTier(tier: TicketType, nowMs: number, eventEndsAtMs: number): PublicTier {
-  // `toTierDto` is the one place availability is computed (`quantityTotal - held - sold`,
-  // floored at 0). Recomputing it here would be a second implementation to keep in sync.
+  // `toTierDto` computes availability through `seatsAvailable()` (`src/lib/seats.ts`), the one
+  // definition. Recomputing it here would be a second implementation to keep in sync.
   const dto = toTierDto(tier);
   return {
     id: dto.id,
@@ -143,6 +143,22 @@ function toCard(row: EventWithTiersAndOrg, nowMs: number): PublicEventCard {
 export const loadPublicEvent = cache(
   async (slug: string): Promise<PublicEvent | null> => {
     const prisma = await db();
+
+    // Reap this event's expired holds before reading the counters, so a regeneration never prints
+    // a lapsed hold as still held. `quantityHeld` counts an expired hold until the reap returns
+    // it, and nothing else reaps for a page nobody is buying from (the cron is daily).
+    // `reapInline` never throws: a failed reap degrades to a slightly low number, never a 500.
+    // This runs *during render*, so it must never call `revalidatePath` (Next forbids it) — the
+    // render is itself the regeneration. `inventory` is imported dynamically for the same reason
+    // `prisma` is: this module is linked into a build that has no database.
+    const probe = await prisma.event.findFirst({
+      where: { slug, status: { in: ["PUBLISHED", "COMPLETED"] } },
+      select: { id: true },
+    });
+    if (!probe) return null;
+    const { reapInline } = await import("@/lib/inventory");
+    await reapInline({ eventIds: [probe.id] });
+
     const row = await prisma.event.findFirst({
       // The whole access-control story for this page. No orgId, no session — a DRAFT or
       // CANCELLED slug matches nothing and the caller gets `null`, which the page turns into
