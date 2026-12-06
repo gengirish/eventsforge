@@ -6,6 +6,7 @@ import { Copy } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/components/api-client";
 import { isoToZonedInput, zonedInputToIso } from "@/components/format";
+import { START_IN_PAST_MESSAGE, startIsInPast } from "@/lib/validations";
 import { Field, FormError, SubmitButton, fieldA11y } from "@/components/dashboard/form-parts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,7 +43,15 @@ function plusDays(dateInput: string, days: number): string {
   return `${next.getUTCFullYear()}-${mm}-${dd}`;
 }
 
-export function DuplicateEvent({ event }: { event: Pick<EventDto, "id" | "title" | "startsAt" | "timezone"> }) {
+export function DuplicateEvent({
+  event,
+  minDate,
+}: {
+  event: Pick<EventDto, "id" | "title" | "startsAt" | "timezone">;
+  /** Today's `YYYY-MM-DD` in the event's zone, computed on the server. Earlier days are greyed
+   *  out; the submit check (clock read in the handler) is the actual rule. */
+  minDate?: string;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -55,6 +64,14 @@ export function DuplicateEvent({ event }: { event: Pick<EventDto, "id" | "title"
   const [time, setTime] = useState(sourceTime);
   const [title, setTitle] = useState(event.title);
 
+  /** Start must not be in the past — same rule and message as `POST /api/events`. */
+  function checkDate(): string | undefined {
+    const startsAt = date && time ? zonedInputToIso(`${date}T${time.slice(0, 5)}`, event.timezone) : null;
+    if (!startsAt) return "Enter a start date and time";
+    if (startIsInPast(startsAt, new Date())) return START_IN_PAST_MESSAGE;
+    return undefined;
+  }
+
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (pending) return;
@@ -64,8 +81,9 @@ export function DuplicateEvent({ event }: { event: Pick<EventDto, "id" | "title"
 
     // `.slice(0, 5)`: a time input can emit HH:mm:ss, which zonedInputToIso rejects.
     const startsAt = date && time ? zonedInputToIso(`${date}T${time.slice(0, 5)}`, event.timezone) : null;
-    if (!startsAt) {
-      setDateError("Enter a start date and time");
+    const dateProblem = checkDate();
+    if (!startsAt || dateProblem) {
+      setDateError(dateProblem ?? "Enter a start date and time");
       return;
     }
     const trimmed = title.trim();
@@ -129,7 +147,12 @@ export function DuplicateEvent({ event }: { event: Pick<EventDto, "id" | "title"
                 {...fieldA11y("dup-date", true, dateError)}
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  setDate(e.target.value);
+                  if (dateError) setDateError(undefined);
+                }}
+                onBlur={() => setDateError(checkDate())}
+                min={minDate}
                 disabled={pending}
               />
             </Field>
@@ -138,7 +161,11 @@ export function DuplicateEvent({ event }: { event: Pick<EventDto, "id" | "title"
                 {...fieldA11y("dup-time")}
                 type="time"
                 value={time}
-                onChange={(e) => setTime(e.target.value)}
+                onChange={(e) => {
+                  setTime(e.target.value);
+                  if (dateError) setDateError(undefined);
+                }}
+                onBlur={() => setDateError(checkDate())}
                 disabled={pending}
               />
             </Field>

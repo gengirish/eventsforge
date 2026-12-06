@@ -48,6 +48,9 @@ export type RupeeParse =
 export function rupeesToPaise(input: string): RupeeParse {
   const cleaned = input.trim().replace(/^₹\s*/, "").replace(/,/g, "");
   if (cleaned === "") return { ok: false, error: "Enter a price" };
+  // A minus (or a Unicode minus/en dash) gets its own sentence: "enter an amount in rupees"
+  // reads as if "-50" were a format problem rather than a refused value.
+  if (/^[-−–]/.test(cleaned)) return { ok: false, error: "Price can't be negative" };
   if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
     return /^\d+\.\d{3,}$/.test(cleaned)
       ? { ok: false, error: "Price cannot be finer than paise — use at most 2 decimals" }
