@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/components/dashboard/event-danger-zone.tsx, src/app/api/events/[id]/route.ts, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/components/dashboard/field-editor.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts, src/components/dashboard/duplicate-event.tsx, src/app/api/events/[id]/duplicate/route.ts, src/lib/event-duplicate.ts, src/lib/plan-limits.ts, src/components/dashboard/event-table.tsx, src/components/dashboard/data.ts, src/app/t/[token]/page.tsx, src/components/public/ticket-data.ts, src/app/dashboard/billing/page.tsx */}
+{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/components/dashboard/event-danger-zone.tsx, src/app/api/events/[id]/route.ts, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/components/dashboard/field-editor.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts, src/components/dashboard/duplicate-event.tsx, src/app/api/events/[id]/duplicate/route.ts, src/lib/event-duplicate.ts, src/lib/plan-limits.ts, src/components/dashboard/event-table.tsx, src/components/dashboard/data.ts, src/app/t/[token]/page.tsx, src/components/public/ticket-data.ts, src/app/dashboard/billing/page.tsx, src/components/dashboard/composer-validation.ts, src/lib/validations.ts */}
 
 Creating an event is one screen. You give it a name, a start and an end, a price and a capacity,
 and press one button — and what comes out is an event that already has something to sell.
@@ -17,7 +17,9 @@ already shared keeps working.
 <Step>
 **Start and end** — prefilled with the next half hour, and read in the timezone shown beside
 them. The end time matters more than it looks: tickets stay on sale until the event *ends*, not
-until it starts.
+until it starts. A new event cannot start in the past (a few minutes' leeway allows for "starting
+now"), and the end must come after the start. Mistakes show beside the field as soon as you leave
+it — a negative price, a capacity above your plan, or dates the wrong way round.
 </Step>
 <Step>
 **Timezone** — click the zone beside the dates to change it. It is the *venue's* own timezone,
@@ -110,7 +112,8 @@ is where you set those up. Full detail in
 
 Running the same thing again next week? Open the event and press **Duplicate**. Choose the new
 start date and time (it suggests a week after the original, in the event's own timezone) and, if
-you like, a new title, then press **Duplicate event**.
+you like, a new title, then press **Duplicate event**. Like a new event, the copy cannot start in
+the past.
 
 Ticket types, questions and promo codes are copied, with every count starting again from zero.
 Promo codes arrive **switched off**, so a private code does not become valid on the new run by
