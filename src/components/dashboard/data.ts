@@ -386,7 +386,16 @@ export async function loadEventFields(
 }
 
 /**
- * Orders that are paid for and not yet fully paid back. A partial refund moves an order to
+ * Orders that are paid for and on which **no refund has been started** for the full amount.
+ *
+ * Precisely that, and not "money still owed back": `Order.refundedPaise` is raised when a refund
+ * is *queued* (in the transaction that voids the tickets), not when money moves, and is not
+ * lowered if a gateway refund later fails. So a queued-but-undrained refund, a FAILED one and an
+ * offline (direct-UPI) refund the organizer has not yet paid by hand all drop out of this set —
+ * each is tracked on its order's Refunds card instead. The UI labels say "not yet refunded" /
+ * "refunds not started" for that reason (review finding, 06/12/2026).
+ *
+ * A partial refund moves an order to
  * `PARTIALLY_REFUNDED` (`src/lib/refunds.ts`), so `status = PAID` alone would silently drop
  * exactly the orders that still owe somebody money. A fully refunded one is `REFUNDED` with
  * `refundedPaise = totalPaise` and fails the second conjunct either way.
@@ -406,9 +415,39 @@ export type EventSeatStats = {
   sold: number;
   /** SUM(quantityTotal) over live (non-archived) tiers only. */
   total: number;
-  /** Paid orders that still owe money back, and how much (paise, exact). */
+  /** Paid orders with no refund started for the full amount, and that unrefunded sum (paise). */
   refundsPending: { count: number; outstandingPaise: number };
 };
+
+/**
+ * Seats per tier that sit in ACTIVE holds already past `expiresAt` — still counted in
+ * `quantityHeld`, but no longer a live checkout. Read only: see the event page for why these
+ * are displayed rather than released from a dashboard GET (an expired hold may belong to a UPI
+ * buyer who has paid and is awaiting verification). Org-scoped through the event.
+ */
+export async function loadExpiredHeldByTier(
+  orgId: string,
+  eventId: string
+): Promise<Record<string, number>> {
+  const rows = await prisma.holdItem.groupBy({
+    by: ["ticketTypeId"],
+    where: {
+      hold: {
+        eventId,
+        status: "ACTIVE",
+        expiresAt: { lt: new Date() },
+        event: { orgId },
+      },
+    },
+    _sum: { quantity: true },
+  });
+  const out: Record<string, number> = {};
+  for (const r of rows) {
+    const qty = r._sum.quantity ?? 0;
+    if (qty > 0) out[r.ticketTypeId] = qty;
+  }
+  return out;
+}
 
 /**
  * The one definition of per-event seat and refund numbers, used by the events list **and** the

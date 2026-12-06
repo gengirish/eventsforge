@@ -95,7 +95,7 @@ export function EventTable({
                   <EventStatusBadge status={event.status} />
                   {owed && owed.count > 0 ? (
                     <Badge variant="warning" className="mt-1.5">
-                      Refunds pending ({owed.count})
+                      Refunds not started ({owed.count})
                     </Badge>
                   ) : null}
                 </TableCell>
@@ -106,8 +106,8 @@ export function EventTable({
                   {owed && owed.count > 0 ? (
                     <>
                       {count.sold} sold ·{" "}
-                      <span title={`${formatPaise(owed.outstandingPaise)} outstanding`}>
-                        {owed.count} need{owed.count === 1 ? "s" : ""} refund{owed.count === 1 ? "" : "s"}
+                      <span title={`${formatPaise(owed.outstandingPaise)} not yet refunded`}>
+                        {owed.count} not refunded
                       </span>
                     </>
                   ) : (

@@ -140,8 +140,11 @@ export const PATCH = withApiErrors(
     // every ticket stays valid, so an event with holders needs an explicit acknowledgement.
     // The count is a read before the write and can race a concurrent sale; the loss is an
     // unacknowledged unpublish, not money, so no lock is taken.
+    // "Listed" is PUBLISHED *or* COMPLETED — the two statuses the public loader serves
+    // (src/components/public/data.ts). Guarding only PUBLISHED let PUBLISHED -> COMPLETED ->
+    // DRAFT remove the page in two unguarded steps (review finding, 06/12/2026).
     if (
-      current.status === "PUBLISHED" &&
+      (current.status === "PUBLISHED" || current.status === "COMPLETED") &&
       nextStatus === "DRAFT" &&
       input.acknowledgeIssuedTickets !== true
     ) {

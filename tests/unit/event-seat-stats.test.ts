@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
- * `loadEventSeatStats()` and the expired-hold sweep the event page runs, against real Postgres.
+ * `loadEventSeatStats()` and `loadExpiredHeldByTier()`, against real Postgres.
  * No `DATABASE_URL` -> skipped. Never point this at `.env.local` (production).
  */
 const DAY = 24 * 60 * 60 * 1000;
@@ -10,7 +10,7 @@ const hasDatabase = Boolean(process.env.DATABASE_URL);
 describe.skipIf(!hasDatabase)("loadEventSeatStats (real Postgres)", () => {
   let prisma: import("@prisma/client").PrismaClient;
   let loadEventSeatStats: typeof import("@/components/dashboard/data").loadEventSeatStats;
-  let sweepExpiredHolds: typeof import("@/lib/inventory").sweepExpiredHolds;
+  let loadExpiredHeldByTier: typeof import("@/components/dashboard/data").loadExpiredHeldByTier;
   const orgIds: string[] = [];
   const TAG = `seatstats-${Date.now()}`;
   let orgA: string;
@@ -71,8 +71,7 @@ describe.skipIf(!hasDatabase)("loadEventSeatStats (real Postgres)", () => {
 
   beforeAll(async () => {
     ({ prisma } = await import("@/lib/prisma"));
-    ({ loadEventSeatStats } = await import("@/components/dashboard/data"));
-    ({ sweepExpiredHolds } = await import("@/lib/inventory"));
+    ({ loadEventSeatStats, loadExpiredHeldByTier } = await import("@/components/dashboard/data"));
 
     for (const k of ["a", "b"]) {
       const o = await prisma.organization.create({
@@ -112,7 +111,7 @@ describe.skipIf(!hasDatabase)("loadEventSeatStats (real Postgres)", () => {
     // An ended event whose hold lapsed and nobody reaped.
     eventEnded = await mkEvent(orgA, `${TAG}-ended`, "PUBLISHED", true);
     const t = await prisma.ticketType.create({
-      data: { eventId: eventEnded, name: "T", quantityTotal: 10, quantityHeld: 1 },
+      data: { eventId: eventEnded, name: "T", quantityTotal: 10, quantityHeld: 3 },
       select: { id: true },
     });
     endedTier = t.id;
@@ -126,6 +125,15 @@ describe.skipIf(!hasDatabase)("loadEventSeatStats (real Postgres)", () => {
       select: { id: true },
     });
     endedHold = h.id;
+    // A second, still-live hold on the same tier: held, but NOT expired.
+    await prisma.hold.create({
+      data: {
+        eventId: eventEnded,
+        status: "ACTIVE",
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        items: { create: [{ ticketTypeId: endedTier, quantity: 2 }] },
+      },
+    });
   });
 
   afterAll(async () => {
@@ -161,12 +169,24 @@ describe.skipIf(!hasDatabase)("loadEventSeatStats (real Postgres)", () => {
     expect((await loadEventSeatStats(orgA, [])).size).toBe(0);
   });
 
-  it("the sweep the event page runs releases an expired hold on an ended event", async () => {
-    const res = await sweepExpiredHolds({ eventIds: [eventEnded] });
-    expect(res.holdsReleased).toBe(1);
+  /*
+   * The event page used to SWEEP expired holds on load. Review refused it: an expired hold may
+   * belong to a UPI buyer who has paid and awaits verification, and `consumeHold()` accepts that
+   * hold on purpose. So the page now only reports them, and these tests pin that it is a read.
+   */
+  it("reports seats in expired ACTIVE holds per tier, excluding live holds", async () => {
+    expect(await loadExpiredHeldByTier(orgA, eventEnded)).toEqual({ [endedTier]: 1 });
+  });
+
+  it("is a read: the expired hold stays ACTIVE and quantityHeld is untouched", async () => {
+    await loadExpiredHeldByTier(orgA, eventEnded);
     const tier = await prisma.ticketType.findUniqueOrThrow({ where: { id: endedTier } });
-    expect(tier.quantityHeld).toBe(0);
+    expect(tier.quantityHeld).toBe(3);
     const hold = await prisma.hold.findUniqueOrThrow({ where: { id: endedHold } });
-    expect(hold.status).not.toBe("ACTIVE");
+    expect(hold.status).toBe("ACTIVE");
+  });
+
+  it("is org-scoped: another org asking for this event gets nothing", async () => {
+    expect(await loadExpiredHeldByTier(orgB, eventEnded)).toEqual({});
   });
 });

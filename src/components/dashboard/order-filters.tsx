@@ -47,7 +47,7 @@ const DELIVERY = [
 const PAYMENT = [{ value: "awaiting", label: "Awaiting verification" }] as const;
 
 /** `?refund=outstanding` — paid orders not yet fully refunded (cancelled events end up here). */
-const REFUND = [{ value: "outstanding", label: "Refund outstanding" }] as const;
+const REFUND = [{ value: "outstanding", label: "Not yet refunded" }] as const;
 
 export function OrderFilters({
   events,

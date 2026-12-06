@@ -1,4 +1,4 @@
-import { organizerNetPaise } from "@/lib/checkout";
+import { PAYMENT_ESCALATION_PREFIX, organizerNetPaise } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
 import type { OrderDetail } from "@/components/dashboard/data";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,8 +30,26 @@ export function moneyReceived(status: OrderDetail["status"]): boolean {
   return status === "PAID" || status === "PARTIALLY_REFUNDED" || status === "REFUNDED";
 }
 
-function notReceivedLine(status: OrderDetail["status"]): string {
-  return status === "PENDING"
+/**
+ * What to say about an order whose status is not a "received" one. Two shapes look unpaid by
+ * status but are not "nothing reached you", and saying so would be the same false certainty as
+ * the original D2 bug, in the other direction (review finding, 06/12/2026):
+ *
+ *  - **An escalated payment.** `escalateUnfulfillablePayment()` records a payment that arrived
+ *    but could not become tickets (the seats were gone), leaves the order PENDING (or FAILED /
+ *    CANCELLED for a late capture) and queues a full refund. Its marker is `deliveryError`
+ *    starting with `PAYMENT_ESCALATION_PREFIX`.
+ *  - **A UPI claim awaiting verification.** The buyer says they paid; only the organizer's bank
+ *    app can say whether they did. A claim is not a payment, so the card asserts neither.
+ */
+function notReceivedLine(order: OrderDetail): string {
+  if (order.deliveryError?.startsWith(PAYMENT_ESCALATION_PREFIX)) {
+    return "A payment for this order was received, but tickets could not be issued — the seats were no longer available. A full refund has been queued; see Refunds below.";
+  }
+  if (order.status === "PENDING" && order.paymentClaimedAt) {
+    return "The buyer says they have paid. Nothing is confirmed until you check your bank or UPI app and verify the payment.";
+  }
+  return order.status === "PENDING"
     ? "Not paid yet — nothing has reached you."
     : "This order was not paid — nothing has reached you.";
 }
@@ -140,7 +158,7 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
               Checked before the rail, on purpose: no rail may describe money arriving on an
               order that was never paid. "Nothing has reached you" is true on all three.
             */
-            <p className="py-1 text-sm text-[var(--ink-muted)]">{notReceivedLine(order.status)}</p>
+            <p className="py-1 text-sm text-[var(--ink-muted)]">{notReceivedLine(order)}</p>
           ) : isConnected ? (
             <div className="space-y-2 py-1">
               <p className="text-sm text-[var(--ink-muted)]">

@@ -6,6 +6,7 @@ import {
   loadEventFields,
   loadEventPromos,
   loadEventSeatStats,
+  loadExpiredHeldByTier,
 } from "@/components/dashboard/data";
 import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
 import { DuplicateEvent } from "@/components/dashboard/duplicate-event";
@@ -30,7 +31,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import Link from "next/link";
-import { sweepExpiredHolds } from "@/lib/inventory";
 import { Users } from "lucide-react";
 
 type Props = {
@@ -69,24 +69,22 @@ export default async function EventPage({ params, searchParams }: Props) {
   const found = await loadEvent(state.session, id);
   if (!found) notFound();
 
-  // An ended event is never touched by `takeHold()` again, so its expired holds would sit ACTIVE
-  // (and read as "held") for ever — the release-holds cron is deliberately unscheduled. Sweep
-  // this one event, org-scoped by the load above, and never let it fail the page. Reload only
-  // when something moved, so the tiers shown are the ones the sweep left.
-  let event = found;
-  try {
-    const swept = await sweepExpiredHolds({ eventIds: [found.id] });
-    if (swept.holdsReleased > 0) {
-      event = (await loadEvent(state.session, found.id)) ?? found;
-    }
-  } catch (err) {
-    console.error("[dashboard] expired-hold sweep failed; showing current counters", err);
-  }
+  /*
+   * Expired holds are SHOWN as such, never released from here. An ended event's expired holds
+   * sit ACTIVE for ever (nothing calls `takeHold()` on it again and release-holds is
+   * unscheduled), which is how "1 held" survived 45 days (QA D2). Sweeping them on page load was
+   * tried and refused in review: an expired hold can belong to a UPI buyer who has paid and is
+   * waiting for this organizer to verify — `consumeHold()` accepts that hold on purpose, and
+   * reaping it first turns "Verify" into a refund (the 2026-08-18 incident). A dashboard GET
+   * must not be able to do that, so this is a read.
+   */
+  const event = found;
 
-  const [promos, form, statsMap] = await Promise.all([
+  const [promos, form, statsMap, expiredHeldByTier] = await Promise.all([
     loadEventPromos(state.session, event.id),
     loadEventFields(state.session, event.id),
     loadEventSeatStats(state.session.orgId, [event.id]),
+    loadExpiredHeldByTier(state.session.orgId, event.id),
   ]);
 
   // An enum, never text: any other value is ignored (see setup-notice.tsx).
@@ -151,7 +149,7 @@ export default async function EventPage({ params, searchParams }: Props) {
                 href={`/dashboard/orders?eventId=${event.id}&refund=outstanding`}
                 className="rounded-[var(--radius-pill)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
               >
-                <Badge variant="warning">Refunds pending ({owed.count})</Badge>
+                <Badge variant="warning">Refunds not started ({owed.count})</Badge>
               </Link>
             ) : null}
           </CardTitle>
@@ -190,6 +188,7 @@ export default async function EventPage({ params, searchParams }: Props) {
         // birth; the tier editor says so rather than letting the gap surface at a gate.
         hasDateOfBirthField={Object.values(form.semantics).includes("DATE_OF_BIRTH")}
         seatCap={state.org.planLimits.maxSeatsPerEvent}
+        expiredHeldByTier={expiredHeldByTier}
       />
 
       {/* Directly under the tiers, because a question is routinely scoped to one of them and

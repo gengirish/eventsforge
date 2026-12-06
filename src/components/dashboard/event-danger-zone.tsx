@@ -70,7 +70,7 @@ export function EventDangerZone({
   event: EventDto;
   orderCount: number;
   ticketCount: number;
-  /** Paid orders still owed money back, computed on the server (`loadEventSeatStats`). */
+  /** Paid orders with no refund started for the full amount (`loadEventSeatStats`). */
   refundsPending?: { count: number; outstandingPaise: number };
 }) {
   const router = useRouter();
@@ -292,8 +292,8 @@ export function EventDangerZone({
                 {refundsPending && refundsPending.count > 0 ? (
                   <p className="text-sm font-medium" role="note">
                     {refundsPending.count} paid order{refundsPending.count === 1 ? "" : "s"} ·{" "}
-                    {formatPaise(refundsPending.outstandingPaise)} total — refunds are not
-                    automatic.{" "}
+                    {formatPaise(refundsPending.outstandingPaise)} not yet refunded — refunds are
+                    not automatic.{" "}
                     <Link
                       href={`/dashboard/orders?eventId=${event.id}&refund=outstanding`}
                       className="underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"

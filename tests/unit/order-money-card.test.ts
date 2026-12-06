@@ -97,6 +97,36 @@ describe("OrderMoneyCard — an unpaid order never claims money arrived (QA D2)"
   });
 });
 
+describe("OrderMoneyCard — unpaid by status, but not 'nothing reached you' (review finding)", () => {
+  it("an escalated payment says money arrived and a refund is queued", () => {
+    for (const status of ["PENDING", "FAILED", "CANCELLED"] as const) {
+      const html = render(
+        order(status, "UPI_VPA", {
+          deliveryError:
+            "PAYMENT_UNFULFILLABLE: HOLD_EXPIRED at 2026-12-06T00:00:00.000Z via MANUAL. Payment captured, tickets NOT issued — refund queued.",
+        })
+      );
+      expect(html, status).toContain("A payment for this order was received");
+      expect(html, status).toContain("A full refund has been queued");
+      expect(html, status).not.toContain("nothing has reached you");
+    }
+  });
+
+  it("an ordinary delivery error does not read as an escalation", () => {
+    const html = render(order("PENDING", "UPI_VPA", { deliveryError: "DELIVERY_PENDING" }));
+    expect(html).toContain("Not paid yet — nothing has reached you.");
+  });
+
+  it("a UPI claim awaiting verification asserts neither payment nor its absence", () => {
+    const html = render(
+      order("PENDING", "UPI_VPA", { paymentClaimedAt: "2026-10-21T10:05:00.000Z", upiUtr: "123456789012" })
+    );
+    expect(html).toContain("The buyer says they have paid");
+    expect(html).not.toContain("nothing has reached you");
+    expect(html).not.toContain("reached your account directly");
+  });
+});
+
 describe("OrderMoneyCard — paid orders are unchanged", () => {
   it("PAID direct-UPI still reports the full amount reaching the organizer", () => {
     const html = render(order("PAID", "UPI_VPA"));

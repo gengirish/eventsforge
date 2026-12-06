@@ -50,7 +50,7 @@ describe.skipIf(!process.env.DATABASE_URL)("PATCH /api/events/[id] unpublish gua
     orgIds.push(org.id);
     return org.id;
   }
-  async function seedEvent(orgId: string, status: "PUBLISHED" | "DRAFT") {
+  async function seedEvent(orgId: string, status: "PUBLISHED" | "DRAFT" | "COMPLETED") {
     const ev = await db.event.create({
       data: {
         orgId,
@@ -61,7 +61,7 @@ describe.skipIf(!process.env.DATABASE_URL)("PATCH /api/events/[id] unpublish gua
         startsAt: new Date("2030-01-01T04:30:00Z"),
         endsAt: new Date("2030-01-01T12:30:00Z"),
         timezone: "Asia/Kolkata",
-        publishedAt: status === "PUBLISHED" ? new Date() : null,
+        publishedAt: status === "DRAFT" ? null : new Date(),
       },
     });
     const tier = await db.ticketType.create({
@@ -170,6 +170,26 @@ describe.skipIf(!process.env.DATABASE_URL)("PATCH /api/events/[id] unpublish gua
     const other = await seedEvent(b, "PUBLISHED");
     await seedTicket(b, other.ev.id, other.tier.id, "ISSUED");
     expect((await patch(a, ev.id, { status: "DRAFT" })).status).toBe(200);
+  });
+
+  /*
+   * COMPLETED is also publicly listed, so COMPLETED -> DRAFT removes /e/[slug] just the same.
+   * Without this, PUBLISHED -> COMPLETED (unguarded, page stays) then -> DRAFT walked past it.
+   */
+  it("refuses COMPLETED -> DRAFT with an ISSUED ticket, and closes the two-step bypass", async () => {
+    const org = await seedOrg();
+    const c = await seedEvent(org, "COMPLETED");
+    await seedTicket(org, c.ev.id, c.tier.id, "ISSUED");
+    const res = await patch(org, c.ev.id, { status: "DRAFT" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("UNPUBLISH_HAS_TICKETS");
+    expect(await statusOf(c.ev.id)).toBe("COMPLETED");
+
+    const p = await seedEvent(org, "PUBLISHED");
+    await seedTicket(org, p.ev.id, p.tier.id, "ISSUED");
+    expect((await patch(org, p.ev.id, { status: "COMPLETED" })).status).toBe(200);
+    expect((await patch(org, p.ev.id, { status: "DRAFT" })).status).toBe(409);
+    expect(await statusOf(p.ev.id)).toBe("COMPLETED");
   });
 
   it("leaves PUBLISHED -> CANCELLED and DRAFT -> PUBLISHED alone", async () => {
