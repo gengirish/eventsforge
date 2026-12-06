@@ -110,13 +110,31 @@ describe.skipIf(!hasDatabase)("org slug history and unlisted events (real Postgr
     expect(await slugs.currentSlugForRetired(f.slug)).toBe(`${TAG}-f2`);
   });
 
-  it("an org can take back its own retired slug, which stops being history", async () => {
+  it("an org cannot switch back to its own retired slug (a cached 308 back to it would loop)", async () => {
     const h = await makeOrg("h");
     await slugs.changeOrgSlug({ orgId: h.id, slug: `${TAG}-h2` });
     const r = await slugs.changeOrgSlug({ orgId: h.id, slug: h.slug });
-    expect(r).toMatchObject({ ok: true, changed: true, slug: h.slug });
-    expect(await slugs.currentSlugForRetired(h.slug)).toBeNull();
-    expect(await slugs.currentSlugForRetired(`${TAG}-h2`)).toBe(h.slug);
+    expect(r).toMatchObject({ ok: false, code: "SLUG_RESERVED", message: slugs.SLUG_OWN_RETIRED_MESSAGE });
+    expect((await prisma.organization.findUniqueOrThrow({ where: { id: h.id } })).slug).toBe(`${TAG}-h2`);
+    expect(await slugs.currentSlugForRetired(h.slug)).toBe(`${TAG}-h2`);
+  });
+
+  it("a brand-new org cannot be bootstrapped onto a retired slug (review H1)", async () => {
+    const { bootstrapOrganization } = await import("@/lib/auth");
+    const p = await makeOrg("p");
+    await slugs.changeOrgSlug({ orgId: p.id, slug: `${TAG}-p2` });
+    const clerkUserId = `${TAG}-clerk-p`;
+    const r = await bootstrapOrganization({
+      clerkUserId,
+      email: "squatter@example.com",
+      name: "Squatter",
+      orgName: "Squatter",
+      slug: p.slug,
+    });
+    expect(r).toMatchObject({ ok: false, status: 409 });
+    expect(await prisma.organization.count({ where: { slug: p.slug } })).toBe(0);
+    expect(await prisma.admin.count({ where: { clerkUserId } })).toBe(0);
+    expect(await slugs.currentSlugForRetired(p.slug)).toBe(`${TAG}-p2`);
   });
 
   it("two orgs racing for one slug: exactly one wins", async () => {

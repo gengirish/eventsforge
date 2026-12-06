@@ -70,7 +70,7 @@ export function OrgSlugCard({ slug }: { slug: string }) {
           <Field
             id="org-slug"
             label="Address"
-            hint="Lowercase letters, numbers and single hyphens. Links to your old address keep working and redirect here, and nobody else can take the old one. Event links (/e/…) do not change."
+            hint="Lowercase letters, numbers and single hyphens. Links to your old address keep working and redirect here. An address you leave is retired for good: nobody can use it again, including you. Event links (/e/…) do not change."
             error={fieldError}
           >
             <div className="flex items-center gap-1">

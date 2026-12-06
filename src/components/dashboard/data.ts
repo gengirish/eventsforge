@@ -122,11 +122,14 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
   };
 });
 
+/** The events list reads this many, most recent start first; the page says so when it is hit. */
+export const EVENT_LIST_LIMIT = 100;
+
 export async function loadEvents(session: Session): Promise<EventListItemDto[]> {
   const events = await prisma.event.findMany({
     where: { orgId: session.orgId },
     orderBy: [{ startsAt: "desc" }],
-    take: 100,
+    take: EVENT_LIST_LIMIT,
     include: { _count: { select: { ticketTypes: true } } },
   });
   return events.map(toEventListItemDto);

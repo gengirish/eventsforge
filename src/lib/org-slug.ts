@@ -9,10 +9,13 @@ import { prisma } from "@/lib/prisma";
  * whatever the org's slug is *now*: lookup is by org id, so a chain of renames is one hop rather
  * than a walk through every intermediate slug.
  *
- * **A retired slug stays reserved for the org that retired it.** Letting another org take it
- * would hand that org every old link, search result and printed poster that still points at it.
- * The retiring org may take it back, which deletes its history row (a slug is never both current
- * and retired).
+ * **A retired slug is never reused -- by anybody, including the org that retired it.** Letting
+ * another org take it would hand that org every old link, search result and printed poster that
+ * still points at it. And the redirect is a 308, which browsers may cache indefinitely: if the
+ * retiring org could take it back, a browser holding `/o/old -> /o/new` would loop the moment
+ * `/o/new` started redirecting to `/o/old` (Phase 3 review M2). Never reusing a retired slug is
+ * what makes "permanent" true. The two writers of `Organization.slug` -- this function and
+ * `bootstrapOrganization()` -- both run `retiredSlugTaken()` after their write.
  *
  * The one statement that cannot race is `Organization.slug`'s own unique index: two orgs can
  * never hold the same current slug, and a collision there is `SLUG_TAKEN`. The reservation check
@@ -29,8 +32,29 @@ export type ChangeOrgSlugResult =
 export const SLUG_TAKEN_MESSAGE = "That address is already used by another organizer. Pick another.";
 export const SLUG_RESERVED_MESSAGE =
   "That address used to belong to another organizer and still redirects to them. Pick another.";
+export const SLUG_OWN_RETIRED_MESSAGE =
+  "You used that address before. It now forwards to your current page, so it can't be reused. Pick another.";
 
-class SlugReserved extends Error {}
+/**
+ * Is `slug` somebody's retired slug? Run it **after** writing `Organization.slug`, inside the
+ * same transaction: a concurrent rename retiring this slug holds the unique-index entry until it
+ * commits, so the writer waits on it and this READ COMMITTED re-read then sees the new history row.
+ * A check before the write would read nothing and let the writer through. Returns the owning org
+ * id, or null.
+ */
+export async function retiredSlugOwner(
+  tx: Prisma.TransactionClient,
+  slug: string
+): Promise<string | null> {
+  const row = await tx.orgSlugHistory.findUnique({ where: { slug }, select: { orgId: true } });
+  return row?.orgId ?? null;
+}
+
+class SlugReserved extends Error {
+  constructor(readonly own: boolean) {
+    super("SLUG_RESERVED");
+  }
+}
 
 export async function changeOrgSlug(input: {
   orgId: string;
@@ -51,17 +75,11 @@ export async function changeOrgSlug(input: {
         return { ok: true as const, slug, previousSlug: current, changed: false };
       }
 
-      // Taking back one of our own retired slugs: it stops being history.
-      await tx.orgSlugHistory.deleteMany({ where: { orgId, slug } });
-
       await tx.organization.update({ where: { id: orgId }, data: { slug } });
 
-      // After the write, not before -- see the header.
-      const reserved = await tx.orgSlugHistory.findFirst({
-        where: { slug, orgId: { not: orgId } },
-        select: { id: true },
-      });
-      if (reserved) throw new SlugReserved();
+      // After the write, not before -- see `retiredSlugOwner()`.
+      const owner = await retiredSlugOwner(tx, slug);
+      if (owner) throw new SlugReserved(owner === orgId);
 
       await tx.orgSlugHistory.create({ data: { orgId, slug: current } });
 
@@ -69,7 +87,11 @@ export async function changeOrgSlug(input: {
     });
   } catch (err) {
     if (err instanceof SlugReserved) {
-      return { ok: false, code: "SLUG_RESERVED", message: SLUG_RESERVED_MESSAGE };
+      return {
+        ok: false,
+        code: "SLUG_RESERVED",
+        message: err.own ? SLUG_OWN_RETIRED_MESSAGE : SLUG_RESERVED_MESSAGE,
+      };
     }
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       // Either Organization.slug (another org's current slug) or OrgSlugHistory.slug (another

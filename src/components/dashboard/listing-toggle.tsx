@@ -13,9 +13,9 @@ import type { EventDto } from "@/app/api/_dto";
  *
  * It is a listing switch, not a sales gate, and the hint says so: an organizer who ticks it to
  * "close" an event would otherwise believe sales had stopped while the link still sells. To stop
- * selling, unpublish or cancel. The public pages are cached (the landing page and org page for
- * up to five minutes), which the hint also states, so a quick reload that still shows the event
- * is not read as "it did not work".
+ * selling, unpublish or cancel. The route refreshes the cached public pages on save
+ * (`revalidatePublicPaths()`); if that refresh fails they catch up within their five-minute ISR
+ * window.
  */
 export function ListingToggle({ event }: { event: EventDto }) {
   const router = useRouter();
@@ -59,8 +59,7 @@ export function ListingToggle({ event }: { event: EventDto }) {
           <p id={`${id}-hint`} className="text-xs text-[var(--ink-muted)]">
             Keeps this event off the EventsForge home page and your organizer page, and asks
             search engines not to list it. Anyone with the link can still open it and buy, so
-            to stop sales, unpublish or cancel instead. Listings refresh within about five
-            minutes.
+            to stop sales, unpublish or cancel instead.
           </p>
         </div>
       </div>

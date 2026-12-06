@@ -58,7 +58,7 @@ under `src/`:
 | Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
 | Organization plans | `Organization.plan` (`OrgPlan`), `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/plan`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
 | Unlisted events | `Event.hiddenFromPublic` — off `/` and `/o/[orgSlug]`, `noindex` on `/e/[slug]`, **still sells by link**; `listing-toggle.tsx` |
-| Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug stays reserved for its org |
+| Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |
 
 Both halves are proven in production, not merely built:
 

@@ -1,6 +1,11 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
-import { loadDashboard, loadEvents, loadSeatCounts } from "@/components/dashboard/data";
+import {
+  EVENT_LIST_LIMIT,
+  loadDashboard,
+  loadEvents,
+  loadSeatCounts,
+} from "@/components/dashboard/data";
 import { EventTable } from "@/components/dashboard/event-table";
 import { EmptyState, NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
 import { EventViewFilter } from "@/components/dashboard/event-view-filter";
@@ -44,7 +49,12 @@ export default async function DashboardPage({ searchParams }: Props) {
     <div className="space-y-6">
       <PageHeader
         title="Events"
-        description={`${events.length} event${events.length === 1 ? "" : "s"} in ${state.org.name}.`}
+        description={
+          // Review L5: the views filter what was loaded, so name the cap rather than imply "all".
+          events.length >= EVENT_LIST_LIMIT
+            ? `Your ${EVENT_LIST_LIMIT} most recent events in ${state.org.name}. Older ones are not shown here.`
+            : `${events.length} event${events.length === 1 ? "" : "s"} in ${state.org.name}.`
+        }
         action={
           events.length > 0 ? (
             // The one accent on this screen. The primary button means "the action that creates

@@ -383,10 +383,10 @@ model Organization {
 /// A slug an organization has retired, so links to `/o/<old>` keep working after a rename
 /// (QA D10, 2026-12-06). Written only by `changeOrgSlug()` (`src/lib/org-slug.ts`).
 ///
-/// `slug` is unique across all orgs: a retired slug stays reserved for the org that retired it,
-/// so nobody else can take it and capture its old links. The owning org may take it back, and
-/// that deletes its row here. Changing a slug never touches `Organization.slug`'s own unique
-/// index, so two orgs can still never hold the same current slug.
+/// `slug` is unique across all orgs and a retired slug is never reused -- not by another org
+/// (which would capture its old links) and not by its own (a browser-cached 308 back to it would
+/// loop). Both writers of `Organization.slug`, `changeOrgSlug()` and `bootstrapOrganization()`,
+/// check it. Comment-only change: no migration.
 model OrgSlugHistory {
   id    String       @id @default(cuid())
   orgId String
