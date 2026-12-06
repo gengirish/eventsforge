@@ -9,7 +9,7 @@ import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { useErrorFocus } from "@/components/use-error-focus";
 import { Input } from "@/components/ui/input";
-import { normalizeUtr } from "@/lib/upi";
+import { describeUtrInput, normalizeUtr } from "@/lib/upi";
 import { HelpLink } from "@/components/help/help-link";
 
 /**
@@ -204,6 +204,8 @@ export function UpiCheckoutPanel({
 
   const normalized = normalizeUtr(utrInput);
   const utrValid = normalized !== null;
+  /** Why the submit button is disabled, said beside it. `null` once the reference is valid. */
+  const utrHint = describeUtrInput(utrInput);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -378,6 +380,7 @@ export function UpiCheckoutPanel({
             maxLength={24}
             required
             aria-invalid={error ? true : undefined}
+            aria-describedby={`${formId}-utr-hint`}
             value={utrInput}
             onChange={(e) => {
               setUtrInput(e.target.value);
@@ -386,6 +389,17 @@ export function UpiCheckoutPanel({
             placeholder="123456789012"
             disabled={submitting}
           />
+          {/* Always rendered, so the live region exists before its first change — a region
+              inserted already holding text is not announced by every screen reader. Muted, not
+              red: someone halfway through typing twelve digits has not made a mistake yet. */}
+          <p
+            id={`${formId}-utr-hint`}
+            data-testid="upi-utr-hint"
+            aria-live="polite"
+            className="text-xs text-[var(--ink-muted)]"
+          >
+            {utrHint ?? "Looks right: 12 digits."}
+          </p>
         </Labelled>
 
         {error ? (
