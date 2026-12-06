@@ -520,6 +520,25 @@ refuse. Its refusal is `REGISTRATION_CLOSED`, deliberately distinct from both `E
 `SALES_ENDED` — the event has not happened and the tier's own window may still be open, so
 either of those would be a false statement to a buyer looking at a live event page.
 
+**"Seats left" has one definition, and the public page is revalidated on demand.** `seatsAvailable()`
+(`src/lib/seats.ts`, pure and client-safe) is `max(0, total − held − sold)` and is what `toTierDto()` and
+`getAvailability()` both call, so a live hold, a sale and a lapsed hold are counted identically wherever a
+number is printed. It is the *display* half only: the guard stays the SQL predicate in `takeHold()`, and
+`tests/unit/seats.test.ts` holds the two together (a hold for exactly `seatsAvailable()` seats succeeds, one
+more is `SOLD_OUT`). `/e/[slug]` is ISR (`revalidate = 60`), so a page generated before a hold kept saying
+"100 available" for up to a minute — and `next dev` does not cache, so only `next build && next start`
+reproduces it (`scripts/verify-availability-isr.mjs`). Two fixes: `loadPublicEvent()` reaps the event's
+expired holds (`reapInline`, never throws) before reading counters, and every seat change calls
+`revalidateEventPage*()` (`src/lib/revalidate-event.ts`) — after `takeHold()` succeeds in
+`createPendingOrder()`, after a mint commits in `markOrderPaid()`, and after seats return through
+`cancelPendingOrder()`, `releaseHoldQuietly()` and `voidAndQueueRefund()`. Always *after* the transaction
+(the payment transaction is still exactly four statements), never throws (`revalidatePath` throws outside a
+request, and a cache hint must not fail a mint), and **never from a render**: Next forbids
+`revalidatePath` during one, so the loader's own reap does not call it — the render is the regeneration.
+`/` and `/o/[orgSlug]` print only "is anything on sale", so they are revalidated just when a public tier is
+at zero or seats were returned. Not covered: the daily `release-holds` cron and organizer capacity edits;
+the 60 s timer is the backstop for both.
+
 **Release-on-read is the primary path, not the cron.** Sub-daily Vercel crons need a Pro
 plan, so `reapExpiredHolds()` runs inline at the start of every `takeHold()` and every
 `getAvailability()`. `cron/release-holds` is a backstop. The inline call goes through
