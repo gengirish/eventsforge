@@ -3,6 +3,8 @@ import { Plus } from "lucide-react";
 import { loadDashboard, loadEvents, loadSeatCounts } from "@/components/dashboard/data";
 import { EventTable } from "@/components/dashboard/event-table";
 import { EmptyState, NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
+import { EventViewFilter } from "@/components/dashboard/event-view-filter";
+import { filterAndSortEvents, parseEventView } from "@/lib/event-display-status";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -12,7 +14,9 @@ import { Button } from "@/components/ui/button";
  * rather than an empty table that implies the organization has no events.
  */
 
-export default async function DashboardPage() {
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+export default async function DashboardPage({ searchParams }: Props) {
   const state = await loadDashboard();
   // The layout has already redirected or rendered the bootstrap form; this is belt and braces.
   if (state.kind !== "ready") return null;
@@ -30,6 +34,11 @@ export default async function DashboardPage() {
     loadEvents(state.session),
     loadSeatCounts(state.session),
   ]);
+
+  const raw = (await searchParams).view;
+  const view = parseEventView(Array.isArray(raw) ? raw[0] : raw);
+  const now = new Date();
+  const shown = filterAndSortEvents(events, view, now);
 
   return (
     <div className="space-y-6">
@@ -66,7 +75,17 @@ export default async function DashboardPage() {
           }
         />
       ) : (
-        <EventTable events={events} seats={seats} />
+        <>
+          <EventViewFilter view={view} />
+          {shown.length === 0 ? (
+            <EmptyState
+              title="No events in this view"
+              description="Pick another view above to see the rest of your events."
+            />
+          ) : (
+            <EventTable events={shown} seats={seats} now={now} />
+          )}
+        </>
       )}
     </div>
   );

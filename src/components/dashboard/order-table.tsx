@@ -14,6 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { isAwaitingStale } from "@/lib/order-staleness";
 import type { OrderListItem } from "@/components/dashboard/data";
 
 /**
@@ -37,7 +38,7 @@ function isAwaitingPayment(order: OrderListItem): boolean {
   return order.status === "PENDING" && order.paymentClaimedAt !== null;
 }
 
-export function OrderTable({ orders }: { orders: OrderListItem[] }) {
+export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date }) {
   return (
     <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--line-strong)] bg-[var(--surface)]">
       <Table>
@@ -45,12 +46,17 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
           <TableRow>
             <TableHead>Order</TableHead>
             <TableHead>Buyer</TableHead>
-            <TableHead>Event</TableHead>
+            {/*
+              Below xl the Event, Tickets, Refunded and Placed columns fold into the Order cell
+              (QA D11) so the table fits 1024px with no horizontal scroll. Same data, shown
+              once on screen at either width.
+            */}
+            <TableHead className="hidden xl:table-cell">Event</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead className="text-right">Tickets</TableHead>
+            <TableHead className="hidden text-right xl:table-cell">Tickets</TableHead>
             <TableHead className="text-right">Total</TableHead>
-            <TableHead className="text-right">Refunded</TableHead>
-            <TableHead>Placed</TableHead>
+            <TableHead className="hidden text-right xl:table-cell">Refunded</TableHead>
+            <TableHead className="hidden xl:table-cell">Placed</TableHead>
             <TableHead>Ticket email</TableHead>
           </TableRow>
         </TableHeader>
@@ -64,12 +70,19 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                 >
                   {order.reference}
                 </Link>
+                <span className="mt-0.5 block font-sans text-xs whitespace-normal text-[var(--ink-muted)] xl:hidden">
+                  {order.eventTitle}
+                  <br />
+                  {formatDate(order.createdAt, IST)} · {order.ticketCount}{" "}
+                  {order.ticketCount === 1 ? "ticket" : "tickets"}
+                  {order.refundedPaise > 0 ? ` · ${formatPaise(order.refundedPaise)} refunded` : ""}
+                </span>
               </TableCell>
-              <TableCell className="min-w-[12rem] max-w-[16rem] whitespace-normal">
+              <TableCell className="max-w-[14rem] whitespace-normal">
                 <span className="block font-medium">{order.buyerName}</span>
-                <span className="block text-xs text-[var(--ink-muted)]">{order.buyerEmail}</span>
+                <span className="block text-xs [overflow-wrap:anywhere] text-[var(--ink-muted)]">{order.buyerEmail}</span>
               </TableCell>
-              <TableCell className="min-w-[12rem] max-w-[18rem] whitespace-normal">
+              <TableCell className="hidden max-w-[18rem] whitespace-normal xl:table-cell xl:min-w-[12rem]">
                 {order.eventTitle}
               </TableCell>
               <TableCell>
@@ -78,18 +91,21 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                   {isAwaitingPayment(order) ? (
                     <Badge variant="warning">Awaiting verification</Badge>
                   ) : null}
+                  {isAwaitingStale(order, now) ? (
+                    <Badge variant="destructive">Awaiting &gt; 7 days</Badge>
+                  ) : null}
                 </div>
               </TableCell>
-              <TableCell className="numeric text-right font-medium">
+              <TableCell className="numeric hidden text-right font-medium xl:table-cell">
                 {order.ticketCount}
               </TableCell>
               <TableCell className="numeric text-right font-medium">
                 {formatPaise(order.totalPaise)}
               </TableCell>
-              <TableCell className="numeric text-right font-medium">
+              <TableCell className="numeric hidden text-right font-medium xl:table-cell">
                 {order.refundedPaise > 0 ? formatPaise(order.refundedPaise) : "—"}
               </TableCell>
-              <TableCell className="text-sm whitespace-nowrap text-[var(--ink-muted)]">
+              <TableCell className="hidden text-sm whitespace-nowrap text-[var(--ink-muted)] xl:table-cell">
                 {formatDate(order.createdAt, IST)}
               </TableCell>
               {/*
@@ -101,9 +117,9 @@ export function OrderTable({ orders }: { orders: OrderListItem[] }) {
                 telling their claim arrived — that row gets `payment-received` instead of a dash, so
                 a backlog of UPI claims can be worked from this list without opening each one.
               */}
-              <TableCell className="whitespace-nowrap">
+              <TableCell className="max-w-[16rem] whitespace-normal xl:max-w-none xl:whitespace-nowrap">
                 {order.status === "PAID" ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 xl:flex-nowrap">
                     {order.deliveryError ? (
                       <Badge variant="destructive" title={order.deliveryError}>
                         Failed
