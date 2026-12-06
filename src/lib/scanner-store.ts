@@ -590,10 +590,12 @@ export function queueKind(entry: QueuedCheckin): QueueKind {
 /**
  * The most recent record of this ticket on *this device*, whatever its sync status.
  *
- * This is what makes a second scan read amber while offline. The server cannot be asked, and
- * the manifest carries no check-in state, so the queue itself is the only memory the door has
- * that someone already walked through it. Without this, the same person scanned twice with no
- * signal is waved in twice and both scans look identically green.
+ * This is what makes a second scan on this phone read amber — **online as well as offline**.
+ * The manifest carries no check-in state, and the server cannot be relied on to answer inside
+ * the scan window (in production it measured over two seconds against 900 ms), so the queue is
+ * the only memory the door is sure to have that someone already walked through it. It used to be
+ * consulted only offline, and on 06/12/2026 a code typed twice on a connected phone read "Let
+ * them in" both times.
  */
 export async function findLocalCheckin(
   eventId: string,
@@ -672,22 +674,28 @@ export async function countLocal(eventId: string, kind: QueueKind): Promise<numb
   return all.filter((q) => queueKind(q) === kind && q.status !== "failed").length;
 }
 
-export async function markQueued(
-  id: string,
-  patch: Partial<
-    Pick<
-      QueuedCheckin,
-      | "status"
-      | "attempts"
-      | "error"
-      | "rejectedReason"
-      | "alreadyCheckedInAt"
-      | "by"
-      | "admittedLocally"
-      | "acknowledged"
-    >
+/**
+ * The fields a queue entry may change after it is written. Everything else — what was scanned,
+ * when, on which mode — is the record of a physical event and is never rewritten.
+ *
+ * Exported so `src/components/scan/checkin-sync.ts` can name the shape of a store write without
+ * importing IndexedDB, which is what lets the drain be tested with an in-memory store.
+ */
+export type QueuePatch = Partial<
+  Pick<
+    QueuedCheckin,
+    | "status"
+    | "attempts"
+    | "error"
+    | "rejectedReason"
+    | "alreadyCheckedInAt"
+    | "by"
+    | "admittedLocally"
+    | "acknowledged"
   >
-): Promise<void> {
+>;
+
+export async function markQueued(id: string, patch: QueuePatch): Promise<void> {
   const existing = await tx<QueuedCheckin | undefined>(QUEUE_STORE, "readonly", (s) => s.get(id));
   if (!existing) return;
   await tx(QUEUE_STORE, "readwrite", (s) => s.put({ ...existing, ...patch }));
