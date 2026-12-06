@@ -53,6 +53,7 @@ import {
   type ConnectCredsFailure,
 } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
+import { feeRateForOrder } from "@/lib/platform-fees";
 
 /**
  * Checkout — the money path. BLUEPRINT.md §4.2, §4.6, §4.7, §5.1;
@@ -212,7 +213,10 @@ const REFERENCE_ATTEMPTS = 6;
 // Fee arithmetic — pure, integer paise
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The `Organization` columns that price an order, read once and snapshotted onto it. */
+/**
+ * What prices an order, read once and snapshotted onto it. The rate is the *effective* one
+ * (`feeRateForOrder()` — an org override or the platform rate), never a raw nullable column.
+ */
 export type FeeSettings = {
   platformFeeBps: number;
   platformFeeFlatPaise: number;
@@ -927,9 +931,13 @@ export async function createPendingOrder(
     };
   }
 
+  // The org's override when it has one, else the platform rate — and the platform row is read
+  // only for a GATEWAY order that needs it. `feeRateForOrder()` is the one definition; see
+  // src/lib/platform-fees.ts. Read before any transaction opens, like every other input here.
+  const rate = await feeRateForOrder(event.org, event.paymentMode);
   const fees: FeeSettings = {
-    platformFeeBps: event.org.platformFeeBps,
-    platformFeeFlatPaise: event.org.platformFeeFlatPaise,
+    platformFeeBps: rate.bps,
+    platformFeeFlatPaise: rate.flatPaise,
     feeBearer: event.org.feeBearer,
     // The event's rail, not the org's default. `Organization.defaultPaymentMode` only seeds new
     // events; the live rail is per event and is what `paymentModeSnapshot` records below.

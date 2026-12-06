@@ -29,7 +29,12 @@ import {
 } from "@/lib/validations";
 import { Checkbox } from "@/components/ui/checkbox";
 import { isValidVpa } from "@/lib/upi";
-import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
+import { GATEWAY_LABELS, RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
+import {
+  gatewayFeeBearerText,
+  gatewayFeeRateText,
+  gatewayFeeSourceText,
+} from "@/components/dashboard/gateway-fee-text";
 
 /**
  * Organization profile and payout settings. `PUT /api/org`, OWNER only.
@@ -38,15 +43,10 @@ import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
  * (QA D10), which records the old slug so every shared link keeps redirecting. A slug change must
  * never ride along with this form's whole-field-set save.
  *
- * The fee rates **are** editable now. Two things to understand before using them:
- *
- *   1. **They apply to new orders only.** Every Order snapshots `platformFeeBpsSnapshot` and
- *      `feeBearerSnapshot` at creation, and CLAUDE.md forbids recomputing a historical fee from
- *      current settings — an organizer disputing an old invoice must get the number they were
- *      actually charged.
- *   2. **`feeBearer` decides who feels it.** BUYER adds the fee on top of the ticket price;
- *      ORGANIZER absorbs it out of the payout. Changing the rate with ORGANIZER selected
- *      quietly changes what the organizer nets per ticket.
+ * The fee rate is **shown, never edited, here.** It applies only to IntelliForge Razorpay
+ * (GATEWAY) events and is set by the platform operator, at platform or organization level
+ * (`POST /api/admin/fees`, src/lib/platform-fees.ts); `PUT /api/org` refuses the fields. An
+ * organizer setting their own take rate would be a self-granted discount.
  *
  * **Collection is not payout, and the two sections below are deliberately separate cards.**
  * `payoutVpa` (in "Fees and payouts") is where WE send the organizer their settlement — read by
@@ -159,8 +159,7 @@ export function OrgForm({
     payoutVpa: org.finance?.payoutVpa ?? "",
     collectionVpa: org.collectionVpa ?? "",
     collectionVpaName: org.collectionVpaName ?? "",
-    // GATEWAY is retired for new choices; a leftover default shows as Direct UPI.
-    defaultPaymentMode: org.defaultPaymentMode === "GATEWAY" ? "UPI_VPA" : org.defaultPaymentMode,
+    defaultPaymentMode: org.defaultPaymentMode,
     brandColor: org.brandColor ?? "",
   }));
   const [pending, setPending] = useState(false);
@@ -484,13 +483,21 @@ export function OrgForm({
         <CardHeader>
           <CardTitle>Fees and payouts</CardTitle>
           <CardDescription>
-            Platform fee status, and where settlements for older events are sent.
+            The platform fee on IntelliForge Razorpay events, and where their payouts are sent.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {org.finance?.gatewayFee ? (
+            <p className="text-sm">
+              IntelliForge Razorpay events:{" "}
+              <span className="numeric font-medium">{gatewayFeeRateText(org.finance.gatewayFee)}</span>,{" "}
+              {gatewayFeeBearerText(org.finance.feeBearer)}. This is{" "}
+              {gatewayFeeSourceText(org.finance.gatewayFee.source)}, set by IntelliForge.
+            </p>
+          ) : null}
           <p className="text-sm text-[var(--ink-muted)]">
-            No platform fee is charged on Direct UPI or Your Razorpay account events, so there is
-            nothing to configure here. Rates already applied to older orders are unchanged.
+            Direct UPI and Your Razorpay account events carry no platform fee. A rate change applies
+            to new orders only; orders already placed keep the fee they were charged.
           </p>
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -681,6 +688,7 @@ export function OrgForm({
               disabled={pending}
             >
               <option value="UPI_VPA">Direct UPI — you confirm each payment by hand</option>
+              <option value="GATEWAY">{GATEWAY_LABELS.long}</option>
               <option
                 value="RAZORPAY_CONNECT"
                 disabled={

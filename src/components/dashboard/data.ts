@@ -40,6 +40,7 @@ import {
 } from "@/app/api/_dto";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
+import { loadGatewayFee } from "@/lib/platform-fees";
 
 /**
  * Server-side reads for the dashboard.
@@ -118,7 +119,8 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
       ...toOrgDto(
         org,
         session.role === "OWNER",
-        await loadRazorpayConnectDto(session.orgId, session.role === "OWNER")
+        await loadRazorpayConnectDto(session.orgId, session.role === "OWNER"),
+        session.role === "OWNER" ? await loadGatewayFee(session.orgId) : null
       ),
       collectionVpa: org.collectionVpa,
       collectionVpaName: org.collectionVpaName,

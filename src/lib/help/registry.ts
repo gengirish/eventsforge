@@ -156,9 +156,9 @@ export const HELP_ARTICLES = [
     id: "organizers/getting-paid-through-razorpay",
     section: "organizers",
     slug: "getting-paid-through-razorpay",
-    title: "The retired Razorpay gateway",
+    title: "Getting paid through IntelliForge Razorpay",
     description:
-      "How the retired IntelliForge Razorpay gateway worked, for events that sold through it before 04/12/2026.",
+      "How IntelliForge Razorpay works: automatic tickets, the platform fee, and how the money reaches you.",
     order: 6,
     updatedAt: "2026-12-04",
   },
