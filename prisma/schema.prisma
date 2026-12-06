@@ -789,6 +789,16 @@ model Order {
   buyerEmail String
   buyerPhone String? // E.164
 
+  /// The checkout box "Send my tickets and event updates on WhatsApp", ticked for THIS booking.
+  /// Unticked by default and never inferred. An attendee WhatsApp message about this order needs
+  /// this **and** phone-level consent not withdrawn since (`NotificationPreference`, where a STOP
+  /// reply lands) — so a STOP silences every booking, and ticking once never opts a number into
+  /// bookings it was not ticked on. Comp invites and imports leave it false.
+  whatsappOptIn   Boolean   @default(false)
+  /// When it was ticked. Required while `whatsappOptIn` is true (`Order_whatsapp_consent_dated`,
+  /// raw SQL) — the half of a consent record that makes it defensible.
+  whatsappOptInAt DateTime? @db.Timestamptz(3)
+
   // Money, all paise. See BLUEPRINT.md §4.6.
   subtotalPaise    Int
   discountPaise    Int @default(0)

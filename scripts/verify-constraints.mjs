@@ -11,7 +11,7 @@
 //   - Order_connect_account      (razorpay_connect) rejects a connected Razorpay order with no account
 //   - RazorpayConnection_*       (razorpay_connect) reject a live row without tokens, a bad mode or
 //                                issue, a half-written issue, and one account live on two orgs
-//   - NotificationLog_* / NotificationPreference_whatsapp_consent_dated /
+//   - NotificationLog_* / NotificationPreference_whatsapp_consent_dated / Order_whatsapp_consent_dated /
 //     Organization_notification_phone_e164
 //                                (whatsapp_omnly_outbox) reject an unschedulable outbox row, an
 //                                undated WhatsApp consent and a non-E.164 alert number; one
@@ -473,9 +473,9 @@ try {
     SELECT conname FROM pg_constraint
     WHERE conname IN ('NotificationLog_queued_is_scheduled', 'NotificationLog_attempts_nonnegative',
                       'NotificationPreference_whatsapp_consent_dated',
-                      'Organization_notification_phone_e164')`;
-  check("the four WhatsApp outbox CHECKs exist", outboxChecks.length === 4,
-    `${outboxChecks.length}/4 present: ${outboxChecks.map((r) => r.conname).join(", ") || "none"}`);
+                      'Organization_notification_phone_e164', 'Order_whatsapp_consent_dated')`;
+  check("the five WhatsApp outbox CHECKs exist", outboxChecks.length === 5,
+    `${outboxChecks.length}/5 present: ${outboxChecks.map((r) => r.conname).join(", ") || "none"}`);
 
   const outboxRefusals = [
     ["a QUEUED notification with no scheduledFor is rejected", "NotificationLog_queued_is_scheduled",
@@ -493,6 +493,10 @@ try {
     ["a non-E.164 organizer notification phone is rejected", "Organization_notification_phone_e164",
       () => prisma.$executeRaw`
         UPDATE "Organization" SET "notificationPhone" = ${"9876543210"} WHERE id = ${org.id}`],
+    ["a booking's WhatsApp consent with no timestamp is rejected", "Order_whatsapp_consent_dated",
+      () => prisma.$executeRaw`
+        UPDATE "Order" SET "whatsappOptIn" = true, "whatsappOptInAt" = NULL
+        WHERE id = (SELECT id FROM "Order" WHERE "orgId" = ${org.id} LIMIT 1)`],
   ];
   for (const [name, constraint, run] of outboxRefusals) {
     try {
