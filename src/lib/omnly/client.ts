@@ -209,15 +209,20 @@ const NOT_CONFIGURED: OmnlySendResult = {
 
 // ── Response interpretation ──────────────────────────────────────────────────────────────────────
 
-/** `"Log ID"`, `log_id`, `LogId` and `logid` are one field. Omnly's own webhook uses "Log ID". */
-function normKey(key: string): string {
+/**
+ * `"Log ID"`, `log_id`, `LogId` and `logid` are one field. Omnly's own webhook uses "Log ID".
+ * Exported because the webhook receiver (`./webhook.ts`) reads the same undocumented shapes; one
+ * normaliser means a send response and a receipt can never disagree about what a key is called.
+ */
+export function normalizeOmnlyKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function normalizeObject(value: unknown): Record<string, unknown> | null {
+/** A plain object with every key passed through `normalizeOmnlyKey()`, or `null`. */
+export function normalizeOmnlyObject(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[normKey(k)] = v;
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[normalizeOmnlyKey(k)] = v;
   return out;
 }
 
@@ -240,7 +245,7 @@ function findLogId(obj: Record<string, unknown>, depth = 0): string | undefined 
   for (const k of NESTED_KEYS) {
     const nested = obj[k];
     const candidate = Array.isArray(nested) ? nested[0] : nested;
-    const inner = normalizeObject(candidate);
+    const inner = normalizeOmnlyObject(candidate);
     if (inner) {
       const id = findLogId(inner, depth + 1);
       if (id) return id;
@@ -277,7 +282,7 @@ export function interpretOmnlyBody(body: unknown): { error?: string; providerLog
     return { providerLogId: id };
   }
 
-  const obj = normalizeObject(Array.isArray(body) ? body[0] : body);
+  const obj = normalizeOmnlyObject(Array.isArray(body) ? body[0] : body);
   if (!obj) return {};
 
   const word = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : v === false ? "false" : "");

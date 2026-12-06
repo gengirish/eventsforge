@@ -109,6 +109,11 @@ for (const name of [
  * key, so a test can never reach the send path by inheriting `WHATSAPP_NOTIFICATIONS_ENABLED=true`
  * from `.env.local` — every test that needs either one stubs it, against a mocked `fetch`.
  */
-for (const name of ["OMNLY_AUTHKEY", "OMNLY_WEBHOOK_TOKEN", "WHATSAPP_NOTIFICATIONS_ENABLED"]) {
+for (const name of [
+  "OMNLY_AUTHKEY",
+  "OMNLY_WEBHOOK_TOKEN",
+  "WHATSAPP_NOTIFICATIONS_ENABLED",
+  "WHATSAPP_INBOUND_ENABLED",
+]) {
   if (process.env[name]) process.env[name] = "";
 }

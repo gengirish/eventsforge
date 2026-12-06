@@ -140,7 +140,12 @@ for (const name of [
  * phone — so the key, the webhook token and the master switch are all blanked, matching
  * `tests/setup-env.ts`. A spec that exercises sending points `OMNLY_BASE_URL` at the mock server.
  */
-for (const name of ["OMNLY_AUTHKEY", "OMNLY_WEBHOOK_TOKEN", "WHATSAPP_NOTIFICATIONS_ENABLED"]) {
+for (const name of [
+  "OMNLY_AUTHKEY",
+  "OMNLY_WEBHOOK_TOKEN",
+  "WHATSAPP_NOTIFICATIONS_ENABLED",
+  "WHATSAPP_INBOUND_ENABLED",
+]) {
   if (localEnv[name]) localEnv[name] = "";
 }
 

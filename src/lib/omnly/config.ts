@@ -151,6 +151,27 @@ export function isWhatsAppNotificationsEnabled(env: Env = process.env): boolean 
   return readWhatsAppFlag(env).enabled;
 }
 
+/**
+ * `WHATSAPP_INBOUND_ENABLED` — whether `/api/webhooks/omnly/inbound` stores replies and honours
+ * STOP. Separate from the sending switch, and read the same cautious way: off unless `true`/`1`.
+ *
+ * Off, the inbound route still authenticates and then acknowledges without storing anything —
+ * an inbound message is somebody's words, and nothing should keep them until someone decided to.
+ */
+export function readWhatsAppInboundFlag(env: Env = process.env): { enabled: boolean; issue: string | null } {
+  const raw = present(env.WHATSAPP_INBOUND_ENABLED);
+  if (!raw) return { enabled: false, issue: null };
+  const parsed = flagSchema.safeParse(raw.toLowerCase());
+  if (!parsed.success) {
+    return { enabled: false, issue: "WHATSAPP_INBOUND_ENABLED: must be true or false; read as false" };
+  }
+  return { enabled: parsed.data === "true" || parsed.data === "1", issue: null };
+}
+
+export function isWhatsAppInboundEnabled(env: Env = process.env): boolean {
+  return readWhatsAppInboundFlag(env).enabled;
+}
+
 // ── Delivery webhook token ───────────────────────────────────────────────────────────────────────
 
 /** URL-safe, because the token travels in the webhook URL Omnly calls. */
