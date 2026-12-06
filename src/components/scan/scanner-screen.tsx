@@ -442,7 +442,10 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     void (async () => {
       const s = loadSession();
       if (!s || s.eventId !== eventId) {
-        router.replace("/scan");
+        // Carry the event over, so the sign-in form opens with it filled in and only the PIN
+        // left to type. Dropping it here is what made the organizer's scanner link land on an
+        // empty Event ID field (QA P2-5).
+        router.replace(`/scan?event=${encodeURIComponent(eventId)}`);
         return;
       }
       if (!cancelled) {
