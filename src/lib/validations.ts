@@ -224,6 +224,15 @@ export const orgUpdateSchema = z
      * stores E.164, exactly like the buyer box at checkout. `""` still clears the column.
      */
     supportPhone: optionalPhoneSchema,
+    /**
+     * The organizer's own WhatsApp number for "new booking" notifications — private, OWNER-only,
+     * and never `supportPhone` (which is public). Indian mobiles only: Omnly is configured for +91,
+     * and refusing here beats a notification that fails on every booking. `""` clears it.
+     */
+    notificationPhone: optionalPhoneSchema.refine(
+      (value) => value == null || value === "" || /^\+91[6-9]\d{9}$/.test(value),
+      "WhatsApp notifications can only go to an Indian mobile number (+91 followed by 10 digits)"
+    ),
     feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
     /**
      * The platform take rate, editable by an OWNER.

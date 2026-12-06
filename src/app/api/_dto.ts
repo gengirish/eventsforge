@@ -86,6 +86,12 @@ export type OrgDto = {
    */
   finance: OrgFinanceDto | null;
   /**
+   * Where the organizer's own WhatsApp notifications go (`Organization.notificationPhone`, e.g.
+   * "New booking for …"). `null` for anyone below OWNER, like `finance`: it is a private number,
+   * deliberately not `supportPhone`, which is printed on public pages.
+   */
+  notifications: { notificationPhone: string | null } | null;
+  /**
    * The Razorpay Connect rail (PLAN-RAZORPAY-CONNECT.md). NEVER carries a token, encrypted or
    * not - by construction, because the loader selects status columns only.
    */
@@ -163,6 +169,7 @@ export function toOrgDto(
           payoutVpa: org.payoutVpa,
         }
       : null,
+    notifications: includeFinance ? { notificationPhone: org.notificationPhone } : null,
     razorpayConnect,
     plan: org.plan,
     planLimits: planLimits(org.plan),
