@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
+import { HeaderAccount } from "@/components/public/header-account";
 import { Wordmark } from "@/components/public/wordmark";
-import { PRIMARY_CTA } from "@/lib/constants";
 import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
 /**
@@ -38,8 +37,10 @@ export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) 
         </Link>
 
         {/*
-          Sign in and the organizer CTA, rendered **unconditionally** — this header does not read auth
-          state, and that is deliberate.
+          Sign in and the organizer CTA, rendered **unconditionally on the server** — this header does
+          not read auth state during render, and that is deliberate. `HeaderAccount` is a client
+          island that swaps them for a "Dashboard" link after hydration, from Clerk's
+          `__client_uat` cookie, so the page stays static.
           
           `/`, `/e/[slug]`, `/o/[orgSlug]` and every `/help` page are statically generated or ISR.
           Calling `auth()` here to swap the labels would turn all of them dynamic, and CLAUDE.md
@@ -79,20 +80,7 @@ export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) 
           >
             Got a ticket?
           </Link>
-          <Link
-            href="/sign-in"
-            className="inline-flex min-h-11 items-center rounded-[var(--radius-tight)] text-sm font-semibold text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
-          >
-            Sign in
-          </Link>
-          <Button
-            asChild
-            variant={quietCta ? "outline" : "default"}
-            size="sm"
-            className={`${quietCta ? "hidden sm:inline-flex " : ""}h-11 px-3 text-[13px] sm:px-4 sm:text-sm`}
-          >
-            <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
-          </Button>
+          <HeaderAccount quietCta={quietCta} />
         </nav>
       </div>
     </header>

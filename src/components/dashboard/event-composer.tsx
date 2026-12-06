@@ -1,5 +1,7 @@
 "use client";
 
+import { useUnsavedChangesGuard } from "@/components/dashboard/unsaved-changes";
+import { DateEcho } from "@/components/dashboard/date-echo";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -239,6 +241,11 @@ export function EventComposer({
     };
   });
   const [pending, setPending] = useState(false);
+  // Dirty = the draft differs from what the screen opened with. `pending` mutes it for the whole
+  // submit, and programmatic `router.push` is never intercepted, so landing on the new event is
+  // not prompted.
+  const [baseline] = useState(() => JSON.stringify(draft));
+  useUnsavedChangesGuard(!pending && JSON.stringify(draft) !== baseline);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -984,6 +991,7 @@ function WhenRow({
             disabled={disabled}
             className={cn(bareInput, "numeric w-auto")}
           />
+          <DateEcho value={date} className="numeric text-xs text-[var(--ink-muted)]" />
           <Label htmlFor={`${idPrefix}-time`} className="sr-only">
             {`${label} time`}
           </Label>
