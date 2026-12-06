@@ -70,9 +70,11 @@ export default async function OrdersPage({ searchParams }: Props) {
     pageSize: first(raw.pageSize),
   });
   const awaitingPayment = first(raw.payment) === "awaiting";
+  // Same posture as `payment`: any other value narrows nothing.
+  const refundOutstanding = first(raw.refund) === "outstanding";
 
   const [{ items, total, page, pageSize }, events, awaitingCount] = await Promise.all([
-    loadOrders(state.session, { ...filters, awaitingPayment }),
+    loadOrders(state.session, { ...filters, awaitingPayment, refundOutstanding }),
     loadEvents(state.session),
     countOrdersAwaitingPayment(state.session),
   ]);
@@ -80,7 +82,7 @@ export default async function OrdersPage({ searchParams }: Props) {
   // Only the real filters count here — a page number is not one. Including it would render
   // "No orders match those filters" for a page that is merely past the end.
   const filtered = Boolean(
-    filters.q || filters.status || filters.eventId || filters.delivery || awaitingPayment
+    filters.q || filters.status || filters.eventId || filters.delivery || awaitingPayment || refundOutstanding
   );
   const { from, to } = pageRange(page, pageSize, total);
 
