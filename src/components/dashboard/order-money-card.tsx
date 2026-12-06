@@ -25,6 +25,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
  * the fee simply does not appear in the first block.
  */
 
+/** Statuses under which the buyer's money reached the organizer (or us, on the gateway rail). */
+export function moneyReceived(status: OrderDetail["status"]): boolean {
+  return status === "PAID" || status === "PARTIALLY_REFUNDED" || status === "REFUNDED";
+}
+
+function notReceivedLine(status: OrderDetail["status"]): string {
+  return status === "PENDING"
+    ? "Not paid yet — nothing has reached you."
+    : "This order was not paid — nothing has reached you.";
+}
+
 /** A `<dl>` row. `sign` is display only — the arithmetic is done by `organizerNetPaise()`. */
 function Line({
   label,
@@ -64,7 +75,15 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
   // The connected rail: the buyer paid the organizer's own Razorpay account. Like direct UPI,
   // nothing passes through IntelliForge, so there is no platform fee, no net owed and no payout.
   const isConnected = order.paymentMode === "RAZORPAY_CONNECT";
-  const settled = order.status === "PAID";
+  /*
+   * Did money actually arrive? A refund does not un-pay an order: `REFUNDED` and
+   * `PARTIALLY_REFUNDED` are orders that were paid and then (partly) paid back, so the money
+   * did reach the organizer — the refunded part is shown as its own line. This used to be
+   * `status === "PAID"`, which told the organizer a refunded gateway order had "not settled",
+   * and the direct-UPI / connected branches did not consult it at all — so a PENDING ₹2,000
+   * UPI order claimed "the full ₹2,000.00 reached your account directly" (QA D2, 05/12/2026).
+   */
+  const received = moneyReceived(order.status);
 
   const net = organizerNetPaise({
     totalPaise: order.totalPaise,
@@ -82,7 +101,7 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
         <CardTitle>Money</CardTitle>
         <CardDescription>
           {isConnected ? (
-            "This order was paid on the “Your Razorpay account” rail. No platform fee applies to it."
+            "This order is on the “Your Razorpay account” rail. No platform fee applies to it."
           ) : (
             <>
               Priced at {ratePart} plus any flat per-ticket component, the rate stored on this
@@ -105,14 +124,24 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
             {buyerBears && order.platformFeePaise > 0 ? (
               <Line label={`Platform fee (${ratePart})`} paise={order.platformFeePaise} sign="+" />
             ) : null}
-            <Line label={settled ? "Buyer paid" : "Buyer owes"} paise={order.totalPaise} strong />
+            <Line
+              label={received ? "Buyer paid" : order.status === "PENDING" ? "Buyer owes" : "Order total"}
+              paise={order.totalPaise}
+              strong
+            />
           </dl>
         </div>
 
         <div>
           <p className="label-caps mb-1 text-[var(--ink-faint)]">What reaches you</p>
 
-          {isConnected ? (
+          {!received ? (
+            /*
+              Checked before the rail, on purpose: no rail may describe money arriving on an
+              order that was never paid. "Nothing has reached you" is true on all three.
+            */
+            <p className="py-1 text-sm text-[var(--ink-muted)]">{notReceivedLine(order.status)}</p>
+          ) : isConnected ? (
             <div className="space-y-2 py-1">
               <p className="text-sm text-[var(--ink-muted)]">
                 Paid directly to your Razorpay account. This money never passed through
@@ -160,10 +189,6 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
                 </p>
               ) : null}
             </div>
-          ) : !settled ? (
-            <p className="py-1 text-sm text-[var(--ink-muted)]">
-              Nothing has settled — this order is not paid.
-            </p>
           ) : (
             <dl className="divide-y divide-[var(--line)]">
               <Line label="Buyer paid" paise={order.totalPaise} muted />
