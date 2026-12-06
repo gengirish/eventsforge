@@ -196,7 +196,7 @@ export const OMNLY_WID_ENV = {
 
 export type OmnlyNotificationType = keyof typeof OMNLY_WID_ENV;
 
-const widSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "must be a template id (letters, digits, _ -)");
+export const omnlyWidSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "must be a template id (letters, digits, _ -)");
 
 /**
  * The approved template id for a type, or `null`. A type with no wid is **not sent** — the enqueue
@@ -205,7 +205,7 @@ const widSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "must be a template 
 export function getOmnlyTemplateWid(type: OmnlyNotificationType, env: Env = process.env): string | null {
   const raw = present(env[OMNLY_WID_ENV[type]]);
   if (!raw) return null;
-  const parsed = widSchema.safeParse(raw);
+  const parsed = omnlyWidSchema.safeParse(raw);
   return parsed.success ? parsed.data : null;
 }
 
