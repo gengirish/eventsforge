@@ -8,7 +8,12 @@ import {
   loadEventSeatStats,
   loadExpiredHeldByTier,
 } from "@/components/dashboard/data";
-import { formatCapacity, formatDateTime, formatEventWindow } from "@/components/format";
+import {
+  formatCapacity,
+  formatDateTime,
+  formatEventWindow,
+  isoToZonedInput,
+} from "@/components/format";
 import { DuplicateEvent } from "@/components/dashboard/duplicate-event";
 import { EventDangerZone } from "@/components/dashboard/event-danger-zone";
 import { EventForm } from "@/components/dashboard/event-form";
@@ -37,6 +42,12 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+/** Today's `YYYY-MM-DD` in `timezone` — the `min` for the duplicate dialog's date box. This page
+ *  is dynamic (it reads the session), so a clock read here is not baked into a cached render. */
+function todayIn(timezone: string): string {
+  return isoToZonedInput(new Date().toISOString(), timezone).split("T")[0];
+}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const state = await loadDashboard();
@@ -118,7 +129,7 @@ export default async function EventPage({ params, searchParams }: Props) {
                 Attendees
               </Link>
             </Button>
-            <DuplicateEvent event={event} />
+            <DuplicateEvent event={event} minDate={todayIn(event.timezone)} />
             <PublishToggle event={event} />
           </div>
         }

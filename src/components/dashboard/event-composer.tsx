@@ -33,7 +33,12 @@ import {
   RAZORPAY_CONNECT_LABELS,
   UNLIMITED_CAPACITY,
 } from "@/lib/constants";
-import { eventCreateSchema, slugify, tierCreateSchema } from "@/lib/validations";
+import { eventCreateSchemaAt, slugify, tierCreateSchema } from "@/lib/validations";
+import {
+  joinDateTime,
+  validateComposerDraft,
+  type ComposerCheckedKey,
+} from "@/components/dashboard/composer-validation";
 import type { EventDto, TierDto } from "@/app/api/_dto";
 
 /**
@@ -159,19 +164,6 @@ function splitInstant(iso: string, timezone: string): { date: string; time: stri
 }
 
 /**
- * A date box and a time box recombined into the `YYYY-MM-DDTHH:mm` `zonedInputToIso` already
- * takes. Splitting the *inputs* is a layout choice; it adds no time arithmetic, and
- * `format.ts`'s two-pass offset correction stays the only implementation of that.
- *
- * The slice matters: a `<input type="time">` with a seconds step emits `HH:mm:ss`, which the
- * regex in `zonedInputToIso` rejects outright.
- */
-function joinDateTime(date: string, time: string): string {
-  if (!date || !time) return "";
-  return `${date}T${time.slice(0, 5)}`;
-}
-
-/**
  * Where a half-finished create lands. A toast alone is not enough: it times out in a few
  * seconds, and what the organizer is left with is an event page showing "No ticket types yet"
  * and no hint that they just tried to make one. Which step failed rides in `?setup=` as an
@@ -259,6 +251,38 @@ export function EventComposer({
     setDraft((d) => ({ ...d, [key]: value }));
   }
 
+  /**
+   * Re-run the field checks and update only the named rows. `always` rows are set or cleared
+   * unconditionally (blur); `ifErrored` rows are only touched when they already show an error
+   * (change), so typing never flashes an error on a field the organizer has not left yet but a
+   * shown error clears the moment it is fixed. The clock is read here, in a handler.
+   */
+  function recheck(
+    next: Draft,
+    always: ComposerCheckedKey[],
+    ifErrored: ComposerCheckedKey[] = []
+  ) {
+    const all = validateComposerDraft(next, {
+      seatCap: plan.maxSeatsPerEvent,
+      now: new Date(),
+    });
+    setFieldErrors((prev) => {
+      const out = { ...prev };
+      for (const k of [...always, ...ifErrored]) {
+        if (!always.includes(k) && !prev[k]) continue;
+        if (all[k]) out[k] = all[k];
+        else delete out[k];
+      }
+      return out;
+    });
+  }
+
+  /** `set` plus a re-check of rows that already show an error. */
+  function change<K extends keyof Draft>(key: K, value: Draft[K], rows: ComposerCheckedKey[]) {
+    set(key, value);
+    recheck({ ...draft, [key]: value }, [], rows);
+  }
+
   const mapPin = useMapPin({
     value: draft.mapPin,
     onChange: (next) => set("mapPin", next),
@@ -285,6 +309,17 @@ export function EventComposer({
   const planBlocked = plan.liveEventsFull;
   const publishBlocked = upiBlocked || connectBlocked || planBlocked;
   const publish = draft.publish && !publishBlocked;
+
+  /**
+   * `min` for the date boxes: today's calendar date in the event's zone. Derived from
+   * `defaultStartsAt` (the server's next half hour) minus that half hour, so it is the server's
+   * "today" without any clock read during render.
+   */
+  const minDate = useMemo(() => {
+    const t = Date.parse(defaultStartsAt);
+    if (Number.isNaN(t)) return undefined;
+    return splitInstant(new Date(t - 30 * 60_000).toISOString(), draft.timezone).date;
+  }, [defaultStartsAt, draft.timezone]);
 
   /**
    * The zone's own short name, for the panel beside the dates. Needs an *instant* because a zone
@@ -314,59 +349,34 @@ export function EventComposer({
     setError(null);
     setFieldErrors({});
 
-    const next: FieldErrors = {};
-
-    // ── Dates ──────────────────────────────────────────────────────────────────────────────
-    const startLocal = joinDateTime(draft.startDate, draft.startTime);
-    const endLocal = joinDateTime(draft.endDate, draft.endTime);
-    if (!startLocal) next.startDate = "Pick a start date and time";
-    if (!endLocal) next.endDate = "Pick an end date and time";
-    const startsAt = startLocal ? zonedInputToIso(startLocal, draft.timezone) : null;
-    const endsAt = endLocal ? zonedInputToIso(endLocal, draft.timezone) : null;
-    if (startLocal && !startsAt) next.startDate = "That date could not be read";
-    if (endLocal && !endsAt) next.endDate = "That date could not be read";
-
-    // ── Price. Empty is free, and that is the default the row shows. ───────────────────────
-    const priceRaw = draft.priceRupees.trim();
-    let pricePaise = 0;
-    if (priceRaw !== "") {
-      // `rupeesToPaise` is the only rupees→paise conversion in the product. It refuses more
-      // than two decimals and rounds, so no float ever reaches `pricePaise`.
-      const parsed = rupeesToPaise(priceRaw);
-      if (parsed.ok) pricePaise = parsed.paise;
-      else next.priceRupees = parsed.error;
-    }
-
-    // ── Capacity. Empty is unlimited — see `UNLIMITED_CAPACITY` for what that really writes. ─
-    // On a capped plan, empty means the plan's ceiling instead — the same "empty is the default"
-    // rule, with the plan supplying the default. This is the event's first tier, so its capacity
-    // IS the event's committed seats.
+    // The same checks the blur handlers run — see `validateComposerDraft`.
+    const now = new Date();
     const seatCap = plan.maxSeatsPerEvent;
-    const capacityRaw = draft.capacity.trim();
-    let quantityTotal = seatCap ?? UNLIMITED_CAPACITY;
-    if (capacityRaw !== "") {
-      if (!/^\d+$/.test(capacityRaw)) {
-        next.capacity =
-          seatCap === null
-            ? "Enter a whole number of tickets, or leave it blank for unlimited"
-            : `Enter a whole number of tickets, up to ${seatCap}`;
-      } else if (seatCap !== null && Number(capacityRaw) > seatCap) {
-        next.capacity = `Your plan allows up to ${seatCap} seats per event`;
-      } else if (Number(capacityRaw) < 1) {
-        // Zod allows 0, but a tier created at zero is an event that is sold out before it opens.
-        next.capacity = "An event needs at least one ticket";
-      } else {
-        quantityTotal = Number(capacityRaw);
-      }
-    }
-
+    const next = validateComposerDraft(draft, { seatCap, now });
     if (Object.keys(next).length > 0) {
       fail(next);
       return;
     }
 
+    const startsAt = zonedInputToIso(joinDateTime(draft.startDate, draft.startTime), draft.timezone);
+    const endsAt = zonedInputToIso(joinDateTime(draft.endDate, draft.endTime), draft.timezone);
+
+    // Empty price is free. `rupeesToPaise` is the only rupees→paise conversion in the product.
+    const priceRaw = draft.priceRupees.trim();
+    let pricePaise = 0;
+    if (priceRaw !== "") {
+      const parsed = rupeesToPaise(priceRaw);
+      if (parsed.ok) pricePaise = parsed.paise;
+    }
+
+    // Empty capacity is unlimited — or the plan's ceiling on a capped plan. This is the event's
+    // first tier, so its capacity IS the event's committed seats.
+    const capacityRaw = draft.capacity.trim();
+    const quantityTotal =
+      capacityRaw !== "" ? Number(capacityRaw) : (seatCap ?? UNLIMITED_CAPACITY);
+
     // The route handlers' own schemas. Whatever these reject, the API would have rejected.
-    const parsedEvent = eventCreateSchema.safeParse({
+    const parsedEvent = eventCreateSchemaAt(now).safeParse({
       title: draft.title.trim(),
       summary: draft.summary.trim(),
       description: draft.description.trim(),
@@ -553,7 +563,8 @@ export function EventComposer({
           <input
             {...fieldA11y("event-title", true, fieldErrors.title)}
             value={draft.title}
-            onChange={(e) => set("title", e.target.value)}
+            onChange={(e) => change("title", e.target.value, ["title"])}
+            onBlur={() => recheck(draft, ["title"])}
             placeholder="Event name"
             maxLength={180}
             disabled={pending}
@@ -580,8 +591,10 @@ export function EventComposer({
                 label="Start"
                 date={draft.startDate}
                 time={draft.startTime}
-                onDate={(v) => set("startDate", v)}
-                onTime={(v) => set("startTime", v)}
+                minDate={minDate}
+                onDate={(v) => change("startDate", v, ["startDate", "endDate"])}
+                onTime={(v) => change("startTime", v, ["startDate", "endDate"])}
+                onBlur={() => recheck(draft, ["startDate", "endDate"])}
                 disabled={pending}
                 error={fieldErrors.startDate}
               />
@@ -591,8 +604,10 @@ export function EventComposer({
                 label="End"
                 date={draft.endDate}
                 time={draft.endTime}
-                onDate={(v) => set("endDate", v)}
-                onTime={(v) => set("endTime", v)}
+                minDate={draft.startDate || minDate}
+                onDate={(v) => change("endDate", v, ["endDate"])}
+                onTime={(v) => change("endTime", v, ["endDate"])}
+                onBlur={() => recheck(draft, ["endDate"])}
                 disabled={pending}
                 error={fieldErrors.endDate}
               />
@@ -828,7 +843,8 @@ export function EventComposer({
                 {...fieldA11y("event-price", true, fieldErrors.priceRupees)}
                 inputMode="decimal"
                 value={draft.priceRupees}
-                onChange={(e) => set("priceRupees", e.target.value)}
+                onChange={(e) => change("priceRupees", e.target.value, ["priceRupees"])}
+                onBlur={() => recheck(draft, ["priceRupees"])}
                 placeholder="Free"
                 disabled={pending}
                 className={cn(bareInputRight, "numeric w-28")}
@@ -851,7 +867,8 @@ export function EventComposer({
               {...fieldA11y("event-capacity", true, fieldErrors.capacity)}
               inputMode="numeric"
               value={draft.capacity}
-              onChange={(e) => set("capacity", e.target.value)}
+              onChange={(e) => change("capacity", e.target.value, ["capacity"])}
+              onBlur={() => recheck(draft, ["capacity"])}
               placeholder={plan.maxSeatsPerEvent === null ? "Unlimited" : String(plan.maxSeatsPerEvent)}
               disabled={pending}
               className={cn(bareInputRight, "numeric w-28")}
@@ -919,6 +936,8 @@ function WhenRow({
   time,
   onDate,
   onTime,
+  onBlur,
+  minDate,
   disabled,
   error,
 }: {
@@ -929,6 +948,10 @@ function WhenRow({
   time: string;
   onDate: (v: string) => void;
   onTime: (v: string) => void;
+  /** Fired when either box loses focus. */
+  onBlur: () => void;
+  /** `YYYY-MM-DD` in the event's zone; earlier days are greyed out in the picker. */
+  minDate?: string;
   disabled: boolean;
   error?: string;
 }) {
@@ -956,6 +979,8 @@ function WhenRow({
             type="date"
             value={date}
             onChange={(e) => onDate(e.target.value)}
+            onBlur={onBlur}
+            min={minDate}
             disabled={disabled}
             className={cn(bareInput, "numeric w-auto")}
           />
@@ -967,6 +992,7 @@ function WhenRow({
             type="time"
             value={time}
             onChange={(e) => onTime(e.target.value)}
+            onBlur={onBlur}
             disabled={disabled}
             className={cn(bareInput, "numeric w-auto")}
           />

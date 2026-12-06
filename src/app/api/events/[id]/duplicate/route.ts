@@ -3,7 +3,12 @@ import { z } from "zod";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { duplicateEvent } from "@/lib/event-duplicate";
-import { firstIssueMessage, isoDateTimeSchema } from "@/lib/validations";
+import {
+  START_IN_PAST_MESSAGE,
+  firstIssueMessage,
+  isoDateTimeSchema,
+  startIsInPast,
+} from "@/lib/validations";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
 
 /**
@@ -40,6 +45,10 @@ export const POST = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Re
   const raw = await req.json().catch(() => null);
   const parsed = duplicateSchema.safeParse(raw);
   if (!parsed.success) return apiError(firstIssueMessage(parsed.error), 400);
+  // Same rule as create (a copy is a new event), read from the clock here, not in the schema.
+  if (startIsInPast(parsed.data.startsAt, new Date())) {
+    return apiError(START_IN_PAST_MESSAGE, 400);
+  }
 
   const result = await duplicateEvent({
     orgId: session.orgId,
