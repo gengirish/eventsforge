@@ -51,7 +51,9 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
   if (!parsed.success) {
     // The same-VPA refusal is a confirmation the client can give, not a malformed body, so it
     // answers like the handler check below rather than as a generic 400.
-    if (parsed.error.issues.some((i) => i.path[0] === "acknowledgeSameVpa")) return sameVpaResponse();
+    if (parsed.error.issues.some((i) => i.code === "custom" && i.path[0] === "acknowledgeSameVpa")) {
+      return sameVpaResponse();
+    }
     return apiError(firstIssueMessage(parsed.error), 400);
   }
   const input = parsed.data;

@@ -200,7 +200,9 @@ function PlanCard({ usage, entitlements }: { usage: PlanUsage; entitlements: Pla
                 ))}
                 <p className="text-muted-foreground text-xs">
                   Sized before the limit applied, so {usage.grandfatheredEvents.length === 1 ? "it keeps" : "they keep"} selling.
-                  Capacity can be lowered but not raised.
+                  Capacity can be lowered but not raised, and if {usage.grandfatheredEvents.length === 1 ? "it is" : "one is"}{" "}
+                  unpublished it can only be published again at {formatCapacity(limits.maxSeatsPerEvent ?? 0)} seats
+                  or fewer.
                 </p>
               </dd>
             ) : null}

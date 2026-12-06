@@ -136,3 +136,12 @@ describe("PUT /api/org — same payout and collection VPA (QA D4)", () => {
     expect((await PUT(put({ collectionVpa: "" }))).status).toBe(200);
   });
 });
+
+describe("PUT /api/org — a malformed acknowledgement is a 400, not SAME_VPA (review L2)", () => {
+  it("a non-boolean acknowledgeSameVpa with no VPA in the body is a plain validation error", async () => {
+    const { PUT } = await import("@/app/api/org/route");
+    const res = await PUT(put({ name: "Acme", acknowledgeSameVpa: "true" }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBeUndefined();
+  });
+});

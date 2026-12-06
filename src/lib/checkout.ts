@@ -387,12 +387,6 @@ export function computeOrderMoney(
 }
 
 /**
- * `totalPaise − platformFeePaise − gatewayFeePaise − refundedPaise` (BLUEPRINT.md §4.6).
- *
- * Reads only stored columns, never `Organization`, so it reproduces the same number for a
- * historical order for ever.
- */
-/**
  * A stored platform fee split back into the two parts `computeOrderMoney()` added together: the
  * percentage of the discounted subtotal, and the flat per-ticket component. **Display only** — it
  * reads the order's own snapshot columns and never recomputes what was charged; the stored
@@ -421,6 +415,12 @@ export function splitPlatformFee(order: {
   return { percentPaise, perTicketPaise };
 }
 
+/**
+ * `totalPaise − platformFeePaise − gatewayFeePaise − refundedPaise` (BLUEPRINT.md §4.6).
+ *
+ * Reads only stored columns, never `Organization`, so it reproduces the same number for a
+ * historical order for ever.
+ */
 export function organizerNetPaise(order: {
   totalPaise: number;
   platformFeePaise: number;

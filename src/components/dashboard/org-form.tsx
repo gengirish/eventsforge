@@ -265,6 +265,8 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
       return;
     }
 
+    // The confirmation covered this save only: the next save asks again (QA D4 owner rule).
+    setSameVpaAck(false);
     toast.success("Organization updated");
     router.refresh();
   }
@@ -512,7 +514,11 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
               value={draft.payoutVpa}
               // Lowercased as you type, matching what the server stores. Doing it only on
               // submit would show one string in the field and save a different one.
-              onChange={(e) => set("payoutVpa", e.target.value.toLowerCase())}
+              onChange={(e) => {
+                set("payoutVpa", e.target.value.toLowerCase());
+                // A tick confirmed the pair as it was; any edit makes it a different pair.
+                setSameVpaAck(false);
+              }}
               placeholder="name@okhdfcbank"
               inputMode="email"
               autoComplete="off"
@@ -564,6 +570,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
                 value={draft.collectionVpa}
                 onChange={(e) => {
                   set("collectionVpa", e.target.value.toLowerCase());
+                  setSameVpaAck(false);
                   if (fieldErrors.collectionVpa) setFieldErrors((f) => ({ ...f, collectionVpa: undefined }));
                 }}
                 placeholder="events@okhdfcbank"
