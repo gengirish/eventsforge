@@ -19,7 +19,7 @@ import { db, disconnect, hasDatabase, identity, purge, seedOrg, seedTicket } fro
  *       nagging for a door PIN on /dashboard/scan.
  *   D9  an unlisted event is off the organizer profile but its own page still serves, noindex.
  *   D10 an org slug rename leaves a 308 behind, and the retired slug is never reused.
- *   D11 the orders table fits 1024 and 1280 wide without horizontal scroll.
+ *   D11 the orders table fits 1024, 1280 and 1536 wide without horizontal scroll.
  *
  * Every fixture states its rail and plan (CLAUDE.md: "a fixture must state anything a product
  * default might later move under it"). Everything is scoped under one TAG and removed by deleting
@@ -863,11 +863,13 @@ async function seedOrdersTable(tag: string): Promise<string> {
 }
 
 /**
- * Below `xl` (1280px) the Event, Tickets, Refunded and Placed columns fold into the Order cell;
- * from `xl` up every column is back. The two widths therefore exercise two different layouts, and
- * each is its own test so that one failing cannot hide the other.
+ * Event, Tickets, Refunded and Placed live inside the Order cell at every width. They used to come
+ * back as columns from `xl` (1280px), and this test caught that nine columns need ~1180px (1487px
+ * with a nowrap email cell) while the dashboard's `max-w-6xl` content column caps the table's
+ * container at ~1102px on any screen. 1536 is here to prove the cap, not a second layout. Each
+ * width is its own test so one failing cannot hide another.
  */
-for (const width of [1024, 1280]) {
+for (const width of [1024, 1280, 1536]) {
   test(`D11: the orders table has no horizontal overflow at ${width}x800`, async ({ page }) => {
     const owner = await seedOrdersTable(`${TAG}-d11-${width}`);
     await signIn(page, owner);

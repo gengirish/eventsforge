@@ -47,16 +47,15 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
             <TableHead>Order</TableHead>
             <TableHead>Buyer</TableHead>
             {/*
-              Below xl the Event, Tickets, Refunded and Placed columns fold into the Order cell
-              (QA D11) so the table fits 1024px with no horizontal scroll. Same data, shown
-              once on screen at either width.
+              Event, ticket count, refunded amount and placed date live inside the Order cell, not
+              in columns of their own (QA D11). The dashboard's content column is capped by
+              `max-w-6xl` in dashboard/layout.tsx, so this table never gets more than ~1100px however
+              wide the screen is, and nine columns need ~1180px even with every cell wrapping. A
+              viewport breakpoint cannot help a container that stops growing: one layout, at every
+              width. tests/e2e/qa-2026-12-05.spec.ts measures it at 1024, 1280 and 1536.
             */}
-            <TableHead className="hidden xl:table-cell">Event</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead className="hidden text-right xl:table-cell">Tickets</TableHead>
             <TableHead className="text-right">Total</TableHead>
-            <TableHead className="hidden text-right xl:table-cell">Refunded</TableHead>
-            <TableHead className="hidden xl:table-cell">Placed</TableHead>
             <TableHead>Ticket email</TableHead>
           </TableRow>
         </TableHeader>
@@ -70,7 +69,7 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
                 >
                   {order.reference}
                 </Link>
-                <span className="mt-0.5 block font-sans text-xs whitespace-normal text-[var(--ink-muted)] xl:hidden">
+                <span className="mt-0.5 block font-sans text-xs whitespace-normal text-[var(--ink-muted)]">
                   {order.eventTitle}
                   <br />
                   {formatDate(order.createdAt, IST)} · {order.ticketCount}{" "}
@@ -81,9 +80,6 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
               <TableCell className="max-w-[14rem] whitespace-normal">
                 <span className="block font-medium">{order.buyerName}</span>
                 <span className="block text-xs [overflow-wrap:anywhere] text-[var(--ink-muted)]">{order.buyerEmail}</span>
-              </TableCell>
-              <TableCell className="hidden max-w-[18rem] whitespace-normal xl:table-cell xl:min-w-[12rem]">
-                {order.eventTitle}
               </TableCell>
               <TableCell>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -96,17 +92,8 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
                   ) : null}
                 </div>
               </TableCell>
-              <TableCell className="numeric hidden text-right font-medium xl:table-cell">
-                {order.ticketCount}
-              </TableCell>
               <TableCell className="numeric text-right font-medium">
                 {formatPaise(order.totalPaise)}
-              </TableCell>
-              <TableCell className="numeric hidden text-right font-medium xl:table-cell">
-                {order.refundedPaise > 0 ? formatPaise(order.refundedPaise) : "—"}
-              </TableCell>
-              <TableCell className="hidden text-sm whitespace-nowrap text-[var(--ink-muted)] xl:table-cell">
-                {formatDate(order.createdAt, IST)}
               </TableCell>
               {/*
                 State first, action second — deliberately in that order and in one cell.
@@ -117,9 +104,9 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
                 telling their claim arrived — that row gets `payment-received` instead of a dash, so
                 a backlog of UPI claims can be worked from this list without opening each one.
               */}
-              <TableCell className="max-w-[16rem] whitespace-normal xl:max-w-none xl:whitespace-nowrap">
+              <TableCell className="max-w-[16rem] whitespace-normal">
                 {order.status === "PAID" ? (
-                  <div className="flex flex-wrap items-center gap-2 xl:flex-nowrap">
+                  <div className="flex flex-wrap items-center gap-2">
                     {order.deliveryError ? (
                       <Badge variant="destructive" title={order.deliveryError}>
                         Failed
