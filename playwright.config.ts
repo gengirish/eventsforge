@@ -136,6 +136,15 @@ for (const name of [
 }
 
 /**
+ * WhatsApp via Omnly. No test mode exists — a live authkey sends a real, billed message to a real
+ * phone — so the key, the webhook token and the master switch are all blanked, matching
+ * `tests/setup-env.ts`. A spec that exercises sending points `OMNLY_BASE_URL` at the mock server.
+ */
+for (const name of ["OMNLY_AUTHKEY", "OMNLY_WEBHOOK_TOKEN", "WHATSAPP_NOTIFICATIONS_ENABLED"]) {
+  if (localEnv[name]) localEnv[name] = "";
+}
+
+/**
  * The database, which is the one credential this file used to hand straight through.
  *
  * Razorpay, AgentMail and Blob are all withheld above. `DATABASE_URL` was not — and CLAUDE.md
