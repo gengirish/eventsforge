@@ -10,6 +10,7 @@ import {
 } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { UPI_REJECTION_PREFIX } from "@/lib/checkout";
 import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
@@ -955,6 +956,104 @@ export async function loadOfflineRefundState(
     };
   }
   return out;
+}
+
+/** One organizer decision on a UPI claim, as the verification panel lists it. */
+export type OrderVerificationHistoryEntry = {
+  action: "VERIFIED" | "REJECTED";
+  /** ISO instant. */
+  at: string;
+  /** Display name or email, snapshotted when the decision was made. */
+  actor: string;
+  note: string | null;
+  /** The reference at the time. A reject clears `Order.upiUtr`, so this is where it survives. */
+  utr: string | null;
+};
+
+/** Shape `rejectUpiClaim()` wrote into `Order.verificationNote` before the history table existed. */
+const LEGACY_REJECTION = new RegExp(
+  String.raw`^${UPI_REJECTION_PREFIX} at (\S+) by (\S+?)(?: \(utr (\S+?)\))?(?:: ([\s\S]*))?$`
+);
+
+/**
+ * The verify / reject history of one order, oldest first.
+ *
+ * Org-scoped by `orgId: session.orgId` like every read here; a foreign order id yields `[]`.
+ *
+ * **Legacy fallback.** Orders decided before `OrderVerificationEvent` existed carry their only
+ * record in `Order.verifiedAt` / `verificationNote`. With no event rows, one entry is synthesized
+ * from those columns — a `UPI_CLAIM_REJECTED …` note becomes a REJECTED entry with the machine
+ * prefix stripped, anything else with a `verifiedAt` becomes VERIFIED. Once an order has any
+ * event row the columns are ignored, because they only ever hold the last write.
+ */
+export async function loadOrderVerificationHistory(
+  session: Session,
+  orderId: string
+): Promise<OrderVerificationHistoryEntry[]> {
+  const rows = await prisma.orderVerificationEvent.findMany({
+    where: { orderId, orgId: session.orgId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+
+  if (rows.length > 0) {
+    // Rows written before a label could be resolved, or whose Admin has since changed, fall back
+    // to the live Admin row, then to a neutral phrase — never to a raw id.
+    const missing = [...new Set(rows.filter((r) => !r.actorLabel).map((r) => r.adminId))];
+    const admins = missing.length
+      ? await prisma.admin.findMany({
+          where: { id: { in: missing }, orgId: session.orgId },
+          select: { id: true, name: true, email: true },
+        })
+      : [];
+    const byId = new Map(admins.map((a) => [a.id, a.name?.trim() || a.email]));
+    return rows.map((r) => ({
+      action: r.action,
+      at: r.createdAt.toISOString(),
+      actor: r.actorLabel ?? byId.get(r.adminId) ?? "an organizer",
+      note: r.note,
+      utr: r.utr,
+    }));
+  }
+
+  const o = await prisma.order.findFirst({
+    where: { id: orderId, orgId: session.orgId },
+    select: { verifiedAt: true, verifiedByAdminId: true, verificationNote: true },
+  });
+  if (!o) return [];
+
+  const legacy = o.verificationNote ? LEGACY_REJECTION.exec(o.verificationNote) : null;
+  if (!legacy && !o.verifiedAt) return [];
+
+  const adminId = legacy ? legacy[2] : o.verifiedByAdminId;
+  const admin = adminId
+    ? await prisma.admin.findFirst({
+        where: { id: adminId, orgId: session.orgId },
+        select: { name: true, email: true },
+      })
+    : null;
+  const actor = admin ? admin.name?.trim() || admin.email : "an organizer";
+
+  if (legacy) {
+    const parsed = new Date(legacy[1]);
+    return [
+      {
+        action: "REJECTED",
+        at: Number.isNaN(parsed.getTime()) ? new Date(0).toISOString() : parsed.toISOString(),
+        actor,
+        note: legacy[4]?.trim() || null,
+        utr: legacy[3] ?? null,
+      },
+    ];
+  }
+  return [
+    {
+      action: "VERIFIED",
+      at: o.verifiedAt!.toISOString(),
+      actor,
+      note: o.verificationNote?.trim() || null,
+      utr: null,
+    },
+  ];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
