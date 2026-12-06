@@ -4,7 +4,16 @@ import { NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/s
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { SettlementList } from "@/components/dashboard/settlement-list";
 import { loadSettlements } from "@/lib/settlements";
-import { PLAN_LABELS, loadPlanUsage, type PlanUsage } from "@/lib/plans";
+import Link from "next/link";
+import { formatCapacity } from "@/components/format";
+import { Badge } from "@/components/ui/badge";
+import {
+  PLAN_LABELS,
+  getPlanEntitlements,
+  loadPlanUsage,
+  type PlanEntitlements,
+  type PlanUsage,
+} from "@/lib/plans";
 
 export const metadata: Metadata = { title: "Billing" };
 
@@ -45,7 +54,13 @@ export default async function BillingPage() {
         description="Your plan, platform fee status, and what has been paid out to you for older gateway events."
       />
 
-      <PlanCard usage={usage} />
+      <PlanCard
+        usage={usage}
+        entitlements={getPlanEntitlements(usage.plan, {
+          // The flag Settings and the new-event screen read — see `getPlanEntitlements()`.
+          razorpayConnectConfigured: state.org.razorpayConnect.configured,
+        })}
+      />
 
       <Card>
         <CardHeader>
@@ -104,37 +119,34 @@ export default async function BillingPage() {
   );
 }
 
+/** Billing's wording for each `RazorpayConnectAvailability` — the same state Settings shows. */
+const CONNECT_LABEL: Record<PlanEntitlements["razorpayConnectAvailability"], string> = {
+  AVAILABLE: "Included",
+  COMING_SOON: "Included in your plan · coming soon",
+  NOT_IN_PLAN: "Not included",
+};
+
 /**
  * The org's plan and how much of each limit is in use. Read-only: the plan is changed by the
  * platform operator (`POST /api/admin/orgs/plan`), never from here — an OWNER-editable plan is a
  * self-granted upgrade. Limits are enforced where an organizer configures (publish, tier
  * capacity, question type, connecting Razorpay), so a live event is never cut off by this card's
  * numbers.
+ *
+ * QA D3 (05/12/2026): every row here must agree with what the rest of the dashboard shows. So the
+ * live-event row says what it counts (published *and not yet ended*) and how many published
+ * events have ended; an event over the seat cap is named as grandfathered rather than sitting
+ * silently beside "Up to 100"; and the Razorpay row reads the same availability Settings does.
  */
-function PlanCard({ usage }: { usage: PlanUsage }) {
-  const { limits } = usage;
+function PlanCard({ usage, entitlements }: { usage: PlanUsage; entitlements: PlanEntitlements }) {
+  const limits = entitlements;
   const unlimited = limits.maxLiveEvents === null && limits.maxSeatsPerEvent === null;
-  const rows: { label: string; value: string }[] = [
-    {
-      label: "Published events at a time",
-      value:
-        limits.maxLiveEvents === null
-          ? `Unlimited (${usage.liveEvents} live)`
-          : `${usage.liveEvents} of ${limits.maxLiveEvents}`,
-    },
-    {
-      label: "Seats per event",
-      value:
-        limits.maxSeatsPerEvent === null
-          ? "Unlimited"
-          : `Up to ${limits.maxSeatsPerEvent}, across all ticket types`,
-    },
-    { label: "File-upload questions", value: limits.fileQuestions ? "Included" : "Not included" },
-    {
-      label: "Your own Razorpay account",
-      value: limits.razorpayConnect ? "Included" : "Not included",
-    },
-  ];
+  const overLive = limits.maxLiveEvents !== null && usage.liveEvents > limits.maxLiveEvents;
+  const ended =
+    usage.endedPublishedEvents > 0
+      ? `${usage.endedPublishedEvents} published event${usage.endedPublishedEvents === 1 ? " has" : "s have"} already ended and ${usage.endedPublishedEvents === 1 ? "does" : "do"} not count.`
+      : null;
+
   return (
     <Card>
       <CardHeader>
@@ -147,12 +159,62 @@ function PlanCard({ usage }: { usage: PlanUsage }) {
       </CardHeader>
       <CardContent>
         <dl className="grid gap-4 text-sm sm:grid-cols-2">
-          {rows.map((r) => (
-            <div key={r.label}>
-              <dt className="text-muted-foreground">{r.label}</dt>
-              <dd>{r.value}</dd>
-            </div>
-          ))}
+          <div>
+            <dt className="text-muted-foreground">Live events (published, not yet ended)</dt>
+            <dd className="flex flex-wrap items-center gap-2">
+              <span className="tabular-nums">
+                {limits.maxLiveEvents === null
+                  ? `${usage.liveEvents} · unlimited`
+                  : `${usage.liveEvents} of ${limits.maxLiveEvents}`}
+              </span>
+              {overLive ? <Badge variant="warning">Grandfathered</Badge> : null}
+            </dd>
+            {ended ? <dd className="text-muted-foreground mt-1 text-xs">{ended}</dd> : null}
+            {overLive ? (
+              <dd className="text-muted-foreground mt-1 text-xs">
+                These were published before the limit applied and keep selling. Publishing another
+                is refused until fewer than {limits.maxLiveEvents} are live.
+              </dd>
+            ) : null}
+          </div>
+
+          <div>
+            <dt className="text-muted-foreground">Seats per event</dt>
+            <dd>
+              {limits.maxSeatsPerEvent === null
+                ? "Unlimited"
+                : `Up to ${formatCapacity(limits.maxSeatsPerEvent)}, across all ticket types`}
+            </dd>
+            {usage.grandfatheredEvents.length > 0 ? (
+              <dd className="mt-2 space-y-1">
+                {usage.grandfatheredEvents.map((e) => (
+                  <div key={e.id} className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge variant="warning">Grandfathered</Badge>
+                    <Link href={`/dashboard/events/${e.id}`} className="underline underline-offset-2">
+                      {e.title}
+                    </Link>
+                    <span className="text-muted-foreground tabular-nums">
+                      {formatCapacity(e.seats)} seats
+                    </span>
+                  </div>
+                ))}
+                <p className="text-muted-foreground text-xs">
+                  Sized before the limit applied, so {usage.grandfatheredEvents.length === 1 ? "it keeps" : "they keep"} selling.
+                  Capacity can be lowered but not raised.
+                </p>
+              </dd>
+            ) : null}
+          </div>
+
+          <div>
+            <dt className="text-muted-foreground">File-upload questions</dt>
+            <dd>{limits.fileQuestions ? "Included" : "Not included"}</dd>
+          </div>
+
+          <div>
+            <dt className="text-muted-foreground">Your own Razorpay account</dt>
+            <dd>{CONNECT_LABEL[limits.razorpayConnectAvailability]}</dd>
+          </div>
         </dl>
       </CardContent>
     </Card>
