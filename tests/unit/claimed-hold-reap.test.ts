@@ -8,11 +8,16 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  *
  * Real Postgres only — the rule is a conjunct in raw SQL. No `DATABASE_URL` -> skipped. Never
  * point this at `.env.local` (production).
+ *
+ * **SKIPPED — the change it pins was reverted pending an owner decision (06/12/2026).** The Phase 2
+ * review showed an unbounded version is an inventory lock anyone can take by typing invented UTRs,
+ * which `claimUpiPayment()`'s own comment in `checkout.ts` already rules out. Kept (not deleted) so
+ * a bounded version — e.g. only claims made while the hold was live, for a capped time — can
+ * re-enable it. Against current code 4 of these 6 fail, by design.
  */
 const DAY = 24 * 60 * 60 * 1000;
-const hasDatabase = Boolean(process.env.DATABASE_URL);
 
-describe.skipIf(!hasDatabase)("claimed UPI holds survive the reap (real Postgres)", () => {
+describe.skip("claimed UPI holds survive the reap (real Postgres)", () => {
   let prisma: import("@prisma/client").PrismaClient;
   let inv: typeof import("@/lib/inventory");
   const TAG = `claimreap-${Date.now()}`;

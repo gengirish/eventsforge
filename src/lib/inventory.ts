@@ -638,33 +638,10 @@ export async function reapExpiredHolds(scope: ReapScope = {}): Promise<ReapResul
         )`
       : Prisma.empty;
 
-  /*
-   * **A hold whose order carries an unverified UPI claim is never reaped.** That buyer has told us
-   * they paid the organizer's own VPA and is waiting for a human to check a bank app — which can
-   * take longer than any hold TTL. `consumeHold()` accepts an expired-but-unreaped hold on
-   * purpose, so verifying it late still mints; reaping it first turns "Verify" into
-   * `HOLD_EXPIRED`, an escalation and a refund for money that really arrived. That is the
-   * 2026-08-18 incident, and `upiHoldTtlMinutes()` only made it rarer.
-   *
-   * The protection ends the moment the claim does: `rejectUpiClaim()` clears `paymentClaimedAt`
-   * (the order stays PENDING) and the next reap takes the seats back; `verifyUpiPayment()`
-   * consumes the hold. The cost is seats held while a claim waits on the organizer — bounded by
-   * the organizer acting, and surfaced by `auditUpiClaims()` after 6h — which is the right side
-   * of the trade: an under-reported "available" against a paid buyer with no ticket.
-   *
-   * Same rule `releaseAbandonedPromos()` already applies to the promo redemption on that order.
-   * `sweepExpiredHolds()` mirrors it when choosing events, so protected holds cannot starve it.
-   */
   const candidates = Prisma.sql`
     SELECT c."id" FROM "Hold" c
     WHERE c."status" = 'ACTIVE'::"HoldStatus"
       AND c."expiresAt" < now()
-      AND NOT EXISTS (
-        SELECT 1 FROM "Order" o
-        WHERE o."id" = c."orderId"
-          AND o."status" = 'PENDING'::"OrderStatus"
-          AND o."paymentClaimedAt" IS NOT NULL
-      )
       ${eventFilter}
       ${tierFilter}
     ORDER BY c."expiresAt" ASC
@@ -742,10 +719,6 @@ export async function sweepExpiredHolds(
     where: {
       status: "ACTIVE",
       expiresAt: { lt: new Date() },
-      // Holds `reapExpiredHolds()` will refuse (an unverified UPI claim on the order). Without
-      // this, events whose only expired holds are protected keep winning the oldest-first slots
-      // and every other event's backlog waits behind them for ever.
-      NOT: { order: { is: { status: "PENDING", paymentClaimedAt: { not: null } } } },
       ...(scope.eventIds ? { eventId: { in: scope.eventIds } } : {}),
     },
     _min: { expiresAt: true },
