@@ -7,6 +7,8 @@ import {
   GATEWAY_RETIRED_CODE,
   GATEWAY_RETIRED_MESSAGE,
   GATEWAY_RETIRED_PUBLISH_MESSAGE,
+  UNPUBLISH_HAS_TICKETS_CODE,
+  unpublishHasTicketsMessage,
   eventUpdateSchema,
   firstIssueMessage,
   nullable,
@@ -132,6 +134,30 @@ export const PATCH = withApiErrors(
         { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_PUBLISH_MESSAGE },
         { status: 409 }
       );
+    }
+
+    // Unpublishing removes /e/[slug] (the public loader serves only PUBLISHED/COMPLETED) while
+    // every ticket stays valid, so an event with holders needs an explicit acknowledgement.
+    // The count is a read before the write and can race a concurrent sale; the loss is an
+    // unacknowledged unpublish, not money, so no lock is taken.
+    if (
+      current.status === "PUBLISHED" &&
+      nextStatus === "DRAFT" &&
+      input.acknowledgeIssuedTickets !== true
+    ) {
+      const issued = await prisma.ticket.count({
+        where: { eventId: current.id, orgId: session.orgId, status: "ISSUED" },
+      });
+      if (issued > 0) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            code: UNPUBLISH_HAS_TICKETS_CODE,
+            error: unpublishHasTicketsMessage(issued),
+          },
+          { status: 409 }
+        );
+      }
     }
 
     if (nextStatus === "PUBLISHED" && current.status !== "PUBLISHED") {

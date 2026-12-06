@@ -8,6 +8,14 @@ import { api } from "@/components/api-client";
 import { FormError } from "@/components/dashboard/form-parts";
 import { Button } from "@/components/ui/button";
 import type { EventDto } from "@/app/api/_dto";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { HelpLink } from "@/components/help/help-link";
 
 /**
@@ -24,16 +32,21 @@ export function PublishToggle({ event }: { event: EventDto }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The server's UNPUBLISH_HAS_TICKETS sentence, while the confirm dialog is open.
+  const [confirmText, setConfirmText] = useState<string | null>(null);
 
   const published = event.status === "PUBLISHED";
   const nextStatus = published ? "DRAFT" : "PUBLISHED";
 
-  async function onClick() {
+  async function onClick(acknowledge = false) {
     if (pending) return;
     setError(null);
     setPending(true);
 
-    const res = await api.patch<EventDto>(`/api/events/${event.id}`, { status: nextStatus });
+    const res = await api.patch<EventDto>(`/api/events/${event.id}`, {
+      status: nextStatus,
+      ...(acknowledge ? { acknowledgeIssuedTickets: true } : {}),
+    });
     setPending(false);
 
     if (!res.ok) {
@@ -41,9 +54,18 @@ export function PublishToggle({ event }: { event: EventDto }) {
         router.push("/sign-in?redirect_url=/dashboard");
         return;
       }
+      // `api` does not carry the response `code`. A 409 on an *unacknowledged* PUBLISHED -> DRAFT
+      // can only be UNPUBLISH_HAS_TICKETS (the other 409s on this route concern publishing,
+      // rails or slugs), so status + direction identifies it without touching api-client.
+      if (res.status === 409 && published && !acknowledge) {
+        setConfirmText(res.error);
+        return;
+      }
+      setConfirmText(null);
       setError(res.error);
       return;
     }
+    setConfirmText(null);
 
     toast.success(published ? "Event unpublished" : "Event published");
     router.refresh();
@@ -53,7 +75,7 @@ export function PublishToggle({ event }: { event: EventDto }) {
     <div className="space-y-2">
       <Button
         type="button"
-        onClick={() => void onClick()}
+        onClick={() => void onClick(false)}
         disabled={pending || event.status === "CANCELLED"}
         aria-busy={pending}
         variant={published ? "outline" : "default"}
@@ -80,6 +102,28 @@ export function PublishToggle({ event }: { event: EventDto }) {
           this page.
         </p>
       ) : null}
+      <Dialog open={confirmText !== null} onOpenChange={(o) => !o && !pending && setConfirmText(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Unpublish this event?</DialogTitle>
+            <DialogDescription>{confirmText}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" autoFocus onClick={() => setConfirmText(null)} disabled={pending}>
+              Keep published
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void onClick(true)}
+              disabled={pending}
+              aria-busy={pending}
+            >
+              Unpublish anyway
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <FormError message={error} />
       {/*
         Shown only alongside a refusal. The two things that block a publish — no ticket type, and
