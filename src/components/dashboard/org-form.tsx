@@ -18,6 +18,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { OrgWithCollection } from "@/components/dashboard/data";
+import type { OrganiserWhatsAppStatus } from "@/lib/whatsapp-dashboard";
+import { formatDateTime12 } from "@/components/format";
 import { optionalPhoneSchema, orgUpdateSchema } from "@/lib/validations";
 import { isValidVpa } from "@/lib/upi";
 import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
@@ -113,6 +115,7 @@ type Draft = {
   website: string;
   supportEmail: string;
   supportPhone: string;
+  notificationPhone: string;
   payoutAccountName: string;
   payoutAccountLast4: string;
   payoutIfsc: string;
@@ -125,7 +128,14 @@ type Draft = {
 
 type FieldErrors = Partial<Record<keyof Draft, string>>;
 
-export function OrgForm({ org }: { org: OrgWithCollection }) {
+export function OrgForm({
+  org,
+  organiserWhatsApp,
+}: {
+  org: OrgWithCollection;
+  /** Read server-side for the Settings page; absent elsewhere, which hides the paused notice. */
+  organiserWhatsApp?: OrganiserWhatsAppStatus;
+}) {
   const router = useRouter();
   const [draft, setDraft] = useState<Draft>(() => ({
     name: org.name,
@@ -134,6 +144,7 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     website: org.website ?? "",
     supportEmail: org.supportEmail ?? "",
     supportPhone: org.supportPhone ?? "",
+    notificationPhone: org.notifications?.notificationPhone ?? "",
     payoutAccountName: org.finance?.payoutAccountName ?? "",
     payoutAccountLast4: org.finance?.payoutAccountLast4 ?? "",
     payoutIfsc: org.finance?.payoutIfsc ?? "",
@@ -174,6 +185,20 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     set("supportPhone", parsed.data);
   }
 
+  /** Same as `normalizeSupportPhone()`, for the private WhatsApp alert number. */
+  function normalizeNotificationPhone() {
+    const parsed = optionalPhoneSchema.safeParse(draft.notificationPhone.trim());
+    if (!parsed.success || !parsed.data) return;
+    set("notificationPhone", parsed.data);
+  }
+
+  // The STOP notice applies to the number that replied STOP. Typing a different number is how an
+  // owner moves alerts elsewhere, so the notice stands down as soon as the box no longer holds it.
+  const alertsPaused =
+    !!organiserWhatsApp?.paused &&
+    organiserWhatsApp.phone !== null &&
+    draft.notificationPhone.trim() === organiserWhatsApp.phone;
+
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (pending) return;
@@ -187,6 +212,8 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
       website: draft.website.trim(),
       supportEmail: draft.supportEmail.trim(),
       supportPhone: draft.supportPhone.trim(),
+      // Only an OWNER is shown the field; anyone else leaves the column untouched (undefined).
+      ...(org.notifications ? { notificationPhone: draft.notificationPhone.trim() } : {}),
       payoutAccountName: draft.payoutAccountName.trim(),
       payoutAccountLast4: draft.payoutAccountLast4.trim(),
       payoutIfsc: draft.payoutIfsc.trim(),
@@ -217,6 +244,9 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
     // is a support ticket waiting to happen.
     if (typeof parsed.data.supportPhone === "string") {
       set("supportPhone", parsed.data.supportPhone);
+    }
+    if (typeof parsed.data.notificationPhone === "string") {
+      set("notificationPhone", parsed.data.notificationPhone);
     }
 
     setPending(true);
@@ -596,6 +626,58 @@ export function OrgForm({ org }: { org: OrgWithCollection }) {
           </p>
         </CardContent>
       </Card>
+
+      {org.notifications ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>WhatsApp alerts</CardTitle>
+            <CardDescription>
+              A WhatsApp message to you for every new booking. This number is private — it is
+              never shown to buyers, unlike the support phone above.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <Field
+              id="org-form-notification-phone"
+              label="Your WhatsApp number"
+              hint="An Indian mobile, e.g. +91 98765 43210. Leave blank for no WhatsApp alerts. Reply STOP to any alert to pause them."
+              error={fieldErrors.notificationPhone}
+            >
+              <Input
+                {...fieldA11y("org-form-notification-phone", false, fieldErrors.notificationPhone)}
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                value={draft.notificationPhone}
+                onChange={(e) => {
+                  set("notificationPhone", e.target.value);
+                  if (fieldErrors.notificationPhone) setFieldErrors((f) => ({ ...f, notificationPhone: undefined }));
+                }}
+                onBlur={normalizeNotificationPhone}
+                placeholder="+91 98765 43210"
+                disabled={pending}
+              />
+            </Field>
+
+            {alertsPaused ? (
+              <div
+                role="status"
+                className="flex gap-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-4 py-3 text-sm"
+              >
+                <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" />
+                <p>
+                  <strong>Paused.</strong> This number replied STOP
+                  {organiserWhatsApp?.pausedAt
+                    ? ` on ${formatDateTime12(organiserWhatsApp.pausedAt, "Asia/Kolkata")}`
+                    : ""}
+                  , so new-booking alerts are not being sent to it. To get alerts on another
+                  number, enter it above and save.
+                </p>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <SubmitButton pending={pending || uploading}>Save organization</SubmitButton>
     </form>

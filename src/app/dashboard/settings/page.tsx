@@ -4,6 +4,7 @@ import { OrgForm } from "@/components/dashboard/org-form";
 import { RazorpayConnectCard } from "@/components/dashboard/razorpay-connect-card";
 import { parseRazorpayOutcome, reconnectDue } from "@/components/dashboard/razorpay-outcome";
 import { NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
+import { loadOrganiserWhatsAppStatus } from "@/lib/whatsapp-dashboard";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -32,6 +33,8 @@ export default async function SettingsPage({
     );
   }
 
+  const organiserWhatsApp = await loadOrganiserWhatsAppStatus(state.session.orgId);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -44,7 +47,7 @@ export default async function SettingsPage({
         reconnectDue={reconnectDue(state.org.razorpayConnect)}
         connectedByYou={state.org.razorpayConnect.connectedByAdminId === state.session.adminId}
       />
-      <OrgForm org={state.org} />
+      <OrgForm org={state.org} organiserWhatsApp={organiserWhatsApp} />
     </div>
   );
 }
