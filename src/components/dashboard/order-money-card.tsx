@@ -1,4 +1,4 @@
-import { PAYMENT_ESCALATION_PREFIX, organizerNetPaise } from "@/lib/checkout";
+import { PAYMENT_ESCALATION_PREFIX, organizerNetPaise, splitPlatformFee } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
 import type { OrderDetail } from "@/components/dashboard/data";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -112,6 +112,12 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
   });
 
   const ratePart = `${(order.platformFeeBpsSnapshot / 100).toFixed(2)}%`;
+  /*
+   * QA D9: the whole fee used to sit beside the percentage alone — "Platform fee (2.00%) ₹15.50"
+   * on a ₹25 cart reads as 62%. It was ₹0.50 at 2% plus a flat ₹3 per paid ticket. Shown as its
+   * two parts whenever the stored columns split cleanly; one line otherwise.
+   */
+  const feeParts = splitPlatformFee(order);
 
   return (
     <Card>
@@ -140,7 +146,14 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
             {/* Only under BUYER bearing is the fee part of what the buyer was charged. Under
                 ORGANIZER it is absent here by design and appears only in the block below. */}
             {buyerBears && order.platformFeePaise > 0 ? (
-              <Line label={`Platform fee (${ratePart})`} paise={order.platformFeePaise} sign="+" />
+              feeParts && feeParts.perTicketPaise > 0 ? (
+                <>
+                  <Line label={`Platform fee (${ratePart})`} paise={feeParts.percentPaise} sign="+" />
+                  <Line label="Per-ticket fee" paise={feeParts.perTicketPaise} sign="+" />
+                </>
+              ) : (
+                <Line label={`Platform fee (${ratePart})`} paise={order.platformFeePaise} sign="+" />
+              )
             ) : null}
             <Line
               label={received ? "Buyer paid" : order.status === "PENDING" ? "Buyer owes" : "Order total"}

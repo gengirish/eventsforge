@@ -1,4 +1,4 @@
-{/* Sources: src/lib/checkout.ts, src/app/api/webhooks/razorpay/route.ts, src/app/api/checkout/confirm/route.ts, src/components/dashboard/org-form.tsx, src/app/dashboard/billing/page.tsx */}
+{/* Sources: src/lib/checkout.ts, src/app/api/webhooks/razorpay/route.ts, src/app/api/checkout/confirm/route.ts, src/components/dashboard/org-form.tsx, src/app/dashboard/billing/page.tsx, src/components/dashboard/order-money-card.tsx */}
 
 <Callout tone="note" title="This is the retired IntelliForge gateway">
 The IntelliForge Razorpay gateway, where buyers paid into our Razorpay account, was retired on
@@ -50,8 +50,9 @@ There are two, they are taken by different people, and only one of them is yours
 <CardContent>
 
 - **The platform fee** was ours, and was recorded on each order as it was placed. It had a
-  percentage part and a flat part charged per paid ticket. No platform fee is charged on any
-  current rail.
+  percentage part and a flat part charged per paid ticket, and an order's page shows the two as
+  separate lines — on a cart of cheap tickets the flat part is most of the fee. No platform fee is
+  charged on any current rail.
 - **The gateway fee** is Razorpay's, taken on their side, and recorded against each order so your
   reconciliation stays honest.
 

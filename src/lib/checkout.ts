@@ -392,6 +392,35 @@ export function computeOrderMoney(
  * Reads only stored columns, never `Organization`, so it reproduces the same number for a
  * historical order for ever.
  */
+/**
+ * A stored platform fee split back into the two parts `computeOrderMoney()` added together: the
+ * percentage of the discounted subtotal, and the flat per-ticket component. **Display only** — it
+ * reads the order's own snapshot columns and never recomputes what was charged; the stored
+ * `platformFeePaise` stays the authority, and the two parts always sum to it.
+ *
+ * It exists because the order page printed the whole fee beside the percentage alone —
+ * "Platform fee (2.00%) ₹15.50" on a ₹25 cart — which QA read as a 38% fee (D9, 05/12/2026). It
+ * was ₹0.50 at 2% plus ₹3 × 5 tickets. The flat rate itself is not snapshotted per order, so the
+ * per-ticket part is derived as the remainder, with the same rounding the charge used.
+ *
+ * `null` when the snapshot cannot be split honestly (a percentage part larger than the stored
+ * fee means the columns disagree); the caller then shows the fee as one line.
+ */
+export function splitPlatformFee(order: {
+  subtotalPaise: number;
+  discountPaise: number;
+  platformFeePaise: number;
+  platformFeeBpsSnapshot: number;
+}): { percentPaise: number; perTicketPaise: number } | null {
+  const net = order.subtotalPaise - order.discountPaise;
+  if (order.platformFeePaise === 0) return { percentPaise: 0, perTicketPaise: 0 };
+  if (net <= 0 || order.platformFeeBpsSnapshot < 0) return null;
+  const percentPaise = roundHalfUp(net * order.platformFeeBpsSnapshot, 10_000);
+  const perTicketPaise = order.platformFeePaise - percentPaise;
+  if (perTicketPaise < 0) return null;
+  return { percentPaise, perTicketPaise };
+}
+
 export function organizerNetPaise(order: {
   totalPaise: number;
   platformFeePaise: number;

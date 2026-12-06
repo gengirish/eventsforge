@@ -179,3 +179,41 @@ describe("OrderMoneyCard — a refunded order was still paid (pre-existing bug, 
     expect(html).toContain("₹500.00 has been refunded");
   });
 });
+
+describe("OrderMoneyCard — the platform fee shows its two parts (QA D9)", () => {
+  // EF-2DNQ9S / ST-4C2UH8: 5 tickets × ₹5 = ₹25, 200 bps, flat ₹3 per paid ticket, buyer bears.
+  const gatewayOrder = () =>
+    order("PAID", "GATEWAY", {
+      subtotalPaise: 2_500,
+      platformFeePaise: 1_550,
+      gatewayFeePaise: 95,
+      totalPaise: 4_050,
+      platformFeeBpsSnapshot: 200,
+    });
+
+  it("before: the whole ₹15.50 sat beside '2.00%'; after: ₹0.50 at 2% plus ₹15.00 per-ticket", () => {
+    const html = render(gatewayOrder());
+    expect(html).toMatch(/Platform fee \(2\.00%\).*?\+₹0\.50/);
+    expect(html).toMatch(/Per-ticket fee.*?\+₹15\.00/);
+    expect(html).not.toMatch(/Platform fee \(2\.00%\)<\/dt><dd[^>]*>\+₹15\.50/);
+  });
+
+  it("changes no number: the buyer total and the organizer net are what they were", () => {
+    const html = render(gatewayOrder());
+    expect(html).toContain("₹40.50");
+    expect(html).toContain("₹24.05");
+  });
+
+  it("a fee with no per-ticket part stays one line", () => {
+    const html = render(
+      order("PAID", "GATEWAY", {
+        subtotalPaise: 10_000,
+        platformFeePaise: 300,
+        totalPaise: 10_300,
+        platformFeeBpsSnapshot: 300,
+      })
+    );
+    expect(html).toContain("Platform fee (3.00%)");
+    expect(html).not.toContain("Per-ticket fee");
+  });
+});
