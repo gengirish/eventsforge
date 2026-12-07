@@ -7,6 +7,8 @@ import {
   GATEWAY_RETIRED_CODE,
   GATEWAY_RETIRED_MESSAGE,
   GATEWAY_RETIRED_PUBLISH_MESSAGE,
+  UNPUBLISH_HAS_TICKETS_CODE,
+  unpublishHasTicketsMessage,
   eventUpdateSchema,
   firstIssueMessage,
   nullable,
@@ -24,6 +26,7 @@ import {
   onEventScheduleChanged,
   scheduleWhatsAppDispatch,
 } from "@/lib/whatsapp-outbox";
+import { revalidatePublicPaths } from "@/lib/revalidate-public";
 
 /**
  * GET    /api/events/[id]  — one event with its tiers. MANAGER+.
@@ -141,6 +144,33 @@ export const PATCH = withApiErrors(
         { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_PUBLISH_MESSAGE },
         { status: 409 }
       );
+    }
+
+    // Unpublishing removes /e/[slug] (the public loader serves only PUBLISHED/COMPLETED) while
+    // every ticket stays valid, so an event with holders needs an explicit acknowledgement.
+    // The count is a read before the write and can race a concurrent sale; the loss is an
+    // unacknowledged unpublish, not money, so no lock is taken.
+    // "Listed" is PUBLISHED *or* COMPLETED — the two statuses the public loader serves
+    // (src/components/public/data.ts). Guarding only PUBLISHED let PUBLISHED -> COMPLETED ->
+    // DRAFT remove the page in two unguarded steps (review finding, 06/12/2026).
+    if (
+      (current.status === "PUBLISHED" || current.status === "COMPLETED") &&
+      nextStatus === "DRAFT" &&
+      input.acknowledgeIssuedTickets !== true
+    ) {
+      const issued = await prisma.ticket.count({
+        where: { eventId: current.id, orgId: session.orgId, status: "ISSUED" },
+      });
+      if (issued > 0) {
+        return NextResponse.json<ApiResponse<never>>(
+          {
+            success: false,
+            code: UNPUBLISH_HAS_TICKETS_CODE,
+            error: unpublishHasTicketsMessage(issued),
+          },
+          { status: 409 }
+        );
+      }
     }
 
     if (nextStatus === "PUBLISHED" && current.status !== "PUBLISHED") {
@@ -271,6 +301,7 @@ export const PATCH = withApiErrors(
           longitude: input.longitude,
           paymentMode: input.paymentMode,
           transfersEnabled: input.transfersEnabled,
+          hiddenFromPublic: input.hiddenFromPublic,
           attendeeGroupUrl: nullable(input.attendeeGroupUrl),
           // `null` clears the deadline; `undefined` leaves it alone. Recomputed above rather
           // than passed straight through, because the check needs the merged value.
@@ -284,6 +315,7 @@ export const PATCH = withApiErrors(
         },
         include: {
           ticketTypes: { orderBy: TIER_ORDER_BY },
+          org: { select: { slug: true } },
         },
       });
 
@@ -307,6 +339,13 @@ export const PATCH = withApiErrors(
           change: scheduleChange,
         });
         scheduleWhatsAppDispatch(`event ${event.id} rescheduled`);
+      }
+
+      // QA D9: hiding or listing an event changes what `/` and the org page list, so refresh
+      // them now rather than after their five-minute ISR window. Never throws.
+      if (input.hiddenFromPublic !== undefined) {
+        const orgSlug = event.org?.slug;
+        revalidatePublicPaths(["/", `/e/${event.slug}`, ...(orgSlug ? [`/o/${orgSlug}`] : [])]);
       }
 
       return apiOk<EventDto>(toEventDto(event));

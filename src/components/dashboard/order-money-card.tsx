@@ -1,4 +1,4 @@
-import { organizerNetPaise } from "@/lib/checkout";
+import { PAYMENT_ESCALATION_PREFIX, organizerNetPaise, splitPlatformFee } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
 import type { OrderDetail } from "@/components/dashboard/data";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +24,35 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
  * paid" from "what reaches you" makes the difference legible instead: under ORGANIZER bearing
  * the fee simply does not appear in the first block.
  */
+
+/** Statuses under which the buyer's money reached the organizer (or us, on the gateway rail). */
+export function moneyReceived(status: OrderDetail["status"]): boolean {
+  return status === "PAID" || status === "PARTIALLY_REFUNDED" || status === "REFUNDED";
+}
+
+/**
+ * What to say about an order whose status is not a "received" one. Two shapes look unpaid by
+ * status but are not "nothing reached you", and saying so would be the same false certainty as
+ * the original D2 bug, in the other direction (review finding, 06/12/2026):
+ *
+ *  - **An escalated payment.** `escalateUnfulfillablePayment()` records a payment that arrived
+ *    but could not become tickets (the seats were gone), leaves the order PENDING (or FAILED /
+ *    CANCELLED for a late capture) and queues a full refund. Its marker is `deliveryError`
+ *    starting with `PAYMENT_ESCALATION_PREFIX`.
+ *  - **A UPI claim awaiting verification.** The buyer says they paid; only the organizer's bank
+ *    app can say whether they did. A claim is not a payment, so the card asserts neither.
+ */
+function notReceivedLine(order: OrderDetail): string {
+  if (order.deliveryError?.startsWith(PAYMENT_ESCALATION_PREFIX)) {
+    return "A payment for this order was received, but tickets could not be issued — the seats were no longer available. A full refund has been queued; see Refunds below.";
+  }
+  if (order.status === "PENDING" && order.paymentClaimedAt) {
+    return "The buyer says they have paid. Nothing is confirmed until you check your bank or UPI app and verify the payment.";
+  }
+  return order.status === "PENDING"
+    ? "Not paid yet — nothing has reached you."
+    : "This order was not paid — nothing has reached you.";
+}
 
 /** A `<dl>` row. `sign` is display only — the arithmetic is done by `organizerNetPaise()`. */
 function Line({
@@ -64,7 +93,15 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
   // The connected rail: the buyer paid the organizer's own Razorpay account. Like direct UPI,
   // nothing passes through IntelliForge, so there is no platform fee, no net owed and no payout.
   const isConnected = order.paymentMode === "RAZORPAY_CONNECT";
-  const settled = order.status === "PAID";
+  /*
+   * Did money actually arrive? A refund does not un-pay an order: `REFUNDED` and
+   * `PARTIALLY_REFUNDED` are orders that were paid and then (partly) paid back, so the money
+   * did reach the organizer — the refunded part is shown as its own line. This used to be
+   * `status === "PAID"`, which told the organizer a refunded gateway order had "not settled",
+   * and the direct-UPI / connected branches did not consult it at all — so a PENDING ₹2,000
+   * UPI order claimed "the full ₹2,000.00 reached your account directly" (QA D2, 05/12/2026).
+   */
+  const received = moneyReceived(order.status);
 
   const net = organizerNetPaise({
     totalPaise: order.totalPaise,
@@ -75,6 +112,12 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
   });
 
   const ratePart = `${(order.platformFeeBpsSnapshot / 100).toFixed(2)}%`;
+  /*
+   * QA D9: the whole fee used to sit beside the percentage alone — "Platform fee (2.00%) ₹15.50"
+   * on a ₹25 cart reads as 62%. It was ₹0.50 at 2% plus a flat ₹3 per paid ticket. Shown as its
+   * two parts whenever the stored columns split cleanly; one line otherwise.
+   */
+  const feeParts = splitPlatformFee(order);
 
   return (
     <Card>
@@ -82,7 +125,7 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
         <CardTitle>Money</CardTitle>
         <CardDescription>
           {isConnected ? (
-            "This order was paid on the “Your Razorpay account” rail. No platform fee applies to it."
+            "This order is on the “Your Razorpay account” rail. No platform fee applies to it."
           ) : (
             <>
               Priced at {ratePart} plus any flat per-ticket component, the rate stored on this
@@ -103,16 +146,33 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
             {/* Only under BUYER bearing is the fee part of what the buyer was charged. Under
                 ORGANIZER it is absent here by design and appears only in the block below. */}
             {buyerBears && order.platformFeePaise > 0 ? (
-              <Line label={`Platform fee (${ratePart})`} paise={order.platformFeePaise} sign="+" />
+              feeParts && feeParts.perTicketPaise > 0 ? (
+                <>
+                  <Line label={`Platform fee (${ratePart})`} paise={feeParts.percentPaise} sign="+" />
+                  <Line label="Per-ticket fee" paise={feeParts.perTicketPaise} sign="+" />
+                </>
+              ) : (
+                <Line label={`Platform fee (${ratePart})`} paise={order.platformFeePaise} sign="+" />
+              )
             ) : null}
-            <Line label={settled ? "Buyer paid" : "Buyer owes"} paise={order.totalPaise} strong />
+            <Line
+              label={received ? "Buyer paid" : order.status === "PENDING" ? "Buyer owes" : "Order total"}
+              paise={order.totalPaise}
+              strong
+            />
           </dl>
         </div>
 
         <div>
           <p className="label-caps mb-1 text-[var(--ink-faint)]">What reaches you</p>
 
-          {isConnected ? (
+          {!received ? (
+            /*
+              Checked before the rail, on purpose: no rail may describe money arriving on an
+              order that was never paid. "Nothing has reached you" is true on all three.
+            */
+            <p className="py-1 text-sm text-[var(--ink-muted)]">{notReceivedLine(order)}</p>
+          ) : isConnected ? (
             <div className="space-y-2 py-1">
               <p className="text-sm text-[var(--ink-muted)]">
                 Paid directly to your Razorpay account. This money never passed through
@@ -160,10 +220,6 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
                 </p>
               ) : null}
             </div>
-          ) : !settled ? (
-            <p className="py-1 text-sm text-[var(--ink-muted)]">
-              Nothing has settled — this order is not paid.
-            </p>
           ) : (
             <dl className="divide-y divide-[var(--line)]">
               <Line label="Buyer paid" paise={order.totalPaise} muted />

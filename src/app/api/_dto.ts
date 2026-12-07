@@ -277,6 +277,8 @@ export type EventListItemDto = {
    * at checkout — this is the *live* setting, not any particular order's history.
    */
   paymentMode: PaymentMode;
+  /** `Event.hiddenFromPublic`: unlisted from `/` and the org page; `/e/<slug>` still sells. */
+  hiddenFromPublic: boolean;
 };
 
 export type EventDto = EventListItemDto & {
@@ -327,6 +329,7 @@ export function toEventListItemDto(
     tierCount: event._count?.ticketTypes ?? 0,
     createdAt: iso(event.createdAt),
     paymentMode: event.paymentMode,
+    hiddenFromPublic: event.hiddenFromPublic,
   };
 }
 
@@ -952,3 +955,6 @@ export type InviteDto = {
   deliveryError: string | null;
   recipients: string[];
 };
+
+/** `PUT /api/org/slug` (QA D10). `changed` is false when the slug submitted was already current. */
+export type OrgSlugDto = { slug: string; previousSlug: string; changed: boolean };

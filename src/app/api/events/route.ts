@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import {
   GATEWAY_RETIRED_CODE,
   GATEWAY_RETIRED_MESSAGE,
-  eventCreateSchema,
+  eventCreateSchemaAt,
   eventListQuerySchema,
   firstIssueMessage,
   nullable,
@@ -70,7 +70,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   const session = await requireRole("MANAGER");
 
   const raw = await req.json().catch(() => null);
-  const parsed = eventCreateSchema.safeParse(raw);
+  const parsed = eventCreateSchemaAt(new Date()).safeParse(raw);
   if (!parsed.success) {
     return apiError(firstIssueMessage(parsed.error), 400);
   }

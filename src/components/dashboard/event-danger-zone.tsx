@@ -1,11 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/components/api-client";
-import { formatDateTime } from "@/components/format";
+import { formatDateTime, formatPaise } from "@/components/format";
 import { FormError } from "@/components/dashboard/form-parts";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -64,10 +65,13 @@ export function EventDangerZone({
   event,
   orderCount,
   ticketCount,
+  refundsPending,
 }: {
   event: EventDto;
   orderCount: number;
   ticketCount: number;
+  /** Paid orders with no refund started for the full amount (`loadEventSeatStats`). */
+  refundsPending?: { count: number; outstandingPaise: number };
 }) {
   const router = useRouter();
   const [confirming, setConfirming] = useState<"cancel" | "delete" | null>(null);
@@ -285,6 +289,19 @@ export function EventDangerZone({
                   this only if the event is really not happening. Nobody is emailed and nothing is
                   refunded.
                 </DialogDescription>
+                {refundsPending && refundsPending.count > 0 ? (
+                  <p className="text-sm font-medium" role="note">
+                    {refundsPending.count} paid order{refundsPending.count === 1 ? "" : "s"} ·{" "}
+                    {formatPaise(refundsPending.outstandingPaise)} not yet refunded — refunds are
+                    not automatic.{" "}
+                    <Link
+                      href={`/dashboard/orders?eventId=${event.id}&refund=outstanding`}
+                      className="underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+                    >
+                      View these orders
+                    </Link>
+                  </p>
+                ) : null}
               </DialogHeader>
 
               <DialogFooter>

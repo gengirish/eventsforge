@@ -5,18 +5,25 @@ import {
   loadOfflineRefundState,
   loadOrder,
   loadOrderRegistrationAnswers,
+  loadOrderVerificationHistory,
 } from "@/components/dashboard/data";
 import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { WhatsAppPanel } from "@/components/dashboard/whatsapp-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
+import { isAwaitingStale } from "@/lib/order-staleness";
 import { OrderMoneyCard } from "@/components/dashboard/order-money-card";
 import { UpiVerifyPanel } from "@/components/dashboard/upi-verify-panel";
 import { RegistrationAnswersCard } from "@/components/dashboard/registration-answers";
 import {
+  LiveOrderPaidAt,
+  LiveOrderStatusBadge,
+  OrderLiveProvider,
+  OrderRefreshNote,
+} from "@/components/dashboard/order-live-state";
+import {
   NoAccessPanel,
-  OrderStatusBadge,
   PageHeader,
   ROLE_LABELS,
   TicketStatusBadge,
@@ -82,15 +89,23 @@ export default async function OrderDetailPage({ params }: Props) {
   // enforces the identical floor.
   const offlineRefunds = isOwner ? await loadOfflineRefundState(state.session, id) : {};
   const answersState = await loadOrderRegistrationAnswers(state.session, id);
+  const verificationHistory = await loadOrderVerificationHistory(state.session, id);
 
   return (
+    <OrderLiveProvider>
     <div className="space-y-6">
       <PageHeader
         title={`Order ${order.reference}`}
         description={order.eventTitle}
         backHref="/dashboard/orders"
         backLabel="Orders"
-        action={<OrderStatusBadge status={order.status} />}
+        action={
+          <LiveOrderStatusBadge
+            status={order.status}
+            paidAt={order.paidAt}
+            awaitingStale={isAwaitingStale(order, new Date())}
+          />
+        }
       />
 
       <Card>
@@ -115,7 +130,9 @@ export default async function OrderDetailPage({ params }: Props) {
             </div>
             <div>
               <dt className="text-[var(--ink-muted)]">Paid</dt>
-              <dd>{order.paidAt ? formatDateTime(order.paidAt, IST) : "Not paid"}</dd>
+              <dd>
+                <LiveOrderPaidAt status={order.status} paidAt={order.paidAt} timeZone={IST} />
+              </dd>
             </div>
             <div>
               <dt className="text-[var(--ink-muted)]">Total</dt>
@@ -127,12 +144,13 @@ export default async function OrderDetailPage({ params }: Props) {
 
       <OrderMoneyCard order={order} />
 
-      <UpiVerifyPanel order={order} />
+      <UpiVerifyPanel order={order} history={verificationHistory} />
 
       <Card>
         <CardHeader>
           <CardTitle>Attendees</CardTitle>
         </CardHeader>
+        <OrderRefreshNote what="tickets" />
         <CardContent className="px-0">
           <div className="overflow-x-auto">
             <Table>
@@ -187,5 +205,6 @@ export default async function OrderDetailPage({ params }: Props) {
 
       <RefundPanel order={order} isOwner={isOwner} offlineRefunds={offlineRefunds} />
     </div>
+    </OrderLiveProvider>
   );
 }

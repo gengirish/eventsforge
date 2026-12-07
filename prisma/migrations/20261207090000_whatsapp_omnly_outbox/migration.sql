@@ -1,8 +1,8 @@
--- WhatsApp notifications via Omnly — the outbox, consent timestamps and receipt audit.
+-- WhatsApp notifications via Omnly -- the outbox, consent timestamps and receipt audit.
 --
 -- GENERATED, NOT APPLIED. Body produced by `prisma migrate diff` against a throwaway local database;
 -- the raw-SQL section at the end is hand-written (Prisma cannot express CHECKs). Apply with
--- `prisma migrate deploy` yourself — nothing in this change has touched staging or production.
+-- `prisma migrate deploy` yourself -- nothing in this change has touched staging or production.
 --
 -- Additive except for ONE data statement, in the consent section below: a NotificationPreference
 -- row claiming WhatsApp consent with no timestamp is set back to false. Nothing in the codebase has
@@ -10,8 +10,8 @@
 --
 -- Extends the existing NotificationLog rather than adding a second log, because CLAUDE.md makes
 -- `notify()` and that table the single record of everything outbound. Mapping from the brief:
---   provider_log_id → "providerMessageId"   last_error → "error"   to_e164 → "toPhone"
---   status "sending" → 'PENDING' (same meaning: claimed before the provider call)
+--   provider_log_id -> "providerMessageId"   last_error -> "error"   to_e164 -> "toPhone"
+--   status "sending" -> 'PENDING' (same meaning: claimed before the provider call)
 
 -- CreateEnum
 CREATE TYPE "NotificationRecipientRole" AS ENUM ('ATTENDEE', 'ORGANIZER');
@@ -103,9 +103,9 @@ ALTER TABLE "NotificationEvent" ADD CONSTRAINT "NotificationEvent_orgId_fkey" FO
 ALTER TABLE "NotificationEvent" ADD CONSTRAINT "NotificationEvent_notificationId_fkey" FOREIGN KEY ("notificationId") REFERENCES "NotificationLog"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 
--- ─────────────────────────────────────────────────────────────────────────────────────────────
+-- ---------------------------------------------------------------------------------------------
 -- Hand-written: data guard and CHECK constraints
--- ─────────────────────────────────────────────────────────────────────────────────────────────
+-- ---------------------------------------------------------------------------------------------
 
 -- Consent and its timestamp travel together, as with NotificationPreference_marketing_consent_dated.
 -- An undated consent cannot answer "when did they agree?", which is the whole of what makes it
@@ -132,6 +132,6 @@ ALTER TABLE "NotificationLog" ADD CONSTRAINT "NotificationLog_queued_is_schedule
 ALTER TABLE "NotificationLog" ADD CONSTRAINT "NotificationLog_attempts_nonnegative"
   CHECK ("attempts" >= 0);
 
--- Handed straight to a provider as a recipient, so only E.164 (+, then 8–15 digits, no leading 0).
+-- Handed straight to a provider as a recipient, so only E.164 (+, then 8-15 digits, no leading 0).
 ALTER TABLE "Organization" ADD CONSTRAINT "Organization_notification_phone_e164"
   CHECK ("notificationPhone" IS NULL OR "notificationPhone" ~ '^\+[1-9][0-9]{7,14}$');

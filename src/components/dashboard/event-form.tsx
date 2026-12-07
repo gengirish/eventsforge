@@ -1,5 +1,7 @@
 "use client";
 
+import { useUnsavedChangesGuard } from "@/components/dashboard/unsaved-changes";
+import { DateEcho } from "@/components/dashboard/date-echo";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -112,6 +114,9 @@ export function EventForm({
   const router = useRouter();
   const [draft, setDraft] = useState<Draft>(() => draftFrom(event));
   const [pending, setPending] = useState(false);
+  // The last saved (or opened) state; a successful save moves it, so the guard goes quiet.
+  const [baseline, setBaseline] = useState(() => JSON.stringify(draftFrom(event)));
+  useUnsavedChangesGuard(!pending && JSON.stringify(draft) !== baseline);
   /**
    * True while banner bytes are in flight — gates Save so the form cannot persist the previous
    * URL a moment before the upload overwrites `draft` with the new one. See `ImageUploadField`.
@@ -213,6 +218,7 @@ export function EventForm({
     }
 
     setPending(false);
+    setBaseline(JSON.stringify(draft));
     toast.success("Event saved");
     router.refresh();
   }
@@ -410,6 +416,7 @@ export function EventForm({
                 onChange={(e) => set("startsAt", e.target.value)}
                 disabled={pending}
               />
+              <DateEcho value={draft.startsAt} />
             </Field>
 
             <Field
@@ -426,6 +433,7 @@ export function EventForm({
                 onChange={(e) => set("endsAt", e.target.value)}
                 disabled={pending}
               />
+              <DateEcho value={draft.endsAt} />
             </Field>
           </div>
 
@@ -442,6 +450,7 @@ export function EventForm({
               onChange={(e) => set("registrationClosesAt", e.target.value)}
               disabled={pending}
             />
+            <DateEcho value={draft.registrationClosesAt} />
           </Field>
 
           {/*

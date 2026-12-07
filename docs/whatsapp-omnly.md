@@ -129,7 +129,7 @@ No surface ever renders a stored payload, because a payload carries a ticket's b
 | Receipts and replies | `src/lib/whatsapp-receipts.ts`, `src/app/api/webhooks/omnly/{status,inbound,_receive}` |
 | Dashboard | `src/lib/whatsapp-{status,dashboard}.ts`, `src/components/dashboard/whatsapp-*.tsx`, `notification-filters.tsx`, `/dashboard/notifications` |
 | Routes | `api/orders/[id]/whatsapp`, `api/admin/notifications`, `api/cron/dispatch-notifications` |
-| Schema | migrations `20261206090000_whatsapp_omnly_outbox`, `20261206150000_order_whatsapp_consent` |
+| Schema | migrations `20261207090000_whatsapp_omnly_outbox`, `20261207100000_order_whatsapp_consent` |
 
 ---
 
@@ -430,7 +430,7 @@ Each step is done by hand, in this order. **Nothing here has been deployed or ap
    - Leave `WHATSAPP_NOTIFICATIONS_ENABLED=false` and `WHATSAPP_INBOUND_ENABLED=false` for now.
 3. **Migrations applied**, against production, in order:
    ```bash
-   npx prisma migrate deploy   # applies 20261206090000_whatsapp_omnly_outbox, 20261206150000_order_whatsapp_consent
+   npx prisma migrate deploy   # applies 20261207090000_whatsapp_omnly_outbox, 20261207100000_order_whatsapp_consent
    node --env-file=.env.local scripts/verify-constraints.mjs
    ```
    Then merge and deploy the branch. **The migrations must land before the code**, because the new

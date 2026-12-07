@@ -1,4 +1,4 @@
-{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/orders-pager.tsx, src/lib/pagination.ts, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/app/api/orders/export/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/lib/whatsapp-forward.ts */}
+{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/orders-pager.tsx, src/lib/pagination.ts, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/app/api/orders/export/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/lib/whatsapp-forward.ts, src/components/dashboard/data.ts */}
 
 The orders page is the money view. Most of it is self-explanatory; three parts are not.
 
@@ -53,6 +53,8 @@ since page 3 of 50 is not page 3 of 200.
 
 A page number past the end of the results shows the last page rather than an empty table, so an
 old bookmark still lands somewhere useful.
+
+The **Not yet refunded** filter shows paid and partly refunded orders on which no refund has been started for the full amount — the list to work through after cancelling an event. An order drops out as soon as you start its refund, so check each refund through to the end on the order itself.
 
 A delivery filter implies **Paid**, since an unpaid order has no ticket email. Where an order has
 both a failure and a success, "failed" wins — matching what the table shows.

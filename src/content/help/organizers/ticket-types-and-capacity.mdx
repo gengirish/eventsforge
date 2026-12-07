@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx, src/lib/plan-limits.ts */}
+{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx, src/lib/plan-limits.ts, src/lib/plans.ts, src/app/dashboard/billing/page.tsx */}
 
 A ticket type is a thing someone can buy: a price, a capacity, and the rules around both.
 
@@ -136,7 +136,11 @@ An organization on the Free plan can sell up to <Num>100</Num> seats per event, 
 its ticket types — an archived type still counts the tickets it already sold. Adding a type, raising a
 capacity or restoring an archived type past that is refused with the reason. Lowering a capacity is
 always allowed, so an event that was larger before your organization moved to the Free plan keeps
-selling and stays editable. To raise the limit, ask IntelliForge to move you to a larger plan.
+selling and stays editable. **Billing** lists any such event under **Seats per event** as
+**Grandfathered**, so the plan and the event never seem to disagree. Unpublishing one is a
+one-way step on the Free plan: it can only be published again once its capacity is within the
+limit. To raise the limit, ask
+IntelliForge to move you to a larger plan.
 
 ## What "unlimited" really means
 

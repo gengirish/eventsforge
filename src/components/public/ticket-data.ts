@@ -26,6 +26,14 @@ async function db() {
   return prisma;
 }
 
+/**
+ * Mirrors the public loader's filter in `src/components/public/data.ts` (`status: { in:
+ * ["PUBLISHED", "COMPLETED"] }`): only those statuses have a public `/e/[slug]` page.
+ */
+export function isEventListed(status: string): boolean {
+  return status === "PUBLISHED" || status === "COMPLETED";
+}
+
 export type WalletTicket = {
   id: string;
   code: string;
@@ -52,6 +60,8 @@ export type WalletTicket = {
     latitude: number | null;
     longitude: number | null;
     cancelled: boolean;
+    /** Whether `/e/[slug]` resolves — see `isEventListed`. False means a link there would 404. */
+    listed: boolean;
     /** `Event.transfersEnabled`. False hides the hand-over offer — see `transferDisabledReason`. */
     transfersEnabled: boolean;
     /** `Event.attendeeGroupUrl`. Ticket holders only, like `onlineUrl`, and withheld the same way
@@ -145,6 +155,7 @@ export const loadWalletTicket = cache(async (token: string): Promise<WalletTicke
       // A cancelled event still shows the ticket — the holder needs to see what happened to
       // it, and hiding it would look like the ticket vanished.
       cancelled: row.event.status === "CANCELLED",
+      listed: isEventListed(row.event.status),
       transfersEnabled: row.event.transfersEnabled,
       // Same rule as `onlineUrl` above: a refunded or voided ticket must not keep working as a
       // way into the attendees' group.

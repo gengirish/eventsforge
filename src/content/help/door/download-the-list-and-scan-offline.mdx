@@ -1,4 +1,4 @@
-{/* Sources: src/components/scan/scanner-screen.tsx, src/components/scan/use-checkin-queue.ts, src/lib/scanner-store.ts, src/app/api/events/[id]/manifest/route.ts, public/sw.js */}
+{/* Sources: src/components/scan/scanner-screen.tsx, src/components/scan/use-checkin-queue.ts, src/components/scan/checkin-sync.ts, src/lib/scanner-store.ts, src/app/api/events/[id]/manifest/route.ts, public/sw.js */}
 
 Venues have bad signal. The scanner is built for that: it downloads the attendee list once and
 then works with no connection at all.
@@ -62,10 +62,19 @@ That ordering is why a scan survives the app being killed mid-request, which is 
 struggling phone does.
 
 The status bar shows **Online / Offline**, how many scans are **waiting to sync**, and how many
-you have served from this phone. When signal returns they go up automatically. You do not have to
-do anything, and you should not close the app while the counter is above zero.
+you have served from this phone. When signal returns they go up automatically, and the phone keeps
+retrying on its own — sooner at first, then every 30 seconds. You do not have to do anything, and
+you should not close the app while the counter is above zero.
 
-## Duplicate scans while offline
+If sending fails, a line under the status bar says so — *"Couldn't sync 3 check-ins — no
+connection. Retrying automatically."* — with the reason, and a **Sync now** button. Tap it once
+the wifi is back if you do not want to wait for the next retry. Nothing is lost while that line is
+showing: the scans are saved on the phone.
+
+## Duplicate scans
+
+A ticket scanned twice on **the same phone** shows amber the second time, with or without signal —
+the phone remembers what it has checked in, and says *"Recorded on this phone"* on the card.
 
 Two phones offline at the same door cannot see each other's check-ins. If the same ticket is
 scanned on both, both show green at the time — and when they sync, the second one is recognised as

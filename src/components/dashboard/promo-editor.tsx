@@ -1,5 +1,6 @@
 "use client";
 
+import { DateEcho } from "@/components/dashboard/date-echo";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, TicketPercent } from "lucide-react";
@@ -376,6 +377,7 @@ function PromoForm({
             onChange={(e) => set("startsAt", e.target.value)}
             disabled={pending}
           />
+          <DateEcho value={draft.startsAt} />
         </Field>
 
         <Field
@@ -391,6 +393,7 @@ function PromoForm({
             onChange={(e) => set("endsAt", e.target.value)}
             disabled={pending}
           />
+          <DateEcho value={draft.endsAt} />
         </Field>
       </div>
 

@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { BadgeCheck } from "lucide-react";
 import { brandStyle } from "@/components/brand";
-import { loadOrgProfile } from "@/components/public/data";
+import { loadOrgProfile, loadRenamedOrgSlug } from "@/components/public/data";
 import { EventGrid } from "@/components/public/event-card";
 import { absoluteUrl } from "@/components/public/model";
 import { OrgMark } from "@/components/public/org-mark";
@@ -42,6 +42,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 async function orgMetadata(orgSlug: string): Promise<Metadata> {
   const profile = await loadOrgProfile(orgSlug);
   if (!profile) {
+    // A renamed org's old slug redirects; `metadataOrUnavailable` rethrows the redirect.
+    const renamed = await loadRenamedOrgSlug(orgSlug);
+    if (renamed) permanentRedirect(`/o/${renamed}`);
     return { title: "Organizer not found", robots: { index: false, follow: false } };
   }
 
@@ -74,7 +77,13 @@ async function orgMetadata(orgSlug: string): Promise<Metadata> {
 export default async function OrgPage({ params }: Props) {
   const { orgSlug } = await params;
   const profile = await loadOrgProfile(orgSlug);
-  if (!profile) notFound();
+  if (!profile) {
+    // QA D10: an organizer who changed their slug keeps every old link. Permanent (308), so
+    // search engines move the listing to the new address.
+    const renamed = await loadRenamedOrgSlug(orgSlug);
+    if (renamed) permanentRedirect(`/o/${renamed}`);
+    notFound();
+  }
 
   const { org, upcoming, past } = profile;
 

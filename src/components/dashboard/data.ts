@@ -10,19 +10,23 @@ import {
 } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { UPI_REJECTION_PREFIX } from "@/lib/checkout";
 import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
 import { loadBookingWhatsApp, loadNotificationList, type NotificationListItem } from "@/lib/whatsapp-dashboard";
 import type { BookingWhatsApp } from "@/lib/whatsapp-status";
+import { readEnvelope } from "@/lib/checkout";
 import {
+  buildAnswerRows,
   renderAnswers,
   restoreForm,
   toFormFieldDef,
   FormEngineError,
   type FormFieldDef,
   type RenderedAnswer,
+  type StoredAnswer,
 } from "@/lib/registration-forms";
 import {
   toEventDto,
@@ -124,11 +128,14 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
   };
 });
 
+/** The events list reads this many, most recent start first; the page says so when it is hit. */
+export const EVENT_LIST_LIMIT = 100;
+
 export async function loadEvents(session: Session): Promise<EventListItemDto[]> {
   const events = await prisma.event.findMany({
     where: { orgId: session.orgId },
     orderBy: [{ startsAt: "desc" }],
-    take: 100,
+    take: EVENT_LIST_LIMIT,
     include: { _count: { select: { ticketTypes: true } } },
   });
   return events.map(toEventListItemDto);
@@ -387,21 +394,126 @@ export async function loadEventFields(
   return { fields: fields.map(toFormFieldDef), answerCounts, semantics, optionLimits };
 }
 
-/** Seats sold across a event's tiers, for the list view. */
-export async function loadSeatCounts(
-  session: Session
-): Promise<Map<string, { sold: number; total: number }>> {
-  const rows = await prisma.ticketType.groupBy({
-    by: ["eventId"],
-    where: { event: { orgId: session.orgId }, archivedAt: null },
-    _sum: { quantitySold: true, quantityTotal: true },
+/**
+ * Orders that are paid for and on which **no refund has been started** for the full amount.
+ *
+ * Precisely that, and not "money still owed back": `Order.refundedPaise` is raised when a refund
+ * is *queued* (in the transaction that voids the tickets), not when money moves, and is not
+ * lowered if a gateway refund later fails. So a queued-but-undrained refund, a FAILED one and an
+ * offline (direct-UPI) refund the organizer has not yet paid by hand all drop out of this set —
+ * each is tracked on its order's Refunds card instead. The UI labels say "not yet refunded" /
+ * "refunds not started" for that reason (review finding, 06/12/2026).
+ *
+ * A partial refund moves an order to
+ * `PARTIALLY_REFUNDED` (`src/lib/refunds.ts`), so `status = PAID` alone would silently drop
+ * exactly the orders that still owe somebody money. A fully refunded one is `REFUNDED` with
+ * `refundedPaise = totalPaise` and fails the second conjunct either way.
+ *
+ * Built lazily because `prisma.order.fields` is a field reference (Prisma 6): the comparison
+ * stays in Postgres rather than being filtered in JS.
+ */
+export function refundOutstandingWhere(): Prisma.OrderWhereInput {
+  return {
+    status: { in: ["PAID", "PARTIALLY_REFUNDED"] },
+    refundedPaise: { lt: prisma.order.fields.totalPaise },
+  };
+}
+
+export type EventSeatStats = {
+  /** SUM(quantitySold) over every tier, **archived ones included** — they sold real seats. */
+  sold: number;
+  /** SUM(quantityTotal) over live (non-archived) tiers only. */
+  total: number;
+  /** Paid orders with no refund started for the full amount, and that unrefunded sum (paise). */
+  refundsPending: { count: number; outstandingPaise: number };
+};
+
+/**
+ * Seats per tier that sit in ACTIVE holds already past `expiresAt` — still counted in
+ * `quantityHeld`, but no longer a live checkout. Read only: see the event page for why these
+ * are displayed rather than released from a dashboard GET (an expired hold may belong to a UPI
+ * buyer who has paid and is awaiting verification). Org-scoped through the event.
+ */
+export async function loadExpiredHeldByTier(
+  orgId: string,
+  eventId: string
+): Promise<Record<string, number>> {
+  const rows = await prisma.holdItem.groupBy({
+    by: ["ticketTypeId"],
+    where: {
+      hold: {
+        eventId,
+        status: "ACTIVE",
+        expiresAt: { lt: new Date() },
+        event: { orgId },
+      },
+    },
+    _sum: { quantity: true },
   });
-  return new Map(
-    rows.map((r) => [
-      r.eventId,
-      { sold: r._sum.quantitySold ?? 0, total: r._sum.quantityTotal ?? 0 },
-    ])
-  );
+  const out: Record<string, number> = {};
+  for (const r of rows) {
+    const qty = r._sum.quantity ?? 0;
+    if (qty > 0) out[r.ticketTypeId] = qty;
+  }
+  return out;
+}
+
+/**
+ * The one definition of per-event seat and refund numbers, used by the events list **and** the
+ * event detail page. They used to disagree: the list grouped only non-archived tiers, so a tier
+ * that sold seats and was then archived vanished and a cancelled event with two paid orders read
+ * "0 / 0 seats sold". Counters are read, never written.
+ *
+ * Scoped by `orgId` explicitly (never from the request); `eventIds` narrows further.
+ */
+export async function loadEventSeatStats(
+  orgId: string,
+  eventIds?: string[]
+): Promise<Map<string, EventSeatStats>> {
+  const out = new Map<string, EventSeatStats>();
+  if (eventIds && eventIds.length === 0) return out;
+  const eventScope = eventIds ? { eventId: { in: eventIds } } : {};
+  const get = (id: string) => {
+    let v = out.get(id);
+    if (!v) {
+      v = { sold: 0, total: 0, refundsPending: { count: 0, outstandingPaise: 0 } };
+      out.set(id, v);
+    }
+    return v;
+  };
+
+  const [soldRows, totalRows, refundRows] = await Promise.all([
+    prisma.ticketType.groupBy({
+      by: ["eventId"],
+      where: { event: { orgId }, ...eventScope },
+      _sum: { quantitySold: true },
+    }),
+    prisma.ticketType.groupBy({
+      by: ["eventId"],
+      where: { event: { orgId }, archivedAt: null, ...eventScope },
+      _sum: { quantityTotal: true },
+    }),
+    prisma.order.groupBy({
+      by: ["eventId"],
+      where: { orgId, ...eventScope, ...refundOutstandingWhere() },
+      _count: { _all: true },
+      _sum: { totalPaise: true, refundedPaise: true },
+    }),
+  ]);
+  for (const r of soldRows) get(r.eventId).sold = r._sum.quantitySold ?? 0;
+  for (const r of totalRows) get(r.eventId).total = r._sum.quantityTotal ?? 0;
+  for (const r of refundRows) {
+    get(r.eventId).refundsPending = {
+      count: r._count._all,
+      outstandingPaise: (r._sum.totalPaise ?? 0) - (r._sum.refundedPaise ?? 0),
+    };
+  }
+  return out;
+}
+
+/** Per-event stats for the list view — see `loadEventSeatStats()`. */
+export async function loadSeatCounts(session: Session): Promise<Map<string, EventSeatStats>> {
+  return loadEventSeatStats(session.orgId);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -621,6 +733,8 @@ export async function loadOrders(
      * `@@index([orgId, status, paymentClaimedAt])` this queue reads through — the organizer
      * works the backlog in the order the buyers have been waiting, not newest-first. */
     awaitingPayment?: boolean;
+    /** `?refund=outstanding` — paid orders not yet fully refunded. */
+    refundOutstanding?: boolean;
     /** 1-based, clamped against the real match count — see the note above. */
     page?: number;
     pageSize?: number;
@@ -637,6 +751,10 @@ export async function loadOrders(
     // email, and letting PENDING rows match "Never sent" would bury the real failures.
     ...(opts?.delivery ? { status: "PAID" as const, ...deliveryWhere(opts.delivery) } : {}),
     ...(opts?.awaitingPayment ? AWAITING_PAYMENT_WHERE : {}),
+    // Intersects with every filter above rather than replacing its `status`: under `AND`, a
+    // `status=PENDING&refund=outstanding` URL matches nothing (true — a pending order owes no
+    // refund) instead of silently dropping the status the organizer picked.
+    ...(opts?.refundOutstanding ? { AND: [refundOutstandingWhere()] } : {}),
     ...(q
       ? {
           OR: [
@@ -876,6 +994,104 @@ export async function loadOfflineRefundState(
   return out;
 }
 
+/** One organizer decision on a UPI claim, as the verification panel lists it. */
+export type OrderVerificationHistoryEntry = {
+  action: "VERIFIED" | "REJECTED";
+  /** ISO instant. */
+  at: string;
+  /** Display name or email, snapshotted when the decision was made. */
+  actor: string;
+  note: string | null;
+  /** The reference at the time. A reject clears `Order.upiUtr`, so this is where it survives. */
+  utr: string | null;
+};
+
+/** Shape `rejectUpiClaim()` wrote into `Order.verificationNote` before the history table existed. */
+const LEGACY_REJECTION = new RegExp(
+  String.raw`^${UPI_REJECTION_PREFIX} at (\S+) by (\S+?)(?: \(utr (\S+?)\))?(?:: ([\s\S]*))?$`
+);
+
+/**
+ * The verify / reject history of one order, oldest first.
+ *
+ * Org-scoped by `orgId: session.orgId` like every read here; a foreign order id yields `[]`.
+ *
+ * **Legacy fallback.** Orders decided before `OrderVerificationEvent` existed carry their only
+ * record in `Order.verifiedAt` / `verificationNote`. With no event rows, one entry is synthesized
+ * from those columns — a `UPI_CLAIM_REJECTED …` note becomes a REJECTED entry with the machine
+ * prefix stripped, anything else with a `verifiedAt` becomes VERIFIED. Once an order has any
+ * event row the columns are ignored, because they only ever hold the last write.
+ */
+export async function loadOrderVerificationHistory(
+  session: Session,
+  orderId: string
+): Promise<OrderVerificationHistoryEntry[]> {
+  const rows = await prisma.orderVerificationEvent.findMany({
+    where: { orderId, orgId: session.orgId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+
+  if (rows.length > 0) {
+    // Rows written before a label could be resolved, or whose Admin has since changed, fall back
+    // to the live Admin row, then to a neutral phrase — never to a raw id.
+    const missing = [...new Set(rows.filter((r) => !r.actorLabel).map((r) => r.adminId))];
+    const admins = missing.length
+      ? await prisma.admin.findMany({
+          where: { id: { in: missing }, orgId: session.orgId },
+          select: { id: true, name: true, email: true },
+        })
+      : [];
+    const byId = new Map(admins.map((a) => [a.id, a.name?.trim() || a.email]));
+    return rows.map((r) => ({
+      action: r.action,
+      at: r.createdAt.toISOString(),
+      actor: r.actorLabel ?? byId.get(r.adminId) ?? "an organizer",
+      note: r.note,
+      utr: r.utr,
+    }));
+  }
+
+  const o = await prisma.order.findFirst({
+    where: { id: orderId, orgId: session.orgId },
+    select: { verifiedAt: true, verifiedByAdminId: true, verificationNote: true },
+  });
+  if (!o) return [];
+
+  const legacy = o.verificationNote ? LEGACY_REJECTION.exec(o.verificationNote) : null;
+  if (!legacy && !o.verifiedAt) return [];
+
+  const adminId = legacy ? legacy[2] : o.verifiedByAdminId;
+  const admin = adminId
+    ? await prisma.admin.findFirst({
+        where: { id: adminId, orgId: session.orgId },
+        select: { name: true, email: true },
+      })
+    : null;
+  const actor = admin ? admin.name?.trim() || admin.email : "an organizer";
+
+  if (legacy) {
+    const parsed = new Date(legacy[1]);
+    return [
+      {
+        action: "REJECTED",
+        at: Number.isNaN(parsed.getTime()) ? new Date(0).toISOString() : parsed.toISOString(),
+        actor,
+        note: legacy[4]?.trim() || null,
+        utr: legacy[3] ?? null,
+      },
+    ];
+  }
+  return [
+    {
+      action: "VERIFIED",
+      at: o.verifiedAt!.toISOString(),
+      actor,
+      note: o.verificationNote?.trim() || null,
+      utr: null,
+    },
+  ];
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Registration answers — the organizer read path `/dashboard/orders/[id]` is missing
 //
@@ -899,7 +1115,23 @@ export type OrderAnswersState =
       /** Keyed by `Ticket.id`. A ticket with no per-ticket answers is simply absent here rather
        * than mapped to `[]`, so the card can skip rendering a heading for it. */
       perTicket: Record<string, RenderedAnswer[]>;
+      /**
+       * `"stored"` — read from `RegistrationAnswer` rows, written when the order was paid.
+       * `"submitted"` — the order has not minted yet, so these are the buyer's validated answers
+       * as they sit in `Order.formSnapshot.checkout`. Tickets do not exist, hence `attendees`
+       * (positional, by seat) instead of a `perTicket` map keyed by ticket id.
+       */
+      source: "stored" | "submitted";
+      attendees: SubmittedAttendeeAnswers[];
     };
+
+export type SubmittedAttendeeAnswers = {
+  /** 1-based seat number, as the card prints it. */
+  seat: number;
+  name: string;
+  tierName: string | null;
+  answers: RenderedAnswer[];
+};
 
 /**
  * One order's registration answers, rendered through its snapshot.
@@ -950,6 +1182,15 @@ export async function loadOrderRegistrationAnswers(
     return { kind: "unreadable", detail };
   }
 
+  // Nothing stored and nothing minted: an order still waiting on payment (or on a human to verify
+  // a UPI claim), cancelled or failed. Its answers exist only in the checkout envelope.
+  if (!hasAnyAnswer && order.tickets.length === 0) {
+    const envelope = readEnvelope(order.formSnapshot);
+    if (envelope) {
+      return renderSubmittedAnswers(session, orderId, snapshot, envelope);
+    }
+  }
+
   const perOrder = renderAnswers(snapshot, order.answers, { scope: "PER_ORDER" });
   const perTicket: Record<string, RenderedAnswer[]> = {};
   for (const t of order.tickets) {
@@ -957,5 +1198,74 @@ export async function loadOrderRegistrationAnswers(
     if (rendered.length > 0) perTicket[t.id] = rendered;
   }
 
-  return { kind: "ready", perOrder, perTicket };
+  return { kind: "ready", perOrder, perTicket, source: "stored", attendees: [] };
+}
+
+/**
+ * An unpaid order's answers, from the envelope.
+ *
+ * The rows are produced by `buildAnswerRows()` — the same conversion `markOrderPaid()` runs —
+ * against placeholder ticket ids, then handed to the same `renderAnswers()` as the stored path.
+ * A second encoder here is how a pending order and its paid self would end up showing the same
+ * answer two ways. Nothing is written: the placeholders never leave this function.
+ */
+async function renderSubmittedAnswers(
+  session: Session,
+  orderId: string,
+  snapshot: ReturnType<typeof restoreForm>,
+  envelope: NonNullable<ReturnType<typeof readEnvelope>>
+): Promise<OrderAnswersState> {
+  const seatIds = envelope.submission.tickets.map((_, i) => `seat:${i}`);
+  let rows;
+  try {
+    rows = buildAnswerRows({
+      orderId,
+      fields: snapshot.fields,
+      submission: envelope.submission,
+      ticketIds: seatIds,
+    });
+  } catch (err) {
+    const detail = err instanceof FormEngineError ? err.message : "Unreadable submitted answers";
+    return { kind: "unreadable", detail };
+  }
+
+  const stored = (r: { fieldId: string; value: string | null; valueJson: unknown }): StoredAnswer => ({
+    fieldId: r.fieldId,
+    value: r.value,
+    valueJson: r.valueJson,
+  });
+  const perOrder = renderAnswers(
+    snapshot,
+    rows.filter((r) => r.orderId !== null).map(stored),
+    { scope: "PER_ORDER" }
+  );
+
+  // Tier names, org-scoped: the plan's ids come from a JSON column and are not trusted.
+  const tierIds = [...new Set(envelope.plan.map((p) => p.ticketTypeId))];
+  const tiers = tierIds.length
+    ? await prisma.ticketType.findMany({
+        where: { id: { in: tierIds }, event: { orgId: session.orgId } },
+        select: { id: true, name: true },
+      })
+    : [];
+  const tierName = new Map(tiers.map((t) => [t.id, t.name]));
+
+  const attendees: SubmittedAttendeeAnswers[] = seatIds.map((seatId, i) => ({
+    seat: i + 1,
+    name: envelope.attendees[i]?.name ?? "",
+    tierName: tierName.get(envelope.plan[i]?.ticketTypeId ?? "") ?? null,
+    answers: renderAnswers(
+      snapshot,
+      rows.filter((r) => r.ticketId === seatId).map(stored),
+      { scope: "PER_TICKET" }
+    ),
+  }));
+
+  return {
+    kind: "ready",
+    perOrder,
+    perTicket: {},
+    source: "submitted",
+    attendees: attendees.filter((a) => a.answers.length > 0),
+  };
 }

@@ -18,10 +18,17 @@ import { HelpLink } from "@/components/help/help-link";
  *
  * An unexpired session skips straight through — an installed app should open *on the scanner*,
  * not on a login the volunteer already completed this morning.
+ *
+ * `requestedEventId` is the event a link named (`/scan?event=…`, which is where `/scan/<id>`
+ * sends a phone with no session for that event). It pre-fills the field and puts the cursor in
+ * the PIN box. It also **outranks a saved session for a different event**: a volunteer who
+ * worked Friday's event and taps Saturday's link must land on Saturday's sign-in, not be
+ * bounced back into Friday's scanner.
  */
-export function ScannerLogin() {
+export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: string | null }) {
   const router = useRouter();
-  const [eventId, setEventId] = useState("");
+  const [eventId, setEventId] = useState(requestedEventId ?? "");
+  const pinRef = useRef<HTMLInputElement>(null);
   const [pin, setPin] = useState("");
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -37,22 +44,32 @@ export function ScannerLogin() {
     // render synchronously inside the first.
     void (async () => {
       const session = loadSession();
-      if (session && !isExpired(session)) {
+      const sameEvent = !requestedEventId || session?.eventId === requestedEventId;
+      if (session && !isExpired(session) && sameEvent) {
         router.replace(`/scan/${session.eventId}`);
         return;
       }
       if (cancelled) return;
-      if (session) {
-        // Expired: keep the event id so only the PIN has to be retyped.
-        setEventId(session.eventId);
+      if (session && isExpired(session)) {
+        // Expired: keep the event id so only the PIN has to be retyped — unless a link named a
+        // different event, which wins.
+        if (!requestedEventId) setEventId(session.eventId);
         clearSession();
       }
+      // A live session for another event is left alone: signing in here replaces it, and
+      // backing out of this page keeps it.
       setChecking(false);
     })();
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [router, requestedEventId]);
+
+  // With the event already filled in, the PIN is the only thing left to type. Focused once the
+  // form exists — it is not rendered while the session check above is running.
+  useEffect(() => {
+    if (!checking && requestedEventId) pinRef.current?.focus();
+  }, [checking, requestedEventId]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -137,6 +154,7 @@ export function ScannerLogin() {
                 Door PIN
               </label>
               <Input
+                ref={pinRef}
                 id="scan-pin"
                 name="pin"
                 required

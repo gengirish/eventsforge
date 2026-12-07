@@ -1,4 +1,4 @@
-{/* Sources: src/lib/upi.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/verify-payment/route.ts, src/app/api/orders/[id]/reject-payment/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/upi-verify-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx */}
+{/* Sources: src/lib/upi.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/verify-payment/route.ts, src/app/api/orders/[id]/reject-payment/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/upi-verify-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/data.ts, prisma/schema.prisma */}
 
 On the direct-UPI rail you are the confirmation step. This is the screen where you do it.
 
@@ -66,6 +66,22 @@ the row in the orders list, so you can acknowledge a fresh claim before you have
 it. Detail:
 <HelpLink to="organizers/reading-the-orders-list" label="Reading the orders list" />.
 </Callout>
+
+## The history of what was decided
+
+Every Verify and every Reject is recorded against the order and listed in the panel, newest last —
+for example *"Verified 06/12/2026, 13:48 by Priya — matched HDFC statement"* or *"Rejected
+06/12/2026, 13:40 by Priya — amount short by ₹200 (UTR 123456789012)"*. Each line carries who did
+it, when (India time), which action, the note you wrote, and — for a rejection — the reference that
+was cleared, which is no longer on the order itself. A reject followed by a corrected claim and a
+verify shows as two lines, in order.
+
+The record is append-only: it is never edited or overwritten by a later decision, and the panel
+stays on screen after a reject for exactly that reason. Orders decided before this existed show a
+single line reconstructed from what was saved at the time.
+
+After you press Verify or Reject the page updates straight away — the status, the paid time and the
+buttons — and shows *Updating…* while the rest (the attendee list) catches up.
 
 ## Two things to be careful about
 

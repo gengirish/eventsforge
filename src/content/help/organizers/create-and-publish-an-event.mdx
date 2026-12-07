@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/components/dashboard/event-danger-zone.tsx, src/app/api/events/[id]/route.ts, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/components/dashboard/field-editor.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts, src/components/dashboard/duplicate-event.tsx, src/app/api/events/[id]/duplicate/route.ts, src/lib/event-duplicate.ts, src/lib/plan-limits.ts */}
+{/* Sources: src/components/dashboard/event-composer.tsx, src/components/dashboard/composer-parts.tsx, src/components/dashboard/event-form.tsx, src/components/dashboard/publish-toggle.tsx, src/components/dashboard/event-danger-zone.tsx, src/app/api/events/[id]/route.ts, src/app/dashboard/events/new/page.tsx, src/app/dashboard/events/[id]/page.tsx, src/components/dashboard/field-editor.tsx, src/app/api/events/route.ts, src/lib/maps.ts, src/lib/maps-resolve.ts, src/app/api/events/resolve-map-link/route.ts, src/components/dashboard/duplicate-event.tsx, src/app/api/events/[id]/duplicate/route.ts, src/lib/event-duplicate.ts, src/lib/plan-limits.ts, src/components/dashboard/event-table.tsx, src/components/dashboard/data.ts, src/app/t/[token]/page.tsx, src/components/public/ticket-data.ts, src/app/dashboard/billing/page.tsx, src/components/dashboard/composer-validation.ts, src/lib/validations.ts, src/components/dashboard/date-echo.tsx, src/components/dashboard/unsaved-changes.ts, src/components/dashboard/listing-toggle.tsx, src/components/public/data.ts, src/app/e/[slug]/page.tsx, src/lib/revalidate-public.ts */}
 
 Creating an event is one screen. You give it a name, a start and an end, a price and a capacity,
 and press one button — and what comes out is an event that already has something to sell.
@@ -17,7 +17,9 @@ already shared keeps working.
 <Step>
 **Start and end** — prefilled with the next half hour, and read in the timezone shown beside
 them. The end time matters more than it looks: tickets stay on sale until the event *ends*, not
-until it starts.
+until it starts. A new event cannot start in the past (a few minutes' leeway allows for "starting
+now"), and the end must come after the start. Mistakes show beside the field as soon as you leave
+it — a negative price, a capacity above your plan, or dates the wrong way round.
 </Step>
 <Step>
 **Timezone** — click the zone beside the dates to change it. It is the *venue's* own timezone,
@@ -47,6 +49,10 @@ See <HelpLink to="organizers/branding-and-organization-settings" label="Branding
 **Add event location** and **Add description** are folded away because neither is needed to
 create an event. Open them if you want them now; you can also add them later.
 
+Your browser draws its own date box, and in some browsers that is month-first (12/05/2026 is 5 December there). Next to every date box EventsForge writes the date back in day/month/year with the weekday, for example *Sat, 05/12/2026* — check that line, not the box.
+
+If you have typed something and try to leave the screen — closing the tab, or following a link such as **Events** — you are asked to confirm first. Nothing is asked if you have not changed anything, or after you press **Create event**.
+
 Press **Create event**. You land on the event page, with one ticket type — called *General
 admission* — already there.
 
@@ -66,6 +72,8 @@ that has not been set. Add one under Settings, or switch the event to Your Razor
 On the Free plan it also greys out while you already have a published event that has not ended:
 that plan allows one at a time. Unpublish the other, wait for it to end, or ask IntelliForge to
 move you to a larger plan. Publishing from the event page is refused for the same reason.
+**Billing** shows the count as **Live events (published, not yet ended)**; a published event whose
+end date has passed does not count, and Billing says how many of those you have.
 
 ## The venue pin
 
@@ -108,7 +116,8 @@ is where you set those up. Full detail in
 
 Running the same thing again next week? Open the event and press **Duplicate**. Choose the new
 start date and time (it suggests a week after the original, in the event's own timezone) and, if
-you like, a new title, then press **Duplicate event**.
+you like, a new title, then press **Duplicate event**. Like a new event, the copy cannot start in
+the past.
 
 Ticket types, questions and promo codes are copied, with every count starting again from zero.
 Promo codes arrive **switched off**, so a private code does not become valid on the new run by
@@ -128,11 +137,25 @@ tells you which:
 Once published, the status card shows the public URL — `/e/your-event-slug`. That is the link to
 share.
 
+## Hiding an event from the public pages
+
+The status card has a **Hide from public pages** box. Tick it and the event comes off the
+EventsForge home page and your organizer page, and search engines are asked not to list it —
+useful for a private event, or a test you published to try things out. It shows as **Hidden** in
+your events list.
+
+Hiding is not closing. **Anyone with the link can still open the event and buy a ticket**, and
+every ticket already sold keeps working. To stop sales, unpublish or cancel instead.
+
 ## Unpublishing
 
 The same button unpublishes. The public page disappears; **orders and tickets already sold stay
 valid**, and anyone holding a ticket link keeps it. Unpublishing stops new sales, it does not
 undo old ones.
+
+If people already hold tickets, you are asked to confirm first, because the event page they may
+have bookmarked will stop loading. Their ticket pages keep working and say the event is not listed
+publicly. If the event is not happening, cancel it instead.
 
 ## Cancelling an event
 
@@ -147,7 +170,10 @@ goes, and no new tickets can be bought.
 <Callout tone="warning" title="Cancelling does not email anyone and does not refund anyone">
 Nothing is sent and no money moves. Telling attendees is still yours to do, and refunds are
 still one per order, from **Orders**. Cancel first so nobody buys a ticket to an event that is
-not happening, then work through the refunds.
+not happening, then work through the refunds. A cancelled event with paid orders that have no
+refund started yet shows a **Refunds not started** badge, and the cancel dialog links to those
+orders. Once you start a refund the order drops out of that count — follow it to the end from the
+order's **Refunds** card, especially on direct UPI, where you send the money back yourself.
 </Callout>
 
 You can undo it. **Reopen as draft** puts the event back to a draft and gives every holder their

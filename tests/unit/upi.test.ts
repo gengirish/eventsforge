@@ -1375,15 +1375,23 @@ describe.skipIf(!RAW_DATABASE_URL)("direct UPI (real Postgres)", () => {
     // The money arrived and the seats did not survive. Never mint: record the payment, name the
     // condition, queue a refund.
     const { orgId, tierId, eventId, order } = await makeUpiOrder(2);
-    await checkout.claimUpiPayment({ orderId: order.id, utr: utr() });
 
-    // Expire and reap the hold out from under the verification.
+    // The hold lapses and is reaped BEFORE the buyer submits their reference — the shape that is
+    // still reachable. It used to reap after the claim, but since 2026-12-06 the reap refuses a
+    // hold whose order carries an unverified claim (tests/unit/claimed-hold-reap.test.ts), so
+    // that ordering can no longer lose the seats.
     await prisma.hold.updateMany({
       where: { orderId: order.id, status: "ACTIVE" },
       data: { expiresAt: new Date(Date.now() - 60_000) },
     });
     const inv = await import("@/lib/inventory");
     await inv.reapExpiredHolds({ eventIds: [eventId] });
+    expect(
+      await prisma.hold.count({ where: { orderId: order.id, status: "ACTIVE" } }),
+      "the unclaimed hold is reaped"
+    ).toBe(0);
+
+    await checkout.claimUpiPayment({ orderId: order.id, utr: utr() });
 
     const result = await checkout.verifyUpiPayment({ orderId: order.id, adminId: "a", orgId });
     expect(result.ok).toBe(false);
