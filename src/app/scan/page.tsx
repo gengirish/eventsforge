@@ -23,6 +23,22 @@ export const metadata: Metadata = {
 // The PIN exchange must never be prerendered or cached.
 export const dynamic = "force-dynamic";
 
-export default function ScanPage() {
-  return <ScannerLogin />;
+/**
+ * `?event=` pre-fills the Event ID, so the link an organizer copies from the dashboard
+ * (`/scan/<eventId>`, which lands here when this phone has no session for it) leaves the
+ * volunteer one thing to type: the PIN. Still editable — it is a convenience, not a binding.
+ *
+ * Only an id-shaped value is passed on. Anything else is dropped rather than echoed into an
+ * input, so a crafted link cannot put arbitrary text in front of door staff.
+ */
+const EVENT_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export default async function ScanPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const raw = (await searchParams).event;
+  const event = typeof raw === "string" ? raw.trim() : "";
+  return <ScannerLogin requestedEventId={EVENT_ID_SHAPE.test(event) ? event : null} />;
 }

@@ -10,17 +10,21 @@ import {
 } from "@prisma/client";
 import { getClerkUserId, getSession, hasRole, type Session } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { UPI_REJECTION_PREFIX } from "@/lib/checkout";
 import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
+import { readEnvelope } from "@/lib/checkout";
 import {
+  buildAnswerRows,
   renderAnswers,
   restoreForm,
   toFormFieldDef,
   FormEngineError,
   type FormFieldDef,
   type RenderedAnswer,
+  type StoredAnswer,
 } from "@/lib/registration-forms";
 import {
   toEventDto,
@@ -960,6 +964,104 @@ export async function loadOfflineRefundState(
   return out;
 }
 
+/** One organizer decision on a UPI claim, as the verification panel lists it. */
+export type OrderVerificationHistoryEntry = {
+  action: "VERIFIED" | "REJECTED";
+  /** ISO instant. */
+  at: string;
+  /** Display name or email, snapshotted when the decision was made. */
+  actor: string;
+  note: string | null;
+  /** The reference at the time. A reject clears `Order.upiUtr`, so this is where it survives. */
+  utr: string | null;
+};
+
+/** Shape `rejectUpiClaim()` wrote into `Order.verificationNote` before the history table existed. */
+const LEGACY_REJECTION = new RegExp(
+  String.raw`^${UPI_REJECTION_PREFIX} at (\S+) by (\S+?)(?: \(utr (\S+?)\))?(?:: ([\s\S]*))?$`
+);
+
+/**
+ * The verify / reject history of one order, oldest first.
+ *
+ * Org-scoped by `orgId: session.orgId` like every read here; a foreign order id yields `[]`.
+ *
+ * **Legacy fallback.** Orders decided before `OrderVerificationEvent` existed carry their only
+ * record in `Order.verifiedAt` / `verificationNote`. With no event rows, one entry is synthesized
+ * from those columns — a `UPI_CLAIM_REJECTED …` note becomes a REJECTED entry with the machine
+ * prefix stripped, anything else with a `verifiedAt` becomes VERIFIED. Once an order has any
+ * event row the columns are ignored, because they only ever hold the last write.
+ */
+export async function loadOrderVerificationHistory(
+  session: Session,
+  orderId: string
+): Promise<OrderVerificationHistoryEntry[]> {
+  const rows = await prisma.orderVerificationEvent.findMany({
+    where: { orderId, orgId: session.orgId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+
+  if (rows.length > 0) {
+    // Rows written before a label could be resolved, or whose Admin has since changed, fall back
+    // to the live Admin row, then to a neutral phrase — never to a raw id.
+    const missing = [...new Set(rows.filter((r) => !r.actorLabel).map((r) => r.adminId))];
+    const admins = missing.length
+      ? await prisma.admin.findMany({
+          where: { id: { in: missing }, orgId: session.orgId },
+          select: { id: true, name: true, email: true },
+        })
+      : [];
+    const byId = new Map(admins.map((a) => [a.id, a.name?.trim() || a.email]));
+    return rows.map((r) => ({
+      action: r.action,
+      at: r.createdAt.toISOString(),
+      actor: r.actorLabel ?? byId.get(r.adminId) ?? "an organizer",
+      note: r.note,
+      utr: r.utr,
+    }));
+  }
+
+  const o = await prisma.order.findFirst({
+    where: { id: orderId, orgId: session.orgId },
+    select: { verifiedAt: true, verifiedByAdminId: true, verificationNote: true },
+  });
+  if (!o) return [];
+
+  const legacy = o.verificationNote ? LEGACY_REJECTION.exec(o.verificationNote) : null;
+  if (!legacy && !o.verifiedAt) return [];
+
+  const adminId = legacy ? legacy[2] : o.verifiedByAdminId;
+  const admin = adminId
+    ? await prisma.admin.findFirst({
+        where: { id: adminId, orgId: session.orgId },
+        select: { name: true, email: true },
+      })
+    : null;
+  const actor = admin ? admin.name?.trim() || admin.email : "an organizer";
+
+  if (legacy) {
+    const parsed = new Date(legacy[1]);
+    return [
+      {
+        action: "REJECTED",
+        at: Number.isNaN(parsed.getTime()) ? new Date(0).toISOString() : parsed.toISOString(),
+        actor,
+        note: legacy[4]?.trim() || null,
+        utr: legacy[3] ?? null,
+      },
+    ];
+  }
+  return [
+    {
+      action: "VERIFIED",
+      at: o.verifiedAt!.toISOString(),
+      actor,
+      note: o.verificationNote?.trim() || null,
+      utr: null,
+    },
+  ];
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Registration answers — the organizer read path `/dashboard/orders/[id]` is missing
 //
@@ -983,7 +1085,23 @@ export type OrderAnswersState =
       /** Keyed by `Ticket.id`. A ticket with no per-ticket answers is simply absent here rather
        * than mapped to `[]`, so the card can skip rendering a heading for it. */
       perTicket: Record<string, RenderedAnswer[]>;
+      /**
+       * `"stored"` — read from `RegistrationAnswer` rows, written when the order was paid.
+       * `"submitted"` — the order has not minted yet, so these are the buyer's validated answers
+       * as they sit in `Order.formSnapshot.checkout`. Tickets do not exist, hence `attendees`
+       * (positional, by seat) instead of a `perTicket` map keyed by ticket id.
+       */
+      source: "stored" | "submitted";
+      attendees: SubmittedAttendeeAnswers[];
     };
+
+export type SubmittedAttendeeAnswers = {
+  /** 1-based seat number, as the card prints it. */
+  seat: number;
+  name: string;
+  tierName: string | null;
+  answers: RenderedAnswer[];
+};
 
 /**
  * One order's registration answers, rendered through its snapshot.
@@ -1034,6 +1152,15 @@ export async function loadOrderRegistrationAnswers(
     return { kind: "unreadable", detail };
   }
 
+  // Nothing stored and nothing minted: an order still waiting on payment (or on a human to verify
+  // a UPI claim), cancelled or failed. Its answers exist only in the checkout envelope.
+  if (!hasAnyAnswer && order.tickets.length === 0) {
+    const envelope = readEnvelope(order.formSnapshot);
+    if (envelope) {
+      return renderSubmittedAnswers(session, orderId, snapshot, envelope);
+    }
+  }
+
   const perOrder = renderAnswers(snapshot, order.answers, { scope: "PER_ORDER" });
   const perTicket: Record<string, RenderedAnswer[]> = {};
   for (const t of order.tickets) {
@@ -1041,5 +1168,74 @@ export async function loadOrderRegistrationAnswers(
     if (rendered.length > 0) perTicket[t.id] = rendered;
   }
 
-  return { kind: "ready", perOrder, perTicket };
+  return { kind: "ready", perOrder, perTicket, source: "stored", attendees: [] };
+}
+
+/**
+ * An unpaid order's answers, from the envelope.
+ *
+ * The rows are produced by `buildAnswerRows()` — the same conversion `markOrderPaid()` runs —
+ * against placeholder ticket ids, then handed to the same `renderAnswers()` as the stored path.
+ * A second encoder here is how a pending order and its paid self would end up showing the same
+ * answer two ways. Nothing is written: the placeholders never leave this function.
+ */
+async function renderSubmittedAnswers(
+  session: Session,
+  orderId: string,
+  snapshot: ReturnType<typeof restoreForm>,
+  envelope: NonNullable<ReturnType<typeof readEnvelope>>
+): Promise<OrderAnswersState> {
+  const seatIds = envelope.submission.tickets.map((_, i) => `seat:${i}`);
+  let rows;
+  try {
+    rows = buildAnswerRows({
+      orderId,
+      fields: snapshot.fields,
+      submission: envelope.submission,
+      ticketIds: seatIds,
+    });
+  } catch (err) {
+    const detail = err instanceof FormEngineError ? err.message : "Unreadable submitted answers";
+    return { kind: "unreadable", detail };
+  }
+
+  const stored = (r: { fieldId: string; value: string | null; valueJson: unknown }): StoredAnswer => ({
+    fieldId: r.fieldId,
+    value: r.value,
+    valueJson: r.valueJson,
+  });
+  const perOrder = renderAnswers(
+    snapshot,
+    rows.filter((r) => r.orderId !== null).map(stored),
+    { scope: "PER_ORDER" }
+  );
+
+  // Tier names, org-scoped: the plan's ids come from a JSON column and are not trusted.
+  const tierIds = [...new Set(envelope.plan.map((p) => p.ticketTypeId))];
+  const tiers = tierIds.length
+    ? await prisma.ticketType.findMany({
+        where: { id: { in: tierIds }, event: { orgId: session.orgId } },
+        select: { id: true, name: true },
+      })
+    : [];
+  const tierName = new Map(tiers.map((t) => [t.id, t.name]));
+
+  const attendees: SubmittedAttendeeAnswers[] = seatIds.map((seatId, i) => ({
+    seat: i + 1,
+    name: envelope.attendees[i]?.name ?? "",
+    tierName: tierName.get(envelope.plan[i]?.ticketTypeId ?? "") ?? null,
+    answers: renderAnswers(
+      snapshot,
+      rows.filter((r) => r.ticketId === seatId).map(stored),
+      { scope: "PER_TICKET" }
+    ),
+  }));
+
+  return {
+    kind: "ready",
+    perOrder,
+    perTicket: {},
+    source: "submitted",
+    attendees: attendees.filter((a) => a.answers.length > 0),
+  };
 }

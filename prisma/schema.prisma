@@ -360,15 +360,16 @@ model Organization {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  admins        Admin[]
-  events        Event[]
-  orders        Order[]
-  tickets       Ticket[]
-  refunds       Refund[]
-  promoCodes    PromoCode[]
-  notifications NotificationLog[]
-  settlements   Settlement[]
-  transfers     TicketTransfer[]
+  admins             Admin[]
+  events             Event[]
+  orders             Order[]
+  tickets            Ticket[]
+  refunds            Refund[]
+  promoCodes         PromoCode[]
+  notifications      NotificationLog[]
+  settlements        Settlement[]
+  verificationEvents OrderVerificationEvent[]
+  transfers          TicketTransfer[]
 
   /// The org's Razorpay OAuth connection for the RAZORPAY_CONNECT rail, if it ever connected one.
   /// A row with `revokedAt` set is history, not a live connection.
@@ -906,11 +907,12 @@ model Order {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  items   OrderItem[]
-  tickets Ticket[]
-  refunds Refund[]
-  answers RegistrationAnswer[]
-  hold    Hold?
+  items              OrderItem[]
+  tickets            Ticket[]
+  refunds            Refund[]
+  answers            RegistrationAnswer[]
+  hold               Hold?
+  verificationEvents OrderVerificationEvent[]
 
   @@index([orgId, status])
   @@index([eventId, status])
@@ -997,6 +999,43 @@ model WebhookEvent {
 
   @@unique([provider, eventId])
   @@index([createdAt])
+}
+
+enum OrderVerificationAction {
+  VERIFIED
+  REJECTED
+}
+
+/// Append-only history of an organizer's verify / reject decisions on a direct-UPI order.
+///
+/// `Order.verifiedByAdminId` / `verifiedAt` / `verificationNote` hold only the LAST write, and a
+/// reject overwrites them with a machine string and stamps `verifiedByAdminId` on an order nobody
+/// verified. This table is what the verification panel renders: who, when, which action, the note.
+///
+/// `adminId` is a bare id with no relation, like `Order.verifiedByAdminId`: the record of who
+/// approved money must survive the admin leaving. `actorLabel` snapshots their name/email at write
+/// time for the same reason. `orgId` is NOT NULL, the tenant rule, and every read scopes on it.
+///
+/// Never updated, never deleted except by cascade from the order or the organization.
+model OrderVerificationEvent {
+  id      String       @id @default(cuid())
+  orgId   String
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orderId String
+  order   Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  action     OrderVerificationAction
+  adminId    String
+  actorLabel String?
+  note       String?
+  /// The reference at the moment of the decision. A reject clears `Order.upiUtr`, so this is the
+  /// only place the rejected reference survives in a queryable column.
+  utr        String?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([orderId, createdAt])
+  @@index([orgId])
 }
 
 model Refund {

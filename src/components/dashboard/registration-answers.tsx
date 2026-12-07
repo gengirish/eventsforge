@@ -48,20 +48,30 @@ function displayValue(answer: RenderedAnswer): string {
  * `GET /api/orders/{orderId}/files/{fieldId}[?ticketId=X]` — built by another agent this phase,
  * to this exact contract. It 302s to a short-lived signed Vercel Blob URL.
  */
-function fileHref(orderId: string, fieldId: string, ticketId: string | undefined): string {
+function fileHref(
+  orderId: string,
+  fieldId: string,
+  ticketId: string | undefined,
+  seat: number | undefined
+): string {
   const base = `/api/orders/${orderId}/files/${fieldId}`;
-  return ticketId ? `${base}?ticketId=${encodeURIComponent(ticketId)}` : base;
+  if (ticketId) return `${base}?ticketId=${encodeURIComponent(ticketId)}`;
+  // An order not yet paid has no tickets; the route reads the submitted answer by seat instead.
+  return seat ? `${base}?seat=${seat}` : base;
 }
 
 function AnswerRow({
   answer,
   orderId,
   ticketId,
+  seat,
 }: {
   answer: RenderedAnswer;
   orderId: string;
   /** Present for a PER_TICKET answer, absent for PER_ORDER — decides the query string above. */
   ticketId?: string;
+  /** 1-based attendee position, for a per-attendee answer on an order with no tickets yet. */
+  seat?: number;
 }) {
   const file = answer.type === "FILE" ? (answer.value as FileAnswer | undefined) : undefined;
 
@@ -85,7 +95,7 @@ function AnswerRow({
             // a bearer credential into the HTML exposes it on every visit. The link below hits
             // the signed-redirect route instead, so a fresh short-lived URL is minted per click.
             <a
-              href={fileHref(orderId, answer.fieldId, ticketId)}
+              href={fileHref(orderId, answer.fieldId, ticketId, seat)}
               className="inline-flex items-center gap-1.5 text-[var(--ink)] underline underline-offset-4 hover:text-[var(--ink-muted)] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               <Download aria-hidden="true" className="size-4 shrink-0" />
@@ -129,8 +139,13 @@ export function RegistrationAnswersCard({
     state.kind === "ready"
       ? tickets.filter((t) => (state.perTicket[t.id]?.length ?? 0) > 0)
       : [];
+  const submitted = state.kind === "ready" && state.source === "submitted";
+  const attendeeGroups = state.kind === "ready" ? state.attendees : [];
   const nothingCollected =
-    state.kind === "ready" && state.perOrder.length === 0 && ticketGroups.length === 0;
+    state.kind === "ready" &&
+    state.perOrder.length === 0 &&
+    ticketGroups.length === 0 &&
+    attendeeGroups.length === 0;
 
   return (
     <Card>
@@ -142,6 +157,13 @@ export function RegistrationAnswersCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+        {submitted ? (
+          <p className="text-sm text-[var(--ink-muted)]">
+            Submitted at checkout. This order is not paid yet, so these become the ticket
+            holders&apos; answers once payment is confirmed.
+          </p>
+        ) : null}
+
         {state.kind === "unreadable" ? (
           <div
             role="alert"
@@ -187,6 +209,21 @@ export function RegistrationAnswersCard({
               </div>
             ))
           : null}
+
+        {attendeeGroups.map((a) => (
+          <div key={a.seat}>
+            <h3 className="mb-1 text-xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+              Attendee {a.seat}
+              {a.name ? <> · {a.name}</> : null}
+              {a.tierName ? <span className="normal-case"> · {a.tierName}</span> : null}
+            </h3>
+            <dl>
+              {a.answers.map((ans) => (
+                <AnswerRow key={ans.fieldId} answer={ans} orderId={orderId} seat={a.seat} />
+              ))}
+            </dl>
+          </div>
+        ))}
 
         {nothingCollected ? (
           <p className="text-sm text-[var(--ink-muted)]">

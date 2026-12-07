@@ -24,9 +24,11 @@ import {
   verifyMealAgainstManifest,
   type CachedManifest,
   type ManifestMealDto,
+  type QueuedCheckin,
   type RedeemedMealRecord,
   type ScanRefusal,
 } from "@/lib/scanner-store";
+import { localDuplicateEvidence } from "@/components/scan/checkin-sync";
 import {
   authHeaders,
   clearSession,
@@ -83,7 +85,10 @@ type Verdict =
       name: string;
       at: string | null;
       by: string;
+      /** The evidence is this phone's own queue, not a server answer. */
       local: boolean;
+      /** …and that queue entry has not reached the server yet. */
+      unsynced?: boolean;
     }
   /**
    * The right code, the wrong scanner. Kept apart from `reject` because it is neither red nor
@@ -164,31 +169,42 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     [eventId]
   );
 
+  /** The amber card from this phone's own record. No queue entry is written for it. */
+  const showLocalDuplicate = useCallback(
+    (mode: ScanMode, name: string, seen: QueuedCheckin) => {
+      const evidence = localDuplicateEvidence(seen, session?.label);
+      show({
+        kind: "duplicate",
+        mode,
+        name,
+        at: evidence.at,
+        by: evidence.by,
+        local: true,
+        unsynced: evidence.unsynced,
+      });
+      if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+    },
+    [session, show]
+  );
+
   /**
    * Turn a verified ticket into a check-in and a screen.
    *
-   * Local duplicate detection runs first and only matters offline: if this device already
-   * recorded this ticket, the person is standing here a second time and no round trip is going
-   * to change that. Online, the server's 409 is better evidence — it knows about the other
-   * three doors — so the local check only short-circuits when there is nothing better coming.
+   * **This device's own record is consulted first, online or offline.** If this phone already
+   * recorded this ticket, the person is standing here a second time and no round trip can
+   * change that. It used to run only offline, on the theory that online the server's 409 would
+   * arrive inside the 900 ms window — and in production it never did (a round trip measured
+   * over two seconds), so a rescan timed out to green every time: QA, 06/12/2026, one code typed
+   * twice, "Let them in" twice. The server's 409 still covers what this phone cannot know — a
+   * check-in at another door — whenever it answers in time, and the drain is the arbiter either
+   * way.
    */
   const admit = useCallback(
     async (ticket: ManifestTicketDto, input: { mode: "qr" | "code"; qr?: string; code?: string }) => {
-      const offline = typeof navigator !== "undefined" && !navigator.onLine;
-      if (offline) {
-        const seen = await queue.localDuplicate(ticket.id);
-        if (seen) {
-          show({
-            kind: "duplicate",
-            mode: "entry",
-            name: ticket.name,
-            at: seen.alreadyCheckedInAt ?? seen.scannedAt,
-            by: seen.by ?? "this scanner",
-            local: true,
-          });
-          if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
-          return;
-        }
+      const seen = await queue.localDuplicate(ticket.id, ticket.code);
+      if (seen) {
+        showLocalDuplicate("entry", ticket.name, seen);
+        return;
       }
 
       const result = await queue.record({ ticketId: ticket.id, name: ticket.name, ...input });
@@ -222,38 +238,28 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       });
       if (navigator.vibrate) navigator.vibrate(40);
     },
-    [queue, show]
+    [queue, show, showLocalDuplicate]
   );
 
   /**
    * The food counter's half of `admit`, and a deliberate mirror of it.
    *
-   * Same order, same evidence: this device's own memory first while offline (the only thing
-   * that stops the same coupon collecting two dinners with no signal), then the queue, then the
-   * server's 409 if it answers inside the window. The amber card carries *when* and *by whom*
-   * for the same reason it does at a door — "collected at 19:42 by Priya" ends an argument and
-   * "Error" ends it by handing over another plate.
+   * Same order, same evidence: this device's own memory first, online or offline (the only
+   * thing that stops the same coupon collecting two dinners on a slow connection), then the
+   * queue, then the server's 409 if it answers inside the window. The amber card carries *when*
+   * and *by whom* for the same reason it does at a door — "collected at 19:42 by Priya" ends an
+   * argument and "Error" ends it by handing over another plate. The meal ledger is keyed on the
+   * coupon and stays independent of the door's: a checked-in ticket is not a collected meal.
    */
   const serve = useCallback(
     async (
       coupon: ManifestMealDto,
       input: { mode: "qr" | "code"; qr?: string; code?: string }
     ) => {
-      const offline = typeof navigator !== "undefined" && !navigator.onLine;
-      if (offline) {
-        const seen = await queue.localRedemption(coupon.couponId);
-        if (seen) {
-          show({
-            kind: "duplicate",
-            mode: "food",
-            name: coupon.name,
-            at: seen.alreadyCheckedInAt ?? seen.scannedAt,
-            by: seen.by ?? "this scanner",
-            local: true,
-          });
-          if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
-          return;
-        }
+      const seen = await queue.localRedemption(coupon.couponId);
+      if (seen) {
+        showLocalDuplicate("food", coupon.name, seen);
+        return;
       }
 
       const result = await queue.recordRedemption({
@@ -296,7 +302,7 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
       });
       if (navigator.vibrate) navigator.vibrate(40);
     },
-    [queue, show]
+    [queue, show, showLocalDuplicate]
   );
 
   /**
@@ -436,7 +442,10 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     void (async () => {
       const s = loadSession();
       if (!s || s.eventId !== eventId) {
-        router.replace("/scan");
+        // Carry the event over, so the sign-in form opens with it filled in and only the PIN
+        // left to type. Dropping it here is what made the organizer's scanner link land on an
+        // empty Event ID field (QA P2-5).
+        router.replace(`/scan?event=${encodeURIComponent(eventId)}`);
         return;
       }
       if (!cancelled) {
@@ -664,9 +673,29 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
         });
         return;
       }
+      // Typed on this phone before, while the list did not know it either? The entry was stored
+      // under the code (`ticketId = code`), so the repeat is answered from that, with no post.
+      const seen = await queue.localDuplicate(code);
+      if (seen) {
+        showLocalDuplicate("entry", code, seen);
+        setManualCode("");
+        return;
+      }
+
       // Online and unknown locally — the server can still resolve it, and its answer beats a
       // possibly-stale list. The path segment is unused for code lookups.
-      const result = await queue.record({ ticketId: code, mode: "code", code });
+      const { verdict: result, answered } = await queue.lookupCode(code);
+      if (!answered) {
+        // Nothing local to show green on, and no answer: the entry was marked failed inside
+        // `lookupCode`, so a background drain will not check this person in later.
+        show({
+          kind: "reject",
+          title: "Couldn't check this code",
+          detail: `${code} is not on this device's list and the server did not answer. They have not been checked in. Tap Refresh list, then try again.`,
+        });
+        setManualCode("");
+        return;
+      }
       if (result.kind === "duplicate") {
         show({
           kind: "duplicate",
@@ -761,6 +790,34 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
           </Button>
         </div>
       </header>
+
+      {/* ── Sync trouble. "1 waiting to sync" on its own, indefinitely, is how a stuck queue
+          looked like a healthy one (QA, 06/12/2026). When the last drain left entries behind
+          for a reason, the reason is said out loud and a retry is one tap away. Retries also
+          happen on their own — the button is for the operator who has just fixed the wifi. */}
+      {queue.lastError && queue.pending > 0 ? (
+        <div className="flex items-center justify-between gap-3 border-b border-warning/40 bg-warning/10 px-4 py-2">
+          <p role="alert" data-testid="sync-error" className="min-w-0 text-xs font-semibold text-warning">
+            Couldn&apos;t sync {queue.pending} check-in{queue.pending === 1 ? "" : "s"} —{" "}
+            {queue.lastError}. Retrying automatically.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={() => void queue.drain()}
+            disabled={queue.draining || !queue.online}
+          >
+            {queue.draining ? (
+              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+            ) : (
+              <RefreshCw aria-hidden="true" className="size-4" />
+            )}
+            Sync now
+          </Button>
+        </div>
+      ) : null}
 
       {/* ── What the next scan will do. Directly under the status bar, above
           everything else, always visible. ─────────────────────────────────── */}
@@ -976,7 +1033,7 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
               <div className="rounded-[var(--radius-lg)] border border-warning bg-warning/20 p-5 text-center backdrop-blur-sm">
                 <TriangleAlert aria-hidden="true" className="mx-auto size-8 text-warning" />
                 <p className="mt-2 font-[family-name:var(--font-display)] text-2xl font-bold">
-                  {verdict.mode === "food" ? "Already collected" : "Already used"}
+                  {verdict.mode === "food" ? "Already collected" : "Already checked in"}
                 </p>
                 {/* The whole reason this state is not a generic error: a volunteer can settle
                     the dispute on the spot with a time and a name. At a food counter that is
@@ -988,13 +1045,18 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
                       ? `Collected at ${atTime(verdict.at)} by ${verdict.by}`
                       : `Already collected by ${verdict.by}`
                     : atTime(verdict.at)
-                      ? `Used at ${atTime(verdict.at)} by ${verdict.by}`
-                      : `Already used by ${verdict.by}`}
+                      ? `Checked in at ${atTime(verdict.at)} by ${verdict.by}`
+                      : `Already checked in by ${verdict.by}`}
                 </p>
                 <p className="mt-1 text-sm text-[var(--ink-muted)]">{verdict.name}</p>
                 {verdict.local ? (
+                  // Says where the evidence came from — this phone's own record — and, while it
+                  // has not reached the server, that too. Online or offline alike: the record is
+                  // what the card stands on, not the connection.
                   <p className="mt-2 text-xs text-[var(--ink-muted)]">
-                    Recorded on this phone while offline.
+                    {verdict.unsynced
+                      ? "Recorded on this phone · not yet synced"
+                      : "Recorded on this phone"}
                   </p>
                 ) : null}
               </div>

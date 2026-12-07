@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { KeyRound, Loader2, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/components/api-client";
+import { useRefreshAfterMutation } from "@/components/use-refresh-after-mutation";
 import { formatDateTime } from "@/components/format";
 import { Field, FormError } from "@/components/dashboard/form-parts";
 import { ScannerLink } from "@/components/dashboard/scanner-link";
@@ -40,11 +41,22 @@ import { HelpLink } from "@/components/help/help-link";
 
 export function ScannerPinCard({ event }: { event: EventDto }) {
   const router = useRouter();
+  const { refresh, refreshing } = useRefreshAfterMutation();
   const [pin, setPin] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The value just saved, shown once. Never read back from the server — it cannot be. */
   const [justSet, setJustSet] = useState<string | null>(null);
+  /**
+   * What the server accepted, applied at once. `event.hasScannerPin` is server props and only
+   * changes when the refresh lands — seconds on production — so without this the "No PIN set"
+   * warning outlived the "Door PIN set" toast (QA P2-4). Keyed on the props it was made against:
+   * once the refreshed `event` differs, the server's answer wins again.
+   */
+  const [local, setLocal] = useState<{ base: string; hasPin: boolean } | null>(null);
+  const propsKey = `${event.hasScannerPin}|${event.scannerPinSetAt ?? ""}`;
+  const localApplies = local !== null && local.base === propsKey;
+  const hasPin = localApplies ? local.hasPin : event.hasScannerPin;
 
   async function save(next: string | null) {
     if (pending) return;
@@ -67,6 +79,7 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
       return;
     }
 
+    setLocal({ base: propsKey, hasPin: next !== null });
     if (next) {
       setJustSet(next);
       toast.success("Door PIN set");
@@ -75,7 +88,7 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
       toast.success("Door PIN cleared");
     }
     setPin("");
-    router.refresh();
+    refresh();
   }
 
   return (
@@ -94,13 +107,13 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
           <HelpLink to="organizers/setting-the-door-pin" />
         </p>
 
-        <p className="text-sm">
-          {event.hasScannerPin ? (
+        <p className="text-sm" data-testid="pin-state">
+          {hasPin ? (
             <span className="text-positive">
               A PIN is set
               {/* Rendered in the event's own timezone, matching every other timestamp on this
                   page — an organizer reading "set 20:37" should see the venue's clock. */}
-              {event.scannerPinSetAt
+              {event.scannerPinSetAt && !localApplies
                 ? ` — ${formatDateTime(event.scannerPinSetAt, event.timezone)}`
                 : ""}
               .
@@ -110,6 +123,7 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
               No PIN set. Door staff cannot open the scanner for this event yet.
             </span>
           )}
+          {refreshing ? <span className="ml-2 text-ink-muted">Updating…</span> : null}
         </p>
 
         {/*
@@ -154,7 +168,7 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
         >
           <Field
             id="scanner-pin"
-            label={event.hasScannerPin ? "Replace the PIN" : "Set a PIN"}
+            label={hasPin ? "Replace the PIN" : "Set a PIN"}
             hint="4 to 8 digits. Anyone with it can check attendees in at the door."
           >
             <Input
@@ -177,10 +191,10 @@ export function ScannerPinCard({ event }: { event: EventDto }) {
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={pending || pin.trim().length < 4}>
               {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-              {event.hasScannerPin ? "Replace PIN" : "Set PIN"}
+              {hasPin ? "Replace PIN" : "Set PIN"}
             </Button>
 
-            {event.hasScannerPin ? (
+            {hasPin ? (
               <Button
                 type="button"
                 variant="outline"

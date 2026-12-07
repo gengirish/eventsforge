@@ -107,10 +107,43 @@ export function formatUpiAmount(amountPaise: number): string {
  */
 export function normalizeUtr(raw: string): string | null {
   if (typeof raw !== "string") return null;
-  // Escaped rather than literal: U+200B–U+200D and U+FEFF are invisible in a source file too,
-  // and a character class nobody can see is one nobody can review.
-  const stripped = raw.replace(/[\s\u200B-\u200D\uFEFF]/g, "");
+  const stripped = stripUtrSeparators(raw);
   return /^\d{12}$/.test(stripped) ? stripped : null;
+}
+
+/**
+ * Escaped rather than literal: zero-width spaces, joiners and the BOM are invisible in a source
+ * file too, and a character class nobody can see is one nobody can review.
+ */
+function stripUtrSeparators(raw: string): string {
+  return raw.replace(/[\s\u200B-\u200D\uFEFF]/g, "");
+}
+
+export const UTR_LENGTH = 12;
+
+/**
+ * Why `normalizeUtr()` would refuse what the buyer has typed so far, as a sentence for them — or
+ * `null` when it would accept it. Checkout keeps the submit button disabled until the reference
+ * is valid, and a disabled button with no reason beside it reads as a broken page (QA P3-7).
+ *
+ * It asks `normalizeUtr()` first and strips with the same helper, so the hint can never call
+ * something fine that the validator refuses, or the reverse. `tests/unit/upi-utr-hint.test.ts`
+ * holds them to that.
+ */
+export function describeUtrInput(raw: string): string | null {
+  if (normalizeUtr(raw) !== null) return null;
+  const stripped = typeof raw === "string" ? stripUtrSeparators(raw) : "";
+  if (stripped.length === 0) {
+    return `Enter the ${UTR_LENGTH}-digit UTR to continue.`;
+  }
+  if (/\D/.test(stripped)) {
+    return `A UTR is numbers only: ${UTR_LENGTH} digits, no letters, dashes or symbols.`;
+  }
+  if (stripped.length < UTR_LENGTH) {
+    const left = UTR_LENGTH - stripped.length;
+    return `${stripped.length} of ${UTR_LENGTH} digits. ${left} more to go.`;
+  }
+  return `That is ${stripped.length} digits. A UTR is exactly ${UTR_LENGTH}, so check for an extra one.`;
 }
 
 export type UpiIntentInput = {
