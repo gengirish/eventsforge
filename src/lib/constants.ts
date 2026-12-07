@@ -332,7 +332,7 @@ export const HOME_OUTCOMES: readonly HomeOutcome[] = [
     // getting-paid-to-your-upi-id.mdx + verifying-a-upi-payment.mdx (buyer → organizer VPA,
     // organizer approves); markOrderPaid reason FREE (₹0 skips payment).
     body: "Set up ticket types with their own price, capacity and sales window. Buyers pay by UPI straight to your own UPI ID, and you confirm each payment.",
-    points: ["Free tickets skip payment entirely", "Promo codes with usage caps", "Your money never passes through us"],
+    points: ["Free tickets skip payment entirely", "Promo codes with usage caps", "On Direct UPI, your money never passes through us"],
     help: "organizers/ticket-types-and-capacity",
     helpLabel: "Ticket types and capacity",
   },
