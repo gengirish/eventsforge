@@ -20,6 +20,12 @@ import { toEventDto, type EventDto } from "@/app/api/_dto";
 import { planLimitResponse } from "@/app/api/_plan";
 import { checkPublish, loadOrgPlan, paymentModeRefusal } from "@/lib/plans";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
+import { describeScheduleEdit } from "@/lib/notification-templates";
+import {
+  onEventCancelled,
+  onEventScheduleChanged,
+  scheduleWhatsAppDispatch,
+} from "@/lib/whatsapp-outbox";
 import { revalidatePublicPaths } from "@/lib/revalidate-public";
 
 /**
@@ -77,6 +83,9 @@ export const PATCH = withApiErrors(
         publishedAt: true,
         paymentMode: true,
         registrationClosesAt: true,
+        venueName: true,
+        venueAddress: true,
+        isOnline: true,
         _count: { select: { ticketTypes: true } },
       },
     });
@@ -258,6 +267,16 @@ export const PATCH = withApiErrors(
       }
     }
 
+    // What attendees were told: the date, time and venue. Only a real change to one of them bumps
+    // `scheduleVersion`, so fixing a typo in the description never messages anybody.
+    const scheduleChange = describeScheduleEdit(current, {
+      startsAt: input.startsAt ? startsAt : undefined,
+      endsAt: input.endsAt ? endsAt : undefined,
+      venueName: nullable(input.venueName),
+      venueAddress: nullable(input.venueAddress),
+      isOnline: input.isOnline,
+    });
+
     try {
       const event = await prisma.event.update({
         where: { id: current.id },
@@ -292,12 +311,35 @@ export const PATCH = withApiErrors(
           // POST /api/events and PLAN-REFUNDS-SCANNER.md §S0/§S1.
           status: nextStatus,
           ...statusTimestamps(current.status, nextStatus),
+          ...(scheduleChange ? { scheduleVersion: { increment: 1 } } : {}),
         },
         include: {
           ticketTypes: { orderBy: TIER_ORDER_BY },
           org: { select: { slug: true } },
         },
       });
+
+      // WhatsApp (src/lib/whatsapp-outbox.ts). Each call is one UPDATE that cancels what is still
+      // queued plus, when the event has bookings, one fan-out job row — never a loop over
+      // attendees. The fan-out runs after this response has gone out. Neither call throws.
+      const cancelledNow = event.status === "CANCELLED" && current.status !== "CANCELLED";
+      if (cancelledNow) {
+        await onEventCancelled({
+          orgId: session.orgId,
+          eventId: event.id,
+          cancelledAt: event.cancelledAt ?? new Date(),
+          scheduleVersion: event.scheduleVersion,
+        });
+        scheduleWhatsAppDispatch(`event ${event.id} cancelled`);
+      } else if (scheduleChange && event.status !== "CANCELLED") {
+        await onEventScheduleChanged({
+          orgId: session.orgId,
+          eventId: event.id,
+          scheduleVersion: event.scheduleVersion,
+          change: scheduleChange,
+        });
+        scheduleWhatsAppDispatch(`event ${event.id} rescheduled`);
+      }
 
       // QA D9: hiding or listing an event changes what `/` and the org page list, so refresh
       // them now rather than after their five-minute ISR window. Never throws.

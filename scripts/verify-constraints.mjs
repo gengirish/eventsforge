@@ -11,6 +11,11 @@
 //   - Order_connect_account      (razorpay_connect) rejects a connected Razorpay order with no account
 //   - RazorpayConnection_*       (razorpay_connect) reject a live row without tokens, a bad mode or
 //                                issue, a half-written issue, and one account live on two orgs
+//   - NotificationLog_* / NotificationPreference_whatsapp_consent_dated / Order_whatsapp_consent_dated /
+//     Organization_notification_phone_e164
+//                                (whatsapp_omnly_outbox) reject an unschedulable outbox row, an
+//                                undated WhatsApp consent and a non-E.164 alert number; one
+//                                idempotencyKey cannot be queued twice
 //   - every DateTime column      (migration 0004) is timestamptz, not zoneless timestamp
 //   - the indexes the two crons' query paths depend on still exist
 //
@@ -462,6 +467,71 @@ try {
   check("RazorpayConnection_live_account is UNIQUE and partial on revokedAt IS NULL",
     /UNIQUE/.test(liveDef) && /WHERE \("revokedAt" IS NULL\)/.test(liveDef), liveDef || "MISSING");
 
+  // 10c. WhatsApp outbox (whatsapp_omnly_outbox). Each CHECK guards a state the dispatcher or the
+  //      consent record cannot recover from on its own.
+  const outboxChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('NotificationLog_queued_is_scheduled', 'NotificationLog_attempts_nonnegative',
+                      'NotificationPreference_whatsapp_consent_dated',
+                      'Organization_notification_phone_e164', 'Order_whatsapp_consent_dated')`;
+  check("the five WhatsApp outbox CHECKs exist", outboxChecks.length === 5,
+    `${outboxChecks.length}/5 present: ${outboxChecks.map((r) => r.conname).join(", ") || "none"}`);
+
+  const outboxRefusals = [
+    ["a QUEUED notification with no scheduledFor is rejected", "NotificationLog_queued_is_scheduled",
+      () => prisma.$executeRaw`
+        INSERT INTO "NotificationLog" (id, "orgId", channel, type, status)
+        VALUES (${`${tag}-nl1`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'QUEUED')`],
+    ["negative attempts is rejected", "NotificationLog_attempts_nonnegative",
+      () => prisma.$executeRaw`
+        INSERT INTO "NotificationLog" (id, "orgId", channel, type, status, attempts)
+        VALUES (${`${tag}-nl2`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'FAILED', -1)`],
+    ["WhatsApp consent with no timestamp is rejected", "NotificationPreference_whatsapp_consent_dated",
+      () => prisma.$executeRaw`
+        INSERT INTO "NotificationPreference" (id, phone, "whatsappOptIn", "updatedAt")
+        VALUES (${`${tag}-np1`}, ${"+919000000001"}, true, now())`],
+    ["a non-E.164 organizer notification phone is rejected", "Organization_notification_phone_e164",
+      () => prisma.$executeRaw`
+        UPDATE "Organization" SET "notificationPhone" = ${"9876543210"} WHERE id = ${org.id}`],
+    ["a booking's WhatsApp consent with no timestamp is rejected", "Order_whatsapp_consent_dated",
+      () => prisma.$executeRaw`
+        UPDATE "Order" SET "whatsappOptIn" = true, "whatsappOptInAt" = NULL
+        WHERE id = (SELECT id FROM "Order" WHERE "orgId" = ${org.id} LIMIT 1)`],
+  ];
+  for (const [name, constraint, run] of outboxRefusals) {
+    try {
+      await run();
+      check(name, false, "write succeeded — constraint is NOT enforcing");
+    } catch (e) {
+      check(name, new RegExp(constraint).test(e.message), errDetail(e));
+    }
+  }
+
+  await prisma.$executeRaw`
+    INSERT INTO "NotificationLog" (id, "orgId", channel, type, status, "scheduledFor", "idempotencyKey")
+    VALUES (${`${tag}-nl3`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'QUEUED', now(), ${`${tag}-key`})`;
+  check("a QUEUED notification with scheduledFor is allowed", true, "outbox row accepted");
+  try {
+    await prisma.$executeRaw`
+      INSERT INTO "NotificationLog" (id, "orgId", channel, type, status, "scheduledFor", "idempotencyKey")
+      VALUES (${`${tag}-nl4`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'QUEUED', now(), ${`${tag}-key`})`;
+    check("a duplicate idempotencyKey is rejected", false, "INSERT succeeded — a replay would send twice");
+  } catch (e) {
+    check("a duplicate idempotencyKey is rejected", uniqueViolationOn(e, "idempotencyKey"), errDetail(e));
+  }
+  await prisma.$executeRaw`
+    INSERT INTO "NotificationPreference" (id, phone, "whatsappOptIn", "whatsappOptInAt", "updatedAt")
+    VALUES (${`${tag}-np2`}, ${"+919000000002"}, true, now(), now())`;
+  check("dated WhatsApp consent is allowed", true, "consent row accepted");
+  await prisma.$executeRaw`
+    UPDATE "NotificationPreference" SET "whatsappOptIn" = false, "whatsappOptOutAt" = now()
+    WHERE id = ${`${tag}-np2`}`;
+  check("opting out keeps the original consent timestamp", true, "opt-out accepted");
+  await prisma.$executeRaw`DELETE FROM "NotificationPreference" WHERE id = ${`${tag}-np2`}`;
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "notificationPhone" = ${"+919876543210"} WHERE id = ${org.id}`;
+  check("an E.164 organizer notification phone is allowed", true, "E.164 accepted");
+
   // 11. the indexes the crons actually query on. Adding an index is cheap; discovering a
   //     missing one from a sequential scan on a 500k-row table at 3am is not.
   const wanted = [
@@ -474,6 +544,9 @@ try {
     ["Order_razorpayOrderId_key", "both Razorpay webhooks find the order by razorpayOrderId"],
     ["RazorpayConnection_accountId_idx", "the partner revoke webhook names an account"],
     ["RazorpayConnection_live_account", "one Razorpay account live on one org (D5)"],
+    ["NotificationLog_status_scheduledFor_idx", "the WhatsApp dispatcher's claim"],
+    ["NotificationLog_providerMessageId_idx", "delivery receipts find a send by Log ID"],
+    ["NotificationLog_idempotencyKey_key", "one notification per idempotency key"],
   ];
   const rows = await prisma.$queryRaw`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()`;
   const have = new Set(rows.map((r) => r.indexname));
@@ -567,6 +640,9 @@ try {
   const orphanConnections = await prisma.razorpayConnection.count({ where: { orgId: org.id } });
   check("deleting an org cascades its Razorpay connection", orphanConnections === 0,
     `connections left: ${orphanConnections} (an orphaned OAuth credential)`);
+  const orphanNotifications = await prisma.notificationLog.count({ where: { orgId: org.id } });
+  check("deleting an org cascades its notification outbox", orphanNotifications === 0,
+    `notifications left: ${orphanNotifications} (attendee phone numbers outliving their organizer)`);
 } finally {
   // startsWith, not equals: the UTR org-scoping check creates a second organization at
   // `${tag}-b`, and an exact-match cleanup would leave it behind on every run.

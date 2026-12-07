@@ -100,3 +100,20 @@ for (const name of [
 ]) {
   if (process.env[name]) process.env[name] = "";
 }
+
+/**
+ * The same control, for WhatsApp via Omnly (`src/lib/omnly/config.ts`).
+ *
+ * Omnly has no test mode: a live authkey sends a real, billed WhatsApp message to a real phone,
+ * and fixture numbers like +919876543210 belong to somebody. The flag is blanked as well as the
+ * key, so a test can never reach the send path by inheriting `WHATSAPP_NOTIFICATIONS_ENABLED=true`
+ * from `.env.local` — every test that needs either one stubs it, against a mocked `fetch`.
+ */
+for (const name of [
+  "OMNLY_AUTHKEY",
+  "OMNLY_WEBHOOK_TOKEN",
+  "WHATSAPP_NOTIFICATIONS_ENABLED",
+  "WHATSAPP_INBOUND_ENABLED",
+]) {
+  if (process.env[name]) process.env[name] = "";
+}

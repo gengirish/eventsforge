@@ -4,6 +4,7 @@ import { OrderStatusBadge } from "@/components/dashboard/states";
 import { OrderRowLink } from "@/components/dashboard/order-row-link";
 import { ResendButton } from "@/components/dashboard/resend-button";
 import { WhatsappButton } from "@/components/dashboard/whatsapp-button";
+import { BookingWhatsAppBadge } from "@/components/dashboard/whatsapp-badge";
 import { WhatsappForwardButton } from "@/components/dashboard/whatsapp-forward-button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -57,6 +58,7 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
             <TableHead>Status</TableHead>
             <TableHead className="text-right">Total</TableHead>
             <TableHead>Ticket email</TableHead>
+            <TableHead>WhatsApp</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -123,7 +125,6 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
                       buyerEmail={order.buyerEmail}
                       delivered={order.deliveredAt !== null}
                     />
-                    <WhatsappButton orderId={order.id} buyerName={order.buyerName} />
                     <WhatsappForwardButton orderId={order.id} kind="ticket" />
                   </div>
                 ) : isAwaitingPayment(order) ? (
@@ -131,6 +132,19 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
                 ) : (
                   <span className="text-sm text-[var(--ink-muted)]">—</span>
                 )}
+              </TableCell>
+              {/*
+                WhatsApp via Omnly — the same state-then-action shape as the email cell. Resend is
+                offered only where it can work: a paid booking whose buyer gave a number and ticked
+                the WhatsApp box. Anything else would only earn a refusal toast.
+              */}
+              <TableCell className="whitespace-nowrap">
+                <div className="flex items-center gap-2">
+                  <BookingWhatsAppBadge whatsapp={order.whatsapp} />
+                  {order.status === "PAID" && order.hasPhone && order.whatsappOptIn ? (
+                    <WhatsappButton orderId={order.id} buyerName={order.buyerName} label="Resend" />
+                  ) : null}
+                </div>
               </TableCell>
             </OrderRowLink>
           ))}

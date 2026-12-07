@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { reconcileOrders, type ReconcileAlert } from "@/lib/reconcile";
 import type { ApiResponse } from "@/lib/api-response";
+import { sweepWhatsApp, type WhatsAppSweepSummary } from "@/lib/whatsapp-outbox";
 
 /**
  * GET/POST /api/cron/reconcile-orders — the money-and-delivery recovery sweep.
@@ -67,6 +68,8 @@ type ReconcileOrdersDto = {
   connectionsRenewed: number;
   alerts: ReconcileAlert[];
   durationMs: number;
+  /** The WhatsApp outbox step. Counts only — never a payload, which can carry a ticket token. */
+  whatsapp: WhatsAppSweepSummary;
 };
 
 /**
@@ -104,6 +107,18 @@ async function handle(req: NextRequest): Promise<Response> {
 
   try {
     const result = await reconcileOrders();
+
+    // The WhatsApp outbox's daily step (src/lib/whatsapp-outbox.ts): reminders that came due,
+    // retries, and any paid order whose after-response enqueue never ran. On this tick rather than
+    // a schedule of its own — CLAUDE.md, "Crons": one tick, so the compute still gets to idle.
+    // Never throws; a WhatsApp problem cannot fail the money sweep above.
+    const whatsapp = await sweepWhatsApp();
+    if (whatsapp.dispatch.failed > 0 || whatsapp.dispatch.recovered > 0) {
+      console.error(
+        `[cron/reconcile-orders] WHATSAPP: ${whatsapp.dispatch.failed} notification(s) failed and ` +
+          `${whatsapp.dispatch.recovered} were found interrupted mid-send.`
+      );
+    }
 
     // A quiet tick logs nothing. This runs 96 times a day and a log line per tick is how the one
     // that matters gets scrolled past.
@@ -183,6 +198,7 @@ async function handle(req: NextRequest): Promise<Response> {
         connectionsRenewed: result.connectionsRenewed,
         alerts: result.alerts,
         durationMs: result.durationMs,
+        whatsapp,
       },
     });
   } catch (err) {

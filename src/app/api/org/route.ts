@@ -115,6 +115,8 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       website: nullable(input.website),
       supportEmail: nullable(input.supportEmail),
       supportPhone: nullable(input.supportPhone),
+      // The organizer's private WhatsApp number; its own column, never `supportPhone` (public).
+      notificationPhone: nullable(input.notificationPhone),
       feeBearer: input.feeBearer,
       // The take rate. Changing it affects **new orders only** — every existing Order carries
       // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md forbids recomputing a

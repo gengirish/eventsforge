@@ -248,6 +248,15 @@ export const orgUpdateSchema = z
      * stores E.164, exactly like the buyer box at checkout. `""` still clears the column.
      */
     supportPhone: optionalPhoneSchema,
+    /**
+     * The organizer's own WhatsApp number for "new booking" notifications — private, OWNER-only,
+     * and never `supportPhone` (which is public). Indian mobiles only: Omnly is configured for +91,
+     * and refusing here beats a notification that fails on every booking. `""` clears it.
+     */
+    notificationPhone: optionalPhoneSchema.refine(
+      (value) => value == null || value === "" || /^\+91[6-9]\d{9}$/.test(value),
+      "WhatsApp notifications can only go to an Indian mobile number (+91 followed by 10 digits)"
+    ),
     feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
     /**
      * The platform take rate, editable by an OWNER.
@@ -942,6 +951,12 @@ export const checkoutHoldSchema = z.object({
    * that sets this is the only thing that may.
    */
   marketingOptIn: z.boolean().default(false),
+  /**
+   * "Send my tickets and event updates on WhatsApp" — for THIS booking, to `buyer.phone`.
+   * Defaults **false**, ships unticked, never derived from `marketingOptIn` or from a phone being
+   * present. Ignored when there is no phone. Written by `recordCheckoutWhatsAppConsent()`.
+   */
+  whatsappOptIn: z.boolean().default(false),
 });
 
 export type CheckoutHoldInput = z.infer<typeof checkoutHoldSchema>;
@@ -1549,3 +1564,39 @@ export const orgPlanSetSchema = z
   });
 
 export type OrgPlanSetInput = z.infer<typeof orgPlanSetSchema>;
+
+/**
+ * WhatsApp notification list — `/dashboard/notifications` and `GET /api/admin/notifications`.
+ * Same posture as `orderListQuerySchema`: a malformed param narrows nothing rather than erroring,
+ * and `pageSize` is bounded because it becomes a `take`. `orgSlug` is read only by the admin route;
+ * the dashboard page scopes by the session's org and ignores it.
+ */
+export const NOTIFICATION_FILTER_STATES = [
+  "QUEUED",
+  "SENT",
+  "DELIVERED",
+  "READ",
+  "FAILED",
+  "NO_CONSENT",
+  "OFF",
+  "CANCELLED",
+] as const;
+export const NOTIFICATION_FILTER_TYPES = [
+  "TICKET_ISSUED",
+  "EVENT_REMINDER_24H",
+  "EVENT_REMINDER_2H",
+  "EVENT_UPDATED",
+  "EVENT_CANCELLED",
+  "ORGANIZER_NEW_ORDER",
+] as const;
+
+export const notificationListQuerySchema = z.object({
+  state: z.enum(NOTIFICATION_FILTER_STATES).optional().catch(undefined),
+  type: z.enum(NOTIFICATION_FILTER_TYPES).optional().catch(undefined),
+  eventId: z.string().trim().min(1).max(64).optional().catch(undefined),
+  orgSlug: z.string().trim().min(1).max(80).optional().catch(undefined),
+  page: z.coerce.number().int().min(1).default(1).catch(1),
+  pageSize: z.coerce.number().int().min(10).max(200).default(50).catch(50),
+});
+
+export type NotificationListQuery = z.infer<typeof notificationListQuerySchema>;

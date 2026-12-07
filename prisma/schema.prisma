@@ -205,6 +205,17 @@ enum NotificationChannel {
   WHATSAPP
 }
 
+/// Synchronous sends (`notify()`, email today) go PENDING → SENT | FAILED in one call.
+/// Outbox sends (WhatsApp via Omnly) start QUEUED and are claimed by the dispatcher:
+///
+///   QUEUED → PENDING → SENT → DELIVERED → READ        (FAILED allowed from SENT)
+///          ↘ CANCELLED                                (a reminder for a cancelled event)
+///   SKIPPED_DISABLED / SKIPPED_NO_CONSENT              (terminal, written at enqueue, never sent)
+///
+/// **PENDING is the outbox's "sending" state, deliberately not a separate SENDING value.** Both
+/// mean the same thing: the row was written or claimed before the provider call, so a crash leaves
+/// a visible "we may have sent this". A second name for it would let two code paths disagree about
+/// which one a half-finished send is in.
 enum NotificationStatus {
   PENDING
   SENT
@@ -212,12 +223,34 @@ enum NotificationStatus {
   READ
   FAILED
   BOUNCED
+  QUEUED
+  SKIPPED_DISABLED
+  SKIPPED_NO_CONSENT
+  CANCELLED
+}
+
+/// Who a notification is addressed to. An organizer alert and an attendee ticket share the log
+/// but never a consent rule: the organizer's number is one they typed into their own settings.
+enum NotificationRecipientRole {
+  ATTENDEE
+  ORGANIZER
+}
+
+/// Where a `NotificationEvent` came from: a delivery receipt, or an inbound reply.
+enum NotificationEventSource {
+  STATUS
+  INBOUND
 }
 
 enum NotificationType {
   ORDER_CONFIRMED
   TICKET_ISSUED
   EVENT_REMINDER_24H
+  /// Scheduled only when `WHATSAPP_REMINDER_OFFSETS_HOURS` includes 2. Off by default: on the
+  /// daily cron tick Hobby allows, a "2 hours before" message cannot be delivered on time.
+  EVENT_REMINDER_2H
+  /// To the organizer's `Organization.notificationPhone` when an order is paid.
+  ORGANIZER_NEW_ORDER
   EVENT_UPDATED
   EVENT_CANCELLED
   REFUND_ISSUED
@@ -259,6 +292,17 @@ model Organization {
 
   supportEmail String?
   supportPhone String?
+
+  /// Where WhatsApp alerts for THIS organization's own staff go (`ORGANIZER_NEW_ORDER`). E.164.
+  ///
+  /// **Not `supportPhone`.** That one is printed on public pages for buyers to call; this one is a
+  /// private send target. Same string shape, opposite exposure class — the `collectionVpa` /
+  /// `payoutVpa` argument. Reusing `supportPhone` would mean an organizer who publishes a shared
+  /// helpline gets every sale alert on it, and one who wants alerts must publish their own number.
+  ///
+  /// `Organization_notification_phone_e164` (raw SQL) refuses anything but E.164, because this
+  /// column is handed straight to a provider as a recipient.
+  notificationPhone String?
 
   /// The organizer's accent colour, as `#rrggbb`. Rendered on the public event page, the org page,
   /// the wallet page and the ticket email.
@@ -370,6 +414,8 @@ model Organization {
   settlements        Settlement[]
   verificationEvents OrderVerificationEvent[]
   transfers          TicketTransfer[]
+
+  notificationEvents NotificationEvent[]
 
   /// The org's Razorpay OAuth connection for the RAZORPAY_CONNECT rail, if it ever connected one.
   /// A row with `revokedAt` set is history, not a live connection.
@@ -529,6 +575,16 @@ model Event {
   /// twenty-one edits and twenty-one chances to mistype one.
   registrationClosesAt DateTime? @db.Timestamptz(3)
 
+  /// Bumped by one each time an edit changes what an attendee was told: `startsAt`, `endsAt`,
+  /// `venueName`, `venueAddress` or `isOnline`. Nothing else moves it — a typo fixed in the
+  /// description is not news to anyone holding a ticket.
+  ///
+  /// It is the version half of the `EVENT_UPDATED` idempotency key
+  /// (`EVENT_UPDATED:{eventId}:v{n}:{phone}`). `updatedAt` cannot do that job: it moves on every
+  /// save, so a second unrelated edit would mint a second "your event changed" message for a
+  /// change already announced.
+  scheduleVersion Int @default(0)
+
   /// Unlisted: kept off `/` and `/o/<orgSlug>`, and its own page is `noindex` (QA D9,
   /// 2026-12-06). It does **not** close the event. `/e/<slug>` still renders and still sells to
   /// anyone holding the link, so hiding a live event never strands a buyer mid-checkout or a
@@ -541,15 +597,16 @@ model Event {
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
-  ticketTypes TicketType[]
-  fields      RegistrationField[]
-  orders      Order[]
-  tickets     Ticket[]
-  holds       Hold[]
-  promoCodes  PromoCode[]
-  settlements Settlement[]
-  transfers   TicketTransfer[]
-  mealCoupons MealCoupon[]
+  ticketTypes   TicketType[]
+  fields        RegistrationField[]
+  orders        Order[]
+  tickets       Ticket[]
+  holds         Hold[]
+  promoCodes    PromoCode[]
+  settlements   Settlement[]
+  transfers     TicketTransfer[]
+  mealCoupons   MealCoupon[]
+  notifications NotificationLog[]
 
   @@index([orgId])
   @@index([status, startsAt])
@@ -760,6 +817,16 @@ model Order {
   buyerName  String
   buyerEmail String
   buyerPhone String? // E.164
+
+  /// The checkout box "Send my tickets and event updates on WhatsApp", ticked for THIS booking.
+  /// Unticked by default and never inferred. An attendee WhatsApp message about this order needs
+  /// this **and** phone-level consent not withdrawn since (`NotificationPreference`, where a STOP
+  /// reply lands) — so a STOP silences every booking, and ticking once never opts a number into
+  /// bookings it was not ticked on. Comp invites and imports leave it false.
+  whatsappOptIn   Boolean   @default(false)
+  /// When it was ticked. Required while `whatsappOptIn` is true (`Order_whatsapp_consent_dated`,
+  /// raw SQL) — the half of a consent record that makes it defensible.
+  whatsappOptInAt DateTime? @db.Timestamptz(3)
 
   // Money, all paise. See BLUEPRINT.md §4.6.
   subtotalPaise    Int
@@ -1292,14 +1359,103 @@ model NotificationLog {
   orderId  String?
   ticketId String?
 
+  /// The provider's id for this send — Omnly's "Log ID" for WhatsApp, AgentMail's message id for
+  /// email. Delivery receipts are matched on it, hence the index.
   providerMessageId String?
+  /// The most recent failure, redacted. On an outbox row it is overwritten per attempt.
   error             String?
   sentAt            DateTime? @db.Timestamptz(3)
   createdAt         DateTime  @default(now()) @db.Timestamptz(3)
 
+  // ── Outbox (WhatsApp via Omnly) ───────────────────────────────────────────────────────────
+  //
+  // A synchronous `notify()` row leaves every column below at its default. An outbox row is
+  // written QUEUED with `scheduledFor` and `idempotencyKey` set, and claimed by the dispatcher with
+  // `FOR UPDATE SKIP LOCKED` on `(status, scheduledFor)`.
+
+  recipientRole NotificationRecipientRole @default(ATTENDEE)
+
+  /// Set on every event-scoped row, so cancelling or rescheduling an event can find its pending
+  /// reminders without joining through orders. `SET NULL`, not cascade: deleting an event must
+  /// not erase the record of what was sent about it.
+  eventId String?
+  event   Event?  @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  /// The Omnly template id (`wid`) actually used, snapshotted — the env var can change between
+  /// enqueue and a delivery receipt arriving days later.
+  templateWid String?
+
+  /// The resolved template variables (`bodyValues`, `headerValues`, `buttonParamValue`), frozen at
+  /// enqueue. The dispatcher sends exactly this, so a retry three hours later says what the first
+  /// attempt would have said. May carry a `/t/<token>` suffix — a bearer credential — which is why
+  /// no DTO may expose this column.
+  payload Json?
+
+  /// The provider's response body, **redacted** before it is written. Omnly's documentation does
+  /// not define a response schema, so this is the only record of what it actually returned.
+  providerResponse Json?
+
+  attempts Int @default(0)
+
+  /// `{TYPE}:{orderId|ticketId|eventId[:vN]}:{e164}`. Unique, nullable: legacy synchronous rows
+  /// carry none, and Postgres lets any number of NULLs share a unique index. A replayed webhook
+  /// that reaches the enqueue twice hits this and gets the existing row back.
+  idempotencyKey String? @unique
+
+  /// When the dispatcher may send it. Required while QUEUED (`NotificationLog_queued_is_scheduled`,
+  /// raw SQL) — a queued row with no time would match no claim and sit there for ever. A retry
+  /// pushes it forward for backoff.
+  scheduledFor DateTime? @db.Timestamptz(3)
+
+  deliveredAt DateTime? @db.Timestamptz(3)
+  readAt      DateTime? @db.Timestamptz(3)
+  /// `@default(now())` as well as `@updatedAt` so the column can be added to a populated table.
+  updatedAt   DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
+
+  events NotificationEvent[]
+
   @@index([orgId, createdAt])
   @@index([orderId])
   @@index([status])
+  /// The dispatcher's claim: `WHERE status = 'QUEUED' AND "scheduledFor" <= now()`.
+  @@index([status, scheduledFor])
+  /// Delivery receipts look rows up by the provider's Log ID.
+  @@index([providerMessageId])
+  /// Cancel or reschedule an event's pending reminders.
+  @@index([eventId, type, status])
+}
+
+/// One delivery receipt or inbound message from a provider, exactly as received (redacted).
+/// Append-only audit; the status transition it caused is applied to `NotificationLog`.
+///
+/// **`orgId` is nullable, unlike every tenant table.** A receipt for a Log ID we do not recognise
+/// belongs to nobody, and it is still worth keeping: it is how a mis-pointed webhook or a
+/// provider-side replay gets noticed. When the receipt matches a row, `orgId` is copied from it
+/// and cascades, so deleting an organization deletes the phone numbers recorded against it.
+model NotificationEvent {
+  id    String        @id @default(cuid())
+  orgId String?
+  org   Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  notificationId String?
+  notification   NotificationLog? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+
+  source   NotificationEventSource
+  provider String                  @default("omnly")
+
+  providerMessageId String?
+  /// The provider's status word as sent (`"delivered"`, `"READ"`, …), before normalisation, so a
+  /// value the parser did not recognise is still on record.
+  providerStatus    String?
+  phone             String?
+  /// The whole body, redacted, with keys as received.
+  payload           Json
+
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([notificationId])
+  @@index([providerMessageId])
+  @@index([orgId, receivedAt])
 }
 
 /// A meal a ticket entitles its holder to collect, redeemed once at a food counter.
@@ -1349,11 +1505,22 @@ model MealCoupon {
 
 /// Opt-out is keyed by contact, not by account — attendees have no accounts.
 model NotificationPreference {
-  id            String  @id @default(cuid())
-  email         String? @unique
-  phone         String? @unique
-  emailOptOut   Boolean @default(false)
-  whatsappOptIn Boolean @default(false)
+  id               String    @id @default(cuid())
+  email            String?   @unique
+  phone            String?   @unique
+  emailOptOut      Boolean   @default(false)
+  /// Transactional WhatsApp consent: tickets, reminders, changes to an event they hold a ticket
+  /// for. Set only by the unticked checkout box ("Send my tickets and event updates on WhatsApp"),
+  /// never inferred from a phone number being present.
+  whatsappOptIn    Boolean   @default(false)
+  /// When they agreed. Required while `whatsappOptIn` is true
+  /// (`NotificationPreference_whatsapp_consent_dated`, raw SQL) — the same rule as
+  /// `marketingOptInAt`, for the same DPDP reason.
+  whatsappOptInAt  DateTime? @db.Timestamptz(3)
+  /// When they withdrew it (a STOP reply, or a future opt-out link). Opting out sets
+  /// `whatsappOptIn = false` and stamps this; `whatsappOptInAt` is left in place as the record of
+  /// what was once agreed. A later checkout tick re-consents explicitly and is honoured.
+  whatsappOptOutAt DateTime? @db.Timestamptz(3)
 
   /// Consent to be told about FUTURE events. Deliberately a third flag rather than a reuse of
   /// `whatsappOptIn`.

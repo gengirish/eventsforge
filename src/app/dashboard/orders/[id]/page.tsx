@@ -9,6 +9,7 @@ import {
 } from "@/components/dashboard/data";
 import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
+import { WhatsAppPanel } from "@/components/dashboard/whatsapp-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
 import { isAwaitingStale } from "@/lib/order-staleness";
@@ -200,6 +201,7 @@ export default async function OrderDetailPage({ params }: Props) {
       />
 
       <DeliveryPanel order={order} />
+      <WhatsAppPanel order={order} />
 
       <RefundPanel order={order} isOwner={isOwner} offlineRefunds={offlineRefunds} />
     </div>

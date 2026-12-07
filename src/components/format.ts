@@ -112,6 +112,29 @@ export function formatDateTime(iso: string, timeZone: string): string {
 }
 
 /**
+ * "hh:mm AM IST" — twelve-hour, zero-padded, with the zone's short name. The WhatsApp templates and
+ * the WhatsApp dashboard screens both print times this way (`hh:mm A IST`), so it is one function.
+ */
+export function formatTime12(iso: string, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(new Date(iso));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const hour = get("hour").padStart(2, "0");
+  const minute = get("minute").padStart(2, "0");
+  const period = get("dayPeriod").toUpperCase();
+  return `${hour}:${minute} ${period} ${zoneLabel(iso, timeZone)}`;
+}
+
+/** "DD/MM/YYYY, hh:mm AM IST" — `formatDate()` plus `formatTime12()`. */
+export function formatDateTime12(iso: string, timeZone: string): string {
+  return `${formatDate(iso, timeZone)}, ${formatTime12(iso, timeZone)}`;
+}
+
+/**
  * The three lines of the date block on an event card — `{ day: "12", month: "AUG",
  * weekday: "SAT" }`.
  *

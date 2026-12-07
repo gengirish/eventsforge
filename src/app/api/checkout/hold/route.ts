@@ -13,6 +13,7 @@ import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { checkoutHoldSchema, firstIssueMessage } from "@/lib/validations";
 import type { TierAvailability } from "@/lib/inventory";
 import { recordMarketingConsent } from "@/lib/notifications";
+import { recordCheckoutWhatsAppConsent } from "@/lib/whatsapp-consent";
 
 /**
  * POST /api/checkout/hold — reserve seats and open a PENDING order.
@@ -195,6 +196,14 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
       availability: result.availability,
       issues: result.issues,
     });
+  }
+
+  // The WhatsApp box, for this booking. Written now — after the order exists, before this response
+  // and therefore before any payment can land and enqueue messages — and only when ticked: an
+  // unticked box is no consent, never a withdrawal. Never throws; a failed write means no WhatsApp
+  // for this booking, which is the cautious failure, not a failed checkout.
+  if (input.whatsappOptIn && input.buyer.phone) {
+    await recordCheckoutWhatsAppConsent({ orderId: result.order.id });
   }
 
   // A ₹0 order never touches either rail; the client confirms it directly. Every downstream

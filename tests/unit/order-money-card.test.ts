@@ -48,6 +48,10 @@ function order(status: OrderStatus, paymentMode: PaymentMode, over: Partial<Orde
     gatewayRefundable: paymentMode === "GATEWAY",
     refundExecutor:
       paymentMode === "UPI_VPA" ? "OFFLINE" : paymentMode === "RAZORPAY_CONNECT" ? "CONNECTED" : "PLATFORM",
+    whatsapp: null,
+    whatsappOptIn: false,
+    whatsappOptInAt: null,
+    whatsappMessages: [],
   } as OrderDetail;
   return { ...base, ...over };
 }
