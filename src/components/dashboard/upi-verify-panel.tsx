@@ -19,7 +19,9 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import type { OrderDetail } from "@/components/dashboard/data";
+import type { OrderDetail, OrderVerificationHistoryEntry } from "@/components/dashboard/data";
+import { orderLiveBase, useOrderLive } from "@/components/dashboard/order-live-state";
+import { useRefreshAfterMutation } from "@/components/use-refresh-after-mutation";
 import { HelpLink } from "@/components/help/help-link";
 import { WhatsappForwardButton } from "@/components/dashboard/whatsapp-forward-button";
 
@@ -65,8 +67,28 @@ type OrderRejectDto = {
 
 const IST = "Asia/Kolkata";
 
-export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
+/** A decision this session just made, shown until the refreshed history has caught up. */
+type LocalEntry = { base: string; entry: OrderVerificationHistoryEntry };
+
+const historyKey = (h: OrderVerificationHistoryEntry[]) => {
+  const last = h[h.length - 1];
+  return `${h.length}|${last ? `${last.action}|${last.at}` : ""}`;
+};
+
+export function UpiVerifyPanel({
+  order,
+  history = [],
+}: {
+  order: OrderDetail;
+  history?: OrderVerificationHistoryEntry[];
+}) {
   const router = useRouter();
+  // Prefer the page-level provider so the header badge and "Paid" cell share this refresh's
+  // `refreshing` flag; fall back to a private one wherever the panel is mounted bare.
+  const own = useRefreshAfterMutation();
+  const live = useOrderLive();
+  const { refresh, refreshing } = live ?? own;
+  const [local, setLocal] = useState<LocalEntry | null>(null);
 
   const [note, setNote] = useState("");
   const [verifyOpen, setVerifyOpen] = useState(false);
@@ -81,9 +103,22 @@ export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
   // NULLs `upiUtr` server-side, so the `router.refresh()` below would otherwise make this whole
   // panel disappear the instant the confirmation it exists to show would first render.
   if (order.paymentMode !== "UPI_VPA") return null;
-  if (order.upiUtr === null && !rejectResult) return null;
+  // History keeps the panel on screen after a reject-and-reload: the reject NULLs `upiUtr`, and
+  // hiding the panel would hide the only record of who rejected what and why.
+  if (order.upiUtr === null && !rejectResult && !verifyResult && history.length === 0) return null;
 
-  const pending = order.status === "PENDING" && order.verifiedAt === null && !rejectResult;
+  // What the server says, then what this session has just done — `verifyResult` / `rejectResult`
+  // are held in state, so the buttons go and the verdict shows the instant the API answers,
+  // rather than after a refresh that on production latency takes seconds (QA P2-4).
+  const pending =
+    order.status === "PENDING" &&
+    order.verifiedAt === null &&
+    order.upiUtr !== null &&
+    !verifyResult &&
+    !rejectResult;
+
+  // Drop the local line the moment the refreshed history differs from the one it was made against.
+  const shown = local && local.base === historyKey(history) ? [...history, local.entry] : history;
 
   async function verify() {
     setBusy("verify");
@@ -104,11 +139,25 @@ export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
     }
 
     setVerifyResult(res.data);
+    setLocal({
+      base: historyKey(history),
+      entry: {
+        action: "VERIFIED",
+        at: res.data.verifiedAt,
+        actor: "You",
+        note: note.trim() || null,
+        utr: order.upiUtr,
+      },
+    });
+    live?.apply(orderLiveBase(order.status, order.paidAt), {
+      status: "PAID",
+      paidAt: res.data.verifiedAt,
+    });
     toast.success(
       `Verified — ${res.data.ticketCount} ticket${res.data.ticketCount === 1 ? "" : "s"} issued`
     );
     setNote("");
-    router.refresh();
+    refresh();
   }
 
   async function reject() {
@@ -130,9 +179,19 @@ export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
     }
 
     setRejectResult(res.data);
+    setLocal({
+      base: historyKey(history),
+      entry: {
+        action: "REJECTED",
+        at: res.data.rejectedAt,
+        actor: "You",
+        note: note.trim() || null,
+        utr: res.data.clearedUtr,
+      },
+    });
     toast.success("Claim rejected — the reference has been cleared");
     setNote("");
-    router.refresh();
+    refresh();
   }
 
   return (
@@ -220,12 +279,49 @@ export function UpiVerifyPanel({ order }: { order: OrderDetail }) {
               <WhatsappForwardButton orderId={order.id} kind="claim-rejected" />
             </div>
           </div>
-        ) : order.verifiedAt !== null ? (
+        ) : order.verifiedAt !== null && shown.length === 0 ? (
           <div className="flex gap-3 rounded-[var(--radius-base)] border border-[var(--positive)] bg-[color-mix(in_oklch,var(--positive),transparent_92%)] px-4 py-3 text-sm">
             <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-[var(--positive)]" />
             <p className="text-[var(--ink-muted)]">
               Verified {formatDateTime(order.verifiedAt, IST)}.
             </p>
+          </div>
+        ) : null}
+
+        {refreshing ? (
+          <p
+            role="status"
+            data-testid="upi-refreshing"
+            className="flex items-center gap-2 text-sm text-[var(--ink-muted)]"
+          >
+            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+            Updating order…
+          </p>
+        ) : null}
+
+        {shown.length > 0 ? (
+          <div className="space-y-2 border-t border-[var(--line)] pt-4">
+            <h3 className="text-sm font-semibold">Verification history</h3>
+            <ul data-testid="upi-verification-history" className="space-y-1.5 text-sm">
+              {shown.map((h, i) => (
+                <li key={`${h.action}-${h.at}-${i}`} data-testid="upi-verification-entry">
+                  <span
+                    className={
+                      h.action === "VERIFIED"
+                        ? "font-medium text-[var(--positive)]"
+                        : "font-medium text-[var(--warning)]"
+                    }
+                  >
+                    {h.action === "VERIFIED" ? "Verified" : "Rejected"}
+                  </span>{" "}
+                  {formatDateTime(h.at, IST)} by {h.actor}
+                  {h.note ? <> &mdash; {h.note}</> : null}
+                  {h.action === "REJECTED" && h.utr ? (
+                    <span className="text-[var(--ink-muted)]"> (UTR {h.utr})</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
 
