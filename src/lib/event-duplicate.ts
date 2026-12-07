@@ -151,10 +151,8 @@ export async function duplicateEvent(input: DuplicateEventInput): Promise<Duplic
   } = source;
   const eventData: Record<string, unknown> = { ...scalars };
   for (const key of EVENT_NOT_COPIED) delete eventData[key];
-  // The IntelliForge gateway was retired for new choices on 2026-12-04 (`GATEWAY_RETIRED`). A
-  // straggler still on it may be duplicated, and a copy is a NEW event, so it lands on Direct UPI
-  // like every migrated event. The copy is a DRAFT; publishing it still requires a collection VPA.
-  if (eventData.paymentMode === "GATEWAY") eventData.paymentMode = "UPI_VPA";
+  // The copy keeps the source's rail, GATEWAY included: that rail was retired for new choices on
+  // 2026-12-04 and re-opened on 2026-12-06, so it is no longer rewritten to UPI_VPA here.
 
   // The slug check is a read, so two simultaneous duplicates can race to the same candidate;
   // the unique index decides and the loser retries with the next suffix.

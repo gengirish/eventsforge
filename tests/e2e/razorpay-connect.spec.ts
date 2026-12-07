@@ -558,11 +558,11 @@ test("composer: on the connected rail with no connection, 'Publish now' is disab
   // Move off the rail: the Connect block lifts, and — the platform being unconfigured — the
   // connected option now refuses to be chosen again and says so.
   //
-  // This used to move to "GATEWAY" and assert Publish now became enabled. The gateway is retired
-  // for new choices (2026-12-04) and is no longer offered, and the only remaining rail, Direct
-  // UPI, is itself blocked on this org because it has no collection VPA. So the lift is asserted
-  // as the reason changing: the hint stops naming the Razorpay connection and names the VPA.
-  await expect(paymentMode.locator('option[value="GATEWAY"]')).toHaveCount(0);
+  // The lift is asserted as the reason changing: Direct UPI is itself blocked on this org
+  // because it has no collection VPA, so the hint stops naming the Razorpay connection and names
+  // the VPA. (The IntelliForge gateway — "GATEWAY", offered again since 2026-12-06 — would lift
+  // the block outright; `gateway-rail.spec.ts` and `event-composer.spec.ts` cover that.)
+  await expect(paymentMode.locator('option[value="GATEWAY"]')).toHaveCount(1);
   await paymentMode.selectOption("UPI_VPA");
   await expect(hint).toHaveText("Add a collection UPI id in Settings to publish on the direct-UPI rail.");
   await expect(connectOption).toBeDisabled();
