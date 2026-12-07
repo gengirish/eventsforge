@@ -94,6 +94,12 @@ Three families, exactly as the parent brand ships them.
   numerals and is a straight upgrade — JetBrains Mono is genuinely tabular, and a ticket code
   in mono reads as a code rather than as prose.
 
+**All three are self-hosted** from `src/app/fonts/` through `next/font/local` (since 2026-12-07),
+never fetched from Google at build time. Each family is two files, Google's `latin` and `latin-ext`
+subsets, and **`₹` lives only in `latin-ext`**. Dropping that file, or putting a fallback ahead of
+it in a stack, silently sets every rupee sign in Arial. `src/app/layout.tsx` explains the order, and
+`tests/e2e/self-hosted-fonts.spec.ts` asserts it.
+
 | Level | Family | Size (mobile → desktop) | Weight | Tracking | Leading |
 |---|---|---|---|---|---|
 | Display | Plus Jakarta Sans | 40px → 68px | 800 | `-0.03em` | 1.02 |

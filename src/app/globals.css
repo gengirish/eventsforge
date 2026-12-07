@@ -138,9 +138,13 @@
   --color-brand: var(--brand);
 
   /* next/font sets these on <html>; the literal stacks are the fallback. */
-  --font-sans: var(--font-source-sans, ui-sans-serif, system-ui, sans-serif);
-  --font-display: var(--font-jakarta, var(--font-source-sans, ui-sans-serif, system-ui));
-  --font-mono: var(--font-jetbrains, ui-monospace, SFMono-Regular, Menlo, monospace);
+  /* Each family is a latin face then a latin-ext face (the one with ₹) — see layout.tsx. */
+  --font-sans: var(--font-source-sans, ui-sans-serif), var(--font-source-sans-ext, ui-sans-serif),
+    system-ui, sans-serif;
+  --font-display: var(--font-jakarta, var(--font-source-sans, ui-sans-serif)),
+    var(--font-jakarta-ext, var(--font-source-sans-ext, ui-sans-serif)), system-ui;
+  --font-mono: var(--font-jetbrains, ui-monospace), var(--font-jetbrains-ext, ui-monospace),
+    SFMono-Regular, Menlo, monospace;
   --font-heading: var(--font-display);
 
   --color-sidebar-ring: var(--sidebar-ring);
