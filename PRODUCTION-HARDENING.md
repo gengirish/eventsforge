@@ -156,7 +156,13 @@ on an already-paid-out order becomes a debit on that event's *next* batch, and a
 collect that; it is netted off their next payout, and if the event never sells again it stays
 outstanding with nothing chasing it.
 
-### 1.4b The Razorpay webhook must name `www.eventsforge.app` — OPEN until confirmed
+### 1.4b The Razorpay webhook must name `www.eventsforge.app` — URL CHANGED 2026-12-07, delivery not yet observed
+
+**Status:** the owner changed the URL in the Razorpay dashboard on 2026-12-07. No delivery has
+arrived at the new address yet, because no payment has been made since. The last `WebhookEvent`
+row, at 04:01 UTC that day, predates the change: a `payment.captured` for an order EventsForge
+never created, acknowledged as `ORDER_NOT_FOUND`. Close this item when the first real gateway
+purchase shows a `WebhookEvent` with `processedAt` set.
 
 By 2026-12-07, `eventsforge.intelliforge.tech` 308-redirects to `https://www.eventsforge.app`.
 Razorpay does not follow redirects. A webhook URL still naming the old host therefore fails every

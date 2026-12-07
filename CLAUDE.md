@@ -113,7 +113,8 @@ breaks every paid checkout, because the old code throws on a NULL `platformFeeBp
 - **The Razorpay dashboard webhook must name `https://www.eventsforge.app/api/webhooks/razorpay`.**
   `eventsforge.intelliforge.tech` now 308s to `www`, and Razorpay does not follow redirects. A
   webhook pointing at the old host fails every delivery, leaving only `/confirm` and the **daily**
-  `recoverPayments()` sweep. That is up to 24 hours paid-with-no-ticket.
+  `recoverPayments()` sweep. That is up to 24 hours paid-with-no-ticket. **The owner changed the
+  URL on 2026-12-07**; no delivery has reached the new address yet (PRODUCTION-HARDENING §1.4b).
 - **Not re-proven with money since the re-open.** The rail's code paths are the ones proven on
   2026-08-18/29. The new fee resolver, and the webhook on the new host, have taken no real payment
   yet. One small real gateway purchase is the proof.
