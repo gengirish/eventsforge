@@ -86,7 +86,8 @@ Two consequences worth naming, because they are what this plan actually buys:
    conversation, not a mechanism.
 2. **Nothing would notice a zeroed fee.** CLAUDE.md already flags that `OWNER` is the organizer's
    own role and any organizer can zero their own `platformFeeBps` through `PUT /api/org`. With no
-   settlement ledger there is no artefact in which that shows up.
+   settlement ledger there is no artefact in which that shows up. *(Closed 2026-12-07: the rate
+   is operator-only now, through `POST /api/admin/fees`; see PRODUCTION-HARDENING §1.4.)*
 
 **Most of the schema is already there.** This is a `src/lib/` + one route + one screen job, not a
 migration-heavy one.
@@ -109,7 +110,8 @@ This makes it the first real `/api/admin/*` route, so it also establishes `requi
 That is shared infrastructure, not a cost this feature bears alone: **GO-TO-MARKET.md:346 already
 tracks "move `platformFeeBps` / `platformFeeFlatPaise` behind `ADMIN_SECRET`" as a launch
 blocker**, reasoned as *"revenue is not enforceable while any organizer can zero their own fee."*
-Same argument, same helper. Do them together.
+Same argument, same helper. Do them together. *(They were not done together. Settlement shipped
+2026-08-28; the fee move used the same helper and went live 2026-12-07.)*
 
 `ADMIN_SECRET=` is already declared in `.env.example:92` — provisioned but unset and unused. No
 new environment variable; it just needs a value in Vercel.
@@ -439,8 +441,8 @@ non-loopback host.
   organizer notification).
 - **`/dashboard/billing`'s own copy** — the stale phase-9 sentence is user-visible and wrong.
 - **`src/content/help/`** — a "How and when you get paid" article, declaring its sources in the
-  opening comment per the standing rule. It must **not** quote a platform fee rate (per-org and
-  OWNER-editable, so any number is wrong for somebody) and must **not** describe an automated
+  opening comment per the standing rule. It must **not** quote a platform fee rate (a platform
+  rate with per-org overrides, so any number is wrong for somebody) and must **not** describe an automated
   payout, because there isn't one. `tests/unit/help-registry.test.ts` greps for both.
 
 ---
@@ -569,12 +571,15 @@ voided, `Order.refundedPaise` bumped to 4050 in the same transaction. The order'
 ### V2 — drain it · `POST /api/cron/drain-refunds`
 
 Step 2 of the cut claims **`status = 'PROCESSED'` only**, so a `PENDING` refund is invisible to
-it. Drive the sweep by hand rather than waiting for the hourly tick:
+it. Drive the sweep by hand rather than waiting for the daily tick:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
-  https://eventsforge.intelliforge.tech/api/cron/drain-refunds
+  https://www.eventsforge.app/api/cron/drain-refunds
 ```
+
+(The old `eventsforge.intelliforge.tech` host now 308s to `www`, and `curl -X POST` without `-L`
+stops at the redirect.)
 
 This is the call that actually returns the money. Verify `Refund.status = 'PROCESSED'` and a
 `razorpayRefundId` before going on; if it comes back `FAILED`, stop — V3 would then cut a batch

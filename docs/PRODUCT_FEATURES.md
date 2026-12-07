@@ -2,7 +2,7 @@
 
 **EventsForge** — ticketing and registrations for events in India.
 
-> **Live**: [eventsforge.intelliforge.tech](https://eventsforge.intelliforge.tech) · **In-app help**: [/help](https://eventsforge.intelliforge.tech/help)
+> **Live**: [www.eventsforge.app](https://www.eventsforge.app) · **In-app help**: [/help](https://www.eventsforge.app/help)
 
 This is the guided walkthrough: every feature that exists, in the order you meet it, with the
 route it lives on. It describes the product as **built**, not as planned — §22 lists what is
@@ -59,7 +59,7 @@ your public address at `/o/<slug>`.
 
 Everything you create afterwards belongs to that organization. There is no way to see another
 organization's rows — every query is scoped by `orgId` taken from your session, never from the
-request. → [Help: create your organization](https://eventsforge.intelliforge.tech/help/organizers/create-your-organization)
+request. → [Help: create your organization](https://www.eventsforge.app/help/organizers/create-your-organization)
 
 ### Roles
 
@@ -96,7 +96,7 @@ Your events, newest first, with their status and sales. Everything else hangs of
 - **Venue** and **Venue address** — or mark it **Online**
 - **Google Maps pin** — paste a Maps link or `17.385, 78.486`
 - **Banner** — upload, or paste a URL
-- **Payment mode** — Razorpay or direct UPI (§9, §10)
+- **Payment mode** — IntelliForge Razorpay, your own Razorpay account, or direct UPI (§9, §10)
 
 ### The Google Maps Pin
 
@@ -113,7 +113,7 @@ you can check them before saving.
 
 Publishing makes `/e/<slug>` live. An event with no ticket types cannot be published, and one
 selling on the direct-UPI rail cannot be published until the organization has a collection UPI
-id (§20). → [Help: create and publish an event](https://eventsforge.intelliforge.tech/help/organizers/create-and-publish-an-event)
+id (§20). → [Help: create and publish an event](https://www.eventsforge.app/help/organizers/create-and-publish-an-event)
 
 A **DRAFT** or **CANCELLED** slug returns 404 — indistinguishable from a slug that was never
 used, so an unannounced event cannot be found by guessing.
@@ -136,7 +136,7 @@ Per tier:
 
 Capacity cannot be reduced below what is already sold or held; the refusal quotes the real
 numbers. Tiers are **archived, never deleted**, because deleting one would orphan tickets
-already issued. → [Help: ticket types and capacity](https://eventsforge.intelliforge.tech/help/organizers/ticket-types-and-capacity)
+already issued. → [Help: ticket types and capacity](https://www.eventsforge.app/help/organizers/ticket-types-and-capacity)
 
 ---
 
@@ -201,7 +201,7 @@ calculated server-side; nothing the browser sends decides a price.
 The confirmation shows your **order reference**, a direct **link to your ticket**, and a
 **Send my ticket to WhatsApp** button (§13). The email is sent as well — the on-screen link
 exists so a slow or spam-filtered email is not your only route to the ticket.
-→ [Help: buying a ticket](https://eventsforge.intelliforge.tech/help/attendees/buying-a-ticket)
+→ [Help: buying a ticket](https://www.eventsforge.app/help/attendees/buying-a-ticket)
 
 ---
 
@@ -212,7 +212,17 @@ exists so a slow or spam-filtered email is not your only route to the ticket.
 UPI, cards, netbanking and wallets through Razorpay. The payment is confirmed by two independent
 paths — the webhook and the buyer's own browser — and either may win; you never see the
 difference. A dismissed or failed payment issues no ticket and returns the seats.
-→ [Help: getting paid through Razorpay](https://eventsforge.intelliforge.tech/help/organizers/getting-paid-through-razorpay)
+
+There are two Razorpay rails, and the difference is whose account the money lands in:
+
+- **IntelliForge Razorpay** — buyers pay into IntelliForge's merchant account, and you are paid out
+  afterwards in a settlement recorded on `/dashboard/billing`. **The only rail with a platform
+  fee.** The rate is set by the platform (some organizations have their own); the Billing page
+  shows yours, read-only. Paused for new events 04/12/2026, available again from 06/12/2026.
+- **Your Razorpay account** — you connect your own Razorpay account and buyers pay straight into
+  it. No platform fee. Built, but not yet available: IntelliForge's Razorpay partner app is not
+  set up, so it shows as "not available yet".
+→ [Help: getting paid through Razorpay](https://www.eventsforge.app/help/organizers/getting-paid-through-razorpay)
 
 ---
 
@@ -230,8 +240,8 @@ no webhook, no signature and no API to ask — so a **human approves every payme
 5. The ticket mints and the email goes out
 
 **Typing a UTR never produces a ticket on its own.** That is the whole safety property of this
-rail. → [Help: verifying a UPI payment](https://eventsforge.intelliforge.tech/help/organizers/verifying-a-upi-payment) ·
-[Help: paying by UPI](https://eventsforge.intelliforge.tech/help/attendees/paying-by-upi-and-what-the-utr-is)
+rail. → [Help: verifying a UPI payment](https://www.eventsforge.app/help/organizers/verifying-a-upi-payment) ·
+[Help: paying by UPI](https://www.eventsforge.app/help/attendees/paying-by-upi-and-what-the-utr-is)
 
 A UTR can settle only one order. If you reject a claim, the reference is freed so the buyer can
 submit a corrected one.
@@ -255,7 +265,7 @@ identifies itself.
 **Route**: `/dashboard/orders/[id]`, and a per-row button on `/dashboard/orders`
 
 Sends again to every current holder and reports the addresses it actually reached.
-→ [Help: sending and resending tickets](https://eventsforge.intelliforge.tech/help/organizers/sending-and-resending-tickets)
+→ [Help: sending and resending tickets](https://www.eventsforge.app/help/organizers/sending-and-resending-tickets)
 
 ---
 
@@ -269,7 +279,7 @@ it is unguessable, and it changes if the ticket is handed on.
 
 Shows the QR, the event details, a map and directions, the ticket code for manual entry, and
 whether it has been checked in. It works offline once opened.
-→ [Help: where your ticket is](https://eventsforge.intelliforge.tech/help/attendees/where-your-ticket-is)
+→ [Help: where your ticket is](https://www.eventsforge.app/help/attendees/where-your-ticket-is)
 
 ---
 
@@ -302,8 +312,8 @@ A holder who cannot attend passes their admission on.
 
 Until they claim, the original holder's ticket keeps working and they can still walk in. The QR
 survives the hand-over, so a scanner that downloaded its list beforehand still recognises the
-ticket. → [Help: transferring a ticket](https://eventsforge.intelliforge.tech/help/organizers/transferring-a-ticket) ·
-[Help: passing your ticket on](https://eventsforge.intelliforge.tech/help/attendees/passing-your-ticket-on)
+ticket. → [Help: transferring a ticket](https://www.eventsforge.app/help/organizers/transferring-a-ticket) ·
+[Help: passing your ticket on](https://www.eventsforge.app/help/attendees/passing-your-ticket-on)
 
 **A ticket can be handed on once.** A → B is allowed; B → C is refused. A withdrawn or expired
 offer does not use up that one transfer, so a mistyped address is recoverable.
@@ -327,8 +337,8 @@ the credential.
 
 The PIN is stored one-way and can never be shown again — set a new one if it is lost. The
 *address* is not a secret and admits nobody on its own.
-→ [Help: setting the door PIN](https://eventsforge.intelliforge.tech/help/organizers/setting-the-door-pin) ·
-[Help: install the scanner and sign in](https://eventsforge.intelliforge.tech/help/door/install-the-scanner-and-sign-in)
+→ [Help: setting the door PIN](https://www.eventsforge.app/help/organizers/setting-the-door-pin) ·
+[Help: install the scanner and sign in](https://www.eventsforge.app/help/door/install-the-scanner-and-sign-in)
 
 ### Scanning
 
@@ -336,14 +346,14 @@ Point the camera at a ticket QR. If the camera will not focus, type the ticket c
 
 **It works fully offline.** The list is downloaded up front and verification happens on the
 phone, so a basement with no signal is fine. Scans queue and sync when signal returns.
-→ [Help: download the list and scan offline](https://eventsforge.intelliforge.tech/help/door/download-the-list-and-scan-offline)
+→ [Help: download the list and scan offline](https://www.eventsforge.app/help/door/download-the-list-and-scan-offline)
 
 ### Verdicts
 
 Green admits. Every refusal says *which* problem it is — already scanned (with the time and who
 scanned it), refunded, wrong event, wrong scanner mode, or a signature that does not check out.
 Those are different conversations at a door, so they are never collapsed into one message.
-→ [Help: what each verdict means](https://eventsforge.intelliforge.tech/help/door/what-each-verdict-means)
+→ [Help: what each verdict means](https://www.eventsforge.app/help/door/what-each-verdict-means)
 
 A ticket can be checked in **once**. The second scan tells you when and by whom.
 
@@ -366,7 +376,7 @@ and scanning the wrong code says *wrong mode* — never *forged*, because an ope
 wrong button must not accuse an attendee.
 
 A coupon redeems once, and a second scan names the time and the operator.
-→ [Help: entry vs food mode](https://eventsforge.intelliforge.tech/help/door/entry-vs-food-mode)
+→ [Help: entry vs food mode](https://www.eventsforge.app/help/door/entry-vs-food-mode)
 
 ---
 
@@ -376,7 +386,7 @@ A coupon redeems once, and a second scan names the time and the operator.
 
 Full, partial, or money-only (tickets stay valid — for a goodwill adjustment). The platform fee
 comes back in full on any refund. A refunded ticket reads **red** at the door immediately.
-→ [Help: refunds](https://eventsforge.intelliforge.tech/help/organizers/refunds)
+→ [Help: refunds](https://www.eventsforge.app/help/organizers/refunds)
 
 ### Refunding a Direct-UPI Payment
 
@@ -390,8 +400,8 @@ yourself. The app refuses a gateway refund and says so; that refusal is the feat
 
 The buyer's link is **submit-once**: whoever holds it cannot re-point a destination already
 given. Correcting one is an organizer action, so it leaves a trace.
-→ [Help: refunding a direct UPI payment](https://eventsforge.intelliforge.tech/help/organizers/refunding-a-direct-upi-payment) ·
-[Help: getting a refund](https://eventsforge.intelliforge.tech/help/attendees/getting-a-refund)
+→ [Help: refunding a direct UPI payment](https://www.eventsforge.app/help/organizers/refunding-a-direct-upi-payment) ·
+[Help: getting a refund](https://www.eventsforge.app/help/attendees/getting-a-refund)
 
 > An offline refund stays at status **FAILED** even after you have paid it. That means "the
 > gateway cannot do this", not "the buyer got nothing" — the payout is tracked separately on the
@@ -415,7 +425,7 @@ extra is captured.
 
 By reference, buyer name or email; by order status, event, and ticket-email state. Filtering runs
 in the database, and the list states its own truncation rather than implying it is complete.
-→ [Help: reading the orders list](https://eventsforge.intelliforge.tech/help/organizers/reading-the-orders-list)
+→ [Help: reading the orders list](https://www.eventsforge.app/help/organizers/reading-the-orders-list)
 
 ### Export
 
@@ -438,7 +448,7 @@ render on your event pages, your organizer page and your attendees' ticket pages
 
 The colour is used for accents only and never behind body text, so a pale or dark choice cannot
 make the page unreadable. The form warns you if a colour will not meet contrast.
-→ [Help: branding and organization settings](https://eventsforge.intelliforge.tech/help/organizers/branding-and-organization-settings)
+→ [Help: branding and organization settings](https://www.eventsforge.app/help/organizers/branding-and-organization-settings)
 
 > Uploads need Vercel Blob configured. Without it the upload button says so and the paste-a-URL
 > field beside it still works.
@@ -460,8 +470,8 @@ make the page unreadable. The form warns you if a colour will not meet contrast.
 > id in the collection field expecting it to stay private.
 
 Every order snapshots the fee it was charged, so changing a rate never rewrites history.
-→ [Help: choosing how buyers pay](https://eventsforge.intelliforge.tech/help/organizers/choosing-how-buyers-pay) ·
-[Help: getting paid to your UPI id](https://eventsforge.intelliforge.tech/help/organizers/getting-paid-to-your-upi-id)
+→ [Help: choosing how buyers pay](https://www.eventsforge.app/help/organizers/choosing-how-buyers-pay) ·
+[Help: getting paid to your UPI id](https://www.eventsforge.app/help/organizers/getting-paid-to-your-upi-id)
 
 ---
 

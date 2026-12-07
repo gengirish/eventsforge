@@ -84,7 +84,7 @@ Both halves are proven in production, not merely built:
   scanner compared them with `!==`, so it refused **every genuine ticket**. Its unit test
   passed throughout, because the fixture used the same string on both sides.
 
-### `GATEWAY` — retired 2026-12-04, re-opened 2026-12-06
+### `GATEWAY` — retired 2026-12-04, re-opened 2026-12-06, live in production 2026-12-07
 
 Three rails are live choices for a new event: `UPI_VPA`, `GATEWAY` (IntelliForge's own Razorpay
 merchant account, labelled **IntelliForge Razorpay** — `GATEWAY_LABELS` in `src/lib/constants.ts`)
@@ -97,6 +97,34 @@ published "stragglers" whose org had no collection VPA), and every write path an
 edit-form "retired" alert are gone, and a duplicated `GATEWAY` event now stays on `GATEWAY`. **The
 data migration was not reversed**: events and org defaults it moved stay on `UPI_VPA` until an
 organizer switches them back. `scripts/retire-gateway.mjs` is history; do not run `--execute`.
+
+**Production rollout, 2026-12-07.** The re-open first merged into `fix/qa-2026-12-05` (PR #14),
+which never reached `master`, so it was not live until it was ported as PR #21 (`53d9549`). The order
+was **deploy first, migrate second**: the deploy went Ready at 11:38 UTC and
+`20261207120000_platform_fee_settings` was applied right after it, at 11:38:25. The reverse order
+breaks every paid checkout, because the old code throws on a NULL `platformFeeBps`. State after it:
+
+- `PlatformSetting` = 300 bps + 300 paise. 14 of 17 orgs inherit it. Three kept self-set overrides
+  from the OWNER-editable days: `aquila` 0/0 (its gateway events pay **no** platform fee),
+  `federal-bank-gunners` 0 bps + ₹1, `outskill-hyderabad` 200 bps + ₹3. Clear one with
+  `POST /api/admin/fees {scope:"ORG",orgSlug,inherit:true}` if it should not stand.
+- No event is on `GATEWAY` yet: all 24 are `UPI_VPA` (the retirement migration moved them, and
+  that is not reversed).
+- **The Razorpay dashboard webhook must name `https://www.eventsforge.app/api/webhooks/razorpay`.**
+  `eventsforge.intelliforge.tech` now 308s to `www`, and Razorpay does not follow redirects. A
+  webhook pointing at the old host fails every delivery, leaving only `/confirm` and the **daily**
+  `recoverPayments()` sweep. That is up to 24 hours paid-with-no-ticket.
+- **Not re-proven with money since the re-open.** The rail's code paths are the ones proven on
+  2026-08-18/29. The new fee resolver, and the webhook on the new host, have taken no real payment
+  yet. One small real gateway purchase is the proof.
+
+**A stale local Prisma client fakes a migration failure.** Run against production from the main
+checkout, `verify-constraints.mjs` reported "a new org inherits the platform rate — 300/300". The
+database had no default; the checkout's `node_modules/.prisma/client` was still generated from the
+old `@default(300)` schema, and Prisma writes client-side defaults into the INSERT. Run
+`npx prisma generate` after switching to a branch with schema changes, *before* reading a check
+like that as a production fault. Vercel builds generate their own client, so this never reaches
+production.
 
 What carried through the retirement unchanged, and still must: `/hold` never refused the rail, and
 every gateway path — platform webhook, confirm, refunds, settlement, reconcile — kept running.
@@ -2016,8 +2044,9 @@ diagnosis.
   cannot. An article may still name an admin route in its `Sources:` comment —
   `when-you-get-paid` documents the settlement ledger and does exactly that. And **never a
   specific platform-fee
-  rate**: it is per-organization and OWNER-editable, so any number quoted in an article is wrong
-  for somebody whatever the current default is. `/dashboard/billing` renders the org's real
+  rate**: the operator sets a platform rate and may override it per organization (some orgs
+  already carry overrides), so any number quoted in an article is wrong for somebody whatever the
+  current default is. `/dashboard/billing` renders the org's real
   figures; that is where a rate belongs. WhatsApp articles describe
   the manual `wa.me` forward only, because hub sends still answer `NOT_CONFIGURED`.
   `tests/unit/help-registry.test.ts` greps the bodies for each of those claims.

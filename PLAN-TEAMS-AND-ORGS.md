@@ -222,8 +222,9 @@ or refund has changed who it is attributed to.
 - **Per-event permissions** ("this MANAGER may only touch these two events"). The role ranking is
   org-wide and the `requireRole()` design leans on that being a single comparison. A per-event
   grid is a different authorization model, not an extension of this one.
-- **Organization-level billing separation.** `platformFeeBps` is already per-organization; nothing
-  here changes who pays what.
+- **Organization-level billing separation.** The platform fee is already resolvable per organization
+  (a platform rate plus an optional per-org override, `src/lib/platform-fees.ts`); nothing here
+  changes who pays what.
 - **Transferring ownership of an organization to a different person.** Phase 4 makes it
   expressible — promote them to OWNER, revoke yourself — which is enough. A dedicated one-click
   transfer is a distinct, sharper-edged action deserving its own confirmation flow.
