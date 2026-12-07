@@ -63,7 +63,7 @@ Each is `null` today and renders **nothing in production** (a dashed TODO in `ne
 
 | Claim on the page | Source |
 |---|---|
-| ₹0 platform fee per ticket | `help/organizers/choosing-how-buyers-pay.mdx:111` "No platform fee is charged on either rail"; CLAUDE.md "GATEWAY is retired" |
+| ₹0 platform fee per ticket — **superseded 2026-12-06**: IntelliForge Razorpay was re-opened and carries a fee, so the page now reads "platform fee on Direct UPI and your own Razorpay account" (`HOME_PRICING.platformFeeLabel`) | `help/organizers/choosing-how-buyers-pay.mdx:111` "No platform fee is charged on either rail"; CLAUDE.md "GATEWAY is retired" — both since rewritten |
 | Free plan: 1 live event, up to 100 seats | `PLAN_LIMITS.FREE` (rendered from it, not retyped); `ticket-types-and-capacity.mdx` "On the Free plan" |
 | No gateway charge on Direct UPI — buyers pay you directly | `choosing-how-buyers-pay.mdx` ("nobody takes a cut") |
 | Bigger events: ask us to move you to a larger plan | `plan-limits.ts` `UPGRADE_HINT` |

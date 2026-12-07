@@ -36,9 +36,12 @@ That is a perfectly workable position for ten hand-held events. It is a catastro
 a self-serve signup button. The plan below is built around that constraint rather than
 around wishing it away.
 
-**Any organizer can currently zero their own platform fee** through `PUT /api/org`, because
-`OWNER` is the organizer's role, not a platform superadmin. Revenue is not enforceable until
-that moves behind `ADMIN_SECRET`.
+~~**Any organizer can currently zero their own platform fee** through `PUT /api/org`.~~ **Closed
+2026-12-06, live 2026-12-07.** The rate is now operator-only: a platform rate in `PlatformSetting`
+plus an optional per-org override, both written through `POST /api/admin/fees` behind
+`ADMIN_SECRET`. `PUT /api/org` refuses either fee field with 403 `FEE_OPERATOR_ONLY`. Three
+orgs kept the overrides they had set themselves; one of them is 0/0 (CLAUDE.md, "Production
+rollout").
 
 ---
 
@@ -350,7 +353,7 @@ else's money through the system on a promise.
 | Provision Upstash | `/api/checkout/hold` mutates inventory before payment and its limiter currently resets on every cold start. | PH §1.3 |
 | Build `cron/reconcile-orders` | Money captured with no ticket minted and no recovery path. The single highest-value gap. | PH §1.1 |
 | **Provision** the WhatsApp hub — key, tenant, templates, opt-in — and land one real message on a real phone | The headline feature of the pitch. The code is written (2026-08-18); nothing is configured, so nothing has ever been delivered. Manual forwarding covers the gate case in the meantime. | §4 above |
-| Move `platformFeeBps` / `platformFeeFlatPaise` behind `ADMIN_SECRET` | Revenue is not enforceable while any organizer can zero their own fee. | PH §1.4 |
+| ~~Move `platformFeeBps` / `platformFeeFlatPaise` behind `ADMIN_SECRET`~~ **Done 2026-12-07** — `PlatformSetting` + `POST /api/admin/fees` | Revenue was not enforceable while any organizer could zero their own fee. | PH §1.4 |
 | Build `admin/retry-delivery` | Otherwise a failed ticket email stays failed until a human queries the database. | PH §1.2 |
 | **Make a door failure diagnosable** — distinguish an unknown code from a forged one, and leave some server-side trace of a scanner session | **Blocks selling the scanner at all.** §1a: the one door we ran refused two attempts and we cannot say why. Zero check-ins and fifty unsynced check-ins are indistinguishable from the server, so every future event fails the same way, silently. | §1a |
 

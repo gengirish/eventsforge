@@ -104,17 +104,27 @@ for free until the reap catches up. The scanner PIN exchange has the same weakne
 
 Fix: provision Upstash and set both variables. No code change — the guard is already there.
 
-### 1.4 The platform fee is zero, by promotion
+### 1.4 The platform fee — CLOSED 2026-12-07
 
-`Organization.platformFeeBps` and `platformFeeFlatPaise` default to `0` (migration
-`zero_platform_fee_launch_promo`, set 2026-08-03). **Revisit 2026-09-03** and restore
-`300` / `300`, which is what the fee arithmetic and its unit tests were written against.
+Both halves of this gap are shut.
 
-Related, and more urgent once there is a second organizer: `OWNER` is the *organizer's* role,
-not a platform superadmin, so **any organizer can zero their own platform fee** through
-`PUT /api/org`. Move those two fields behind `ADMIN_SECRET` before onboarding anyone.
-`requireAdminSecret()` now exists (`src/lib/auth.ts`, built for settlement below), so this is a
-two-line change rather than new infrastructure — it is still not done.
+- **The launch promotion ended on 2026-08-27.** Migration `20260827090000_restore_platform_fee`
+  put the rate back to 300 bps + ₹3.
+- **The rate is operator-only since 2026-12-06** (live 2026-12-07, migration
+  `20261207120000_platform_fee_settings`). It used to be OWNER-editable through `PUT /api/org`,
+  which let any organizer zero their own fee. Now:
+  - `PlatformSetting` (one row) holds the platform rate.
+  - `Organization.platformFeeBps` / `platformFeeFlatPaise` are nullable per-org overrides. NULL
+    means "inherit the platform rate".
+  - Both are written only through `POST /api/admin/fees`, behind `requireAdminSecret()`.
+  - `PUT /api/org` refuses either fee field with 403 `FEE_OPERATOR_ONLY`.
+  - CHECKs bound both levels at 2500 bps and ₹100.
+
+**What remains is a decision, not a gap.** Three orgs kept the overrides they had set themselves
+while the rate was OWNER-editable: `aquila` 0/0, `federal-bank-gunners` 0 bps + ₹1 and
+`outskill-hyderabad` 200 bps + ₹3. A gateway event on `aquila` therefore earns the platform
+nothing. Clear an override with `{scope:"ORG",orgSlug,inherit:true}` if it should not stand.
+Only `GATEWAY` charges a fee at all; see CLAUDE.md, "The platform fee — operator-set".
 
 ### 1.4a Settlement — BUILT 2026-08-28, not yet live
 
@@ -145,6 +155,22 @@ on an already-paid-out order becomes a debit on that event's *next* batch, and a
 `netPaise` can be negative — meaning the organizer owes money back. There is no mechanism to
 collect that; it is netted off their next payout, and if the event never sells again it stays
 outstanding with nothing chasing it.
+
+### 1.4b The Razorpay webhook must name `www.eventsforge.app` — OPEN until confirmed
+
+By 2026-12-07, `eventsforge.intelliforge.tech` 308-redirects to `https://www.eventsforge.app`.
+Razorpay does not follow redirects. A webhook URL still naming the old host therefore fails every
+delivery. Each payment still lands, but nothing confirms it automatically. The ticket then
+depends on two things:
+
+- the buyer's own browser completing `/api/checkout/confirm`; or
+- the **daily** `recoverPayments()` sweep, which can take up to 24 hours.
+
+Fix: in the Razorpay dashboard (Settings → Webhooks), set the URL to
+`https://www.eventsforge.app/api/webhooks/razorpay`. Proof: a POST there answers 401 JSON (the
+HMAC refusal), not a 308. Then make one real gateway purchase. Its `WebhookEvent` row should have
+`processedAt` set and a ticket minted within seconds. The same rule applies to any cron or curl
+command written against the old host: `curl -X POST` without `-L` stops at the 308.
 
 ### 1.5 Accepted money behaviours — do not "fix" without revisiting
 
