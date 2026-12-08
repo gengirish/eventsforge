@@ -220,6 +220,21 @@ manual rail below is the WhatsApp path that works today.
 `POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
 from the dashboard. The `ADMIN_SECRET`-gated route the comments name still does not.
 
+### Function region — `sin1`, beside the database (2026-12-08)
+
+`vercel.json` pins every function to **`sin1`** because Neon lives in **`ap-southeast-1`
+(Singapore)**. Until 2026-12-08 there was no `regions` key, so functions ran in Vercel's default
+`iad1` (Washington DC) and **every Prisma round trip crossed ~230 ms of ocean**. Measured from
+India before the fix: a route making no query answered in ~0.35 s, one query ~0.58 s, two ~0.9–1.0 s,
+and a dashboard page issuing a dozen sequential queries took several seconds. `x-vercel-id:
+bom1::iad1::…` on any response is the tell: edge in Mumbai, compute in Virginia.
+
+- **The function region must follow the database.** Move Neon and you move this line in the same
+  change, or every query pays the distance again. `bom1` would sit nearer the buyers but ~60 ms
+  from Singapore *per query*; the database is the chatty hop, so it wins.
+- **Hobby allows exactly one region**, and that is all this needs. Do not add a second without
+  Pro: like the cron schedule, a plan-incompatible `vercel.json` is refused at deploy time.
+
 ### Crons — two handlers, both daily on the same tick
 
 **Restored 2026-08-27**, after being off entirely since 2026-08-21, and **cut from hourly to daily
