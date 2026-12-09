@@ -14,7 +14,7 @@ import {
 import { toOrgDto, type OrgDto } from "@/app/api/_dto";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
 import { planLimitResponse } from "@/app/api/_plan";
-import { paymentModeRefusal } from "@/lib/plans";
+import { paymentModeRefusal, resolveOrgLimits } from "@/lib/plans";
 import { loadGatewayFee } from "@/lib/platform-fees";
 
 /**
@@ -93,10 +93,10 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
   if (input.defaultPaymentMode === "RAZORPAY_CONNECT") {
     const current = await prisma.organization.findUnique({
       where: { id: session.orgId },
-      select: { plan: true, defaultPaymentMode: true },
+      select: { plan: true, planOverrides: true, defaultPaymentMode: true },
     });
     if (current && current.defaultPaymentMode !== "RAZORPAY_CONNECT") {
-      const refusal = paymentModeRefusal(current.plan, "RAZORPAY_CONNECT");
+      const refusal = paymentModeRefusal(resolveOrgLimits(current.plan, current.planOverrides), "RAZORPAY_CONNECT");
       if (refusal) return planLimitResponse(refusal);
     }
   }

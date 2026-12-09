@@ -17,6 +17,7 @@ import {
   getPlanEntitlements,
   loadPlanUsage,
   type PlanEntitlements,
+  type PlanLimitKey,
   type PlanUsage,
 } from "@/lib/plans";
 
@@ -62,7 +63,7 @@ export default async function BillingPage() {
 
       <PlanCard
         usage={usage}
-        entitlements={getPlanEntitlements(usage.plan, {
+        entitlements={getPlanEntitlements(usage.limits, {
           // The flag Settings and the new-event screen read — see `getPlanEntitlements()`.
           razorpayConnectConfigured: state.org.razorpayConnect.configured,
         })}
@@ -161,6 +162,10 @@ const CONNECT_LABEL: Record<PlanEntitlements["razorpayConnectAvailability"], str
 function PlanCard({ usage, entitlements }: { usage: PlanUsage; entitlements: PlanEntitlements }) {
   const limits = entitlements;
   const unlimited = limits.maxLiveEvents === null && limits.maxSeatsPerEvent === null;
+  // An operator override (`POST /api/admin/orgs/limits`) replaces the plan's number for this org
+  // alone. Said by name, so the card never quotes "Free" beside a limit the Free plan does not have.
+  const custom = limits.overridden.length > 0;
+  const isCustom = (key: PlanLimitKey) => limits.overridden.includes(key);
   const overLive = limits.maxLiveEvents !== null && usage.liveEvents > limits.maxLiveEvents;
   const ended =
     usage.endedPublishedEvents > 0
@@ -170,17 +175,25 @@ function PlanCard({ usage, entitlements }: { usage: PlanUsage; entitlements: Pla
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Plan: {PLAN_LABELS[usage.plan]}</CardTitle>
+        <CardTitle className="flex flex-wrap items-center gap-2">
+          Plan: {PLAN_LABELS[usage.plan]}
+          {custom ? <Badge variant="secondary">Custom limits</Badge> : null}
+        </CardTitle>
         <CardDescription>
           {unlimited
             ? "No limits apply to your organization."
-            : "Events already live keep selling whatever these limits say. To raise them, ask IntelliForge to move you to a larger plan."}
+            : custom
+              ? "Some of these limits were set for your organization by IntelliForge. Events already live keep selling whatever they say. To change them, ask IntelliForge."
+              : "Events already live keep selling whatever these limits say. To raise them, ask IntelliForge to move you to a larger plan."}
         </CardDescription>
       </CardHeader>
       <CardContent>
         <dl className="grid gap-4 text-sm sm:grid-cols-2">
           <div>
-            <dt className="text-muted-foreground">Live events (published, not yet ended)</dt>
+            <dt className="text-muted-foreground">
+              Live events (published, not yet ended)
+              {isCustom("maxLiveEvents") ? <CustomMark /> : null}
+            </dt>
             <dd className="flex flex-wrap items-center gap-2">
               <span className="tabular-nums">
                 {limits.maxLiveEvents === null
@@ -199,7 +212,10 @@ function PlanCard({ usage, entitlements }: { usage: PlanUsage; entitlements: Pla
           </div>
 
           <div>
-            <dt className="text-muted-foreground">Seats per event</dt>
+            <dt className="text-muted-foreground">
+              Seats per event
+              {isCustom("maxSeatsPerEvent") ? <CustomMark /> : null}
+            </dt>
             <dd>
               {limits.maxSeatsPerEvent === null
                 ? "Unlimited"
@@ -229,16 +245,27 @@ function PlanCard({ usage, entitlements }: { usage: PlanUsage; entitlements: Pla
           </div>
 
           <div>
-            <dt className="text-muted-foreground">File-upload questions</dt>
+            <dt className="text-muted-foreground">
+              File-upload questions
+              {isCustom("fileQuestions") ? <CustomMark /> : null}
+            </dt>
             <dd>{limits.fileQuestions ? "Included" : "Not included"}</dd>
           </div>
 
           <div>
-            <dt className="text-muted-foreground">Your own Razorpay account</dt>
+            <dt className="text-muted-foreground">
+              Your own Razorpay account
+              {isCustom("razorpayConnect") ? <CustomMark /> : null}
+            </dt>
             <dd>{CONNECT_LABEL[limits.razorpayConnectAvailability]}</dd>
           </div>
         </dl>
       </CardContent>
     </Card>
   );
+}
+
+/** Beside a limit that comes from this org's override rather than its plan. */
+function CustomMark() {
+  return <span className="ml-1 text-xs">· set for your organization</span>;
 }

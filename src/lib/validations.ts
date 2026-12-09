@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_LIVE_EVENTS_OVERRIDE, MAX_SEATS_PER_EVENT_OVERRIDE } from "@/lib/plan-limits";
 import { isValidVpa } from "@/lib/upi";
 import {
   DEFAULT_PHONE_COUNTRY_CODE,
@@ -1613,3 +1614,52 @@ export const feeSetSchema = z.union([
 ]);
 
 export type FeeSetInput = z.infer<typeof feeSetSchema>;
+
+/**
+ * POST /api/admin/orgs/limits — per-organization overrides of the plan limits. Two shapes:
+ *
+ *   { orgSlug | orgId, limits: { maxSeatsPerEvent: 500, fileQuestions: true, ... } }
+ *   { orgSlug | orgId, inherit: true }   drop every override; the plan applies again
+ *
+ * In `limits`, each key is optional and a key left out is left as it is. A number or boolean sets
+ * the override, `null` on a numeric limit means unlimited, and `"inherit"` removes that one
+ * override. The bounds are `plan-limits.ts`'s, which also re-validates the stored shape on read.
+ */
+const inheritOr = <T extends z.ZodTypeAny>(t: T) => z.union([t, z.literal("inherit")]);
+const planOverridePatchSchema = z
+  .object({
+    maxLiveEvents: inheritOr(
+      z
+        .number()
+        .int("Use a whole number of events")
+        .min(1, "At least 1 — use \"inherit\" to go back to the plan")
+        .max(MAX_LIVE_EVENTS_OVERRIDE, `At most ${MAX_LIVE_EVENTS_OVERRIDE}; use null for unlimited`)
+        .nullable()
+    ),
+    maxSeatsPerEvent: inheritOr(
+      z
+        .number()
+        .int("Use a whole number of seats")
+        .min(1, "At least 1 — use \"inherit\" to go back to the plan")
+        .max(MAX_SEATS_PER_EVENT_OVERRIDE, `At most ${MAX_SEATS_PER_EVENT_OVERRIDE}; use null for unlimited`)
+        .nullable()
+    ),
+    fileQuestions: inheritOr(z.boolean()),
+    razorpayConnect: inheritOr(z.boolean()),
+  })
+  .partial()
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, { message: "Name at least one limit to change" });
+
+export const orgPlanOverridesSetSchema = z.union([
+  z
+    .object({ ...orgRef, limits: planOverridePatchSchema })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+  z
+    .object({ ...orgRef, inherit: z.literal(true) })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+]);
+
+export type OrgPlanOverridesSetInput = z.infer<typeof orgPlanOverridesSetSchema>;

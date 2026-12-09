@@ -58,7 +58,7 @@ export default async function NewEventPage() {
   // database, so it happens here rather than in the client component.
   const usage = await loadPlanUsage(state.session.orgId);
   // The same entitlements Billing shows (QA D3) — see `getPlanEntitlements()`.
-  const entitlements = getPlanEntitlements(usage.plan, {
+  const entitlements = getPlanEntitlements(usage.limits, {
     razorpayConnectConfigured: state.org.razorpayConnect.configured,
   });
   const maxLive = entitlements.maxLiveEvents;
@@ -83,6 +83,7 @@ export default async function NewEventPage() {
         plan={{
           maxSeatsPerEvent: entitlements.maxSeatsPerEvent,
           liveEventsFull: maxLive !== null && usage.liveEvents >= maxLive,
+          maxLiveEvents: maxLive,
           // Plan inclusion only; the composer combines it with `razorpayConnect.configured` above,
           // which is the other half of `entitlements.razorpayConnectAvailability`.
           razorpayConnect: entitlements.razorpayConnect,

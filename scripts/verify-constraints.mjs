@@ -600,6 +600,29 @@ try {
   await prisma.$executeRaw`
     UPDATE "Organization" SET "platformFeeBps" = 0, "platformFeeFlatPaise" = 0 WHERE id = ${feeOrg.id}`;
   check("a complete zero override is allowed", true, "0/0 accepted");
+
+  // ── Plan-limit overrides (migration 20261209120000_org_plan_overrides) ────────────────
+  //
+  // resolveOrgLimits() validates the shape with Zod and ignores anything that does not parse;
+  // this CHECK only guarantees the column is an object, so a scalar or array written by hand can
+  // never be read as "no overrides" without anyone noticing.
+  check("a new org has no plan overrides", feeOrg.planOverrides === null,
+    JSON.stringify(feeOrg.planOverrides));
+  for (const [label, json] of [
+    ["a scalar planOverrides is rejected", "500"],
+    ["an array planOverrides is rejected", "[1]"],
+  ]) {
+    try {
+      await prisma.$executeRaw`
+        UPDATE "Organization" SET "planOverrides" = ${json}::jsonb WHERE id = ${feeOrg.id}`;
+      check(label, false, "UPDATE succeeded");
+    } catch (e) {
+      check(label, /Organization_plan_overrides_object/.test(e.message), errDetail(e));
+    }
+  }
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "planOverrides" = '{"maxSeatsPerEvent":500}'::jsonb WHERE id = ${feeOrg.id}`;
+  check("an object planOverrides is allowed", true, "accepted");
   await prisma.organization.delete({ where: { id: feeOrg.id } });
 
   // ── Timestamps (migration 0004) ──────────────────────────────────────────────────────
