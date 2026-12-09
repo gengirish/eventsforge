@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { HeaderAccount } from "@/components/public/header-account";
 import { Wordmark } from "@/components/public/wordmark";
+import { ThemeSwitcher } from "@/components/theme-switcher";
 import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
 /**
@@ -125,17 +126,25 @@ export function PublicFooter() {
           </p>
         </div>
 
-        <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
-          {FOOTER_LINKS.map((link) => (
-            <Link
-              key={link.href}
-              href={link.href}
-              className="rounded-[var(--radius-tight)] text-sm text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
-            >
-              {link.label}
-            </Link>
-          ))}
-        </nav>
+        {/*
+          The theme switcher lives here on the public surface, not in the header: the header is
+          two elements on purpose (see `PublicHeader`), and the footer is on every public page.
+          The dashboard and the operator console carry it in their own headers.
+        */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
+            {FOOTER_LINKS.map((link) => (
+              <Link
+                key={link.href}
+                href={link.href}
+                className="rounded-[var(--radius-tight)] text-sm text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+              >
+                {link.label}
+              </Link>
+            ))}
+          </nav>
+          <ThemeSwitcher className="self-start sm:self-auto" />
+        </div>
       </div>
     </footer>
   );
@@ -160,7 +169,7 @@ export function PublicChrome({
     <div className="flex min-h-dvh flex-col bg-[var(--canvas)]">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border focus:border-[var(--line-strong)] focus:bg-[var(--violet-glow)] focus:px-4 focus:py-2 focus:font-semibold focus:text-[var(--ink)]"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border focus:border-[var(--line-strong)] focus:bg-[var(--violet-from)] focus:px-4 focus:py-2 focus:font-semibold focus:text-white"
       >
         Skip to content
       </a>

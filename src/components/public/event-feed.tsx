@@ -106,7 +106,9 @@ function FilterBlock({
       // mean *you did something*. It also cannot clash: no category is lime.
       className={`${tinted && !selected ? `${className} cat` : ""} ${
         selected
-          ? "border-[var(--line-strong)] bg-[var(--violet-glow)] text-[var(--ink)] shadow-[var(--shadow-raised)]"
+          ? // White on --violet-from: 6.29:1 in either theme. --ink on --violet-glow was ~3.9:1
+            // in dark and ~4.0:1 in light, short of 4.5:1 for this 11px label.
+            "border-[var(--line-strong)] bg-[var(--violet-from)] text-white shadow-[var(--shadow-raised)]"
           : tinted
             ? "border-transparent"
             : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink)]"
