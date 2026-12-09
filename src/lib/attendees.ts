@@ -1,3 +1,4 @@
+import { allocatePaidPerTicket } from "@/lib/attendee-price";
 import "server-only";
 import type { Prisma, TicketStatus } from "@prisma/client";
 import { registrationPathnameFromUrl } from "@/lib/blob";
@@ -102,6 +103,8 @@ export type AttendeeRow = {
   email: string | null;
   phone: string | null;
   tierName: string;
+  /** Paise this ticket cost after any discount, excluding platform/gateway fees. Null = unknown. */
+  paidPaise: number | null;
   status: TicketStatus;
   checkedInAt: Date | null;
   orderReference: string;
@@ -185,6 +188,11 @@ const ROW_SELECT = {
       buyerName: true,
       buyerEmail: true,
       formSnapshot: true,
+      // Price paid per ticket derives from the order's own snapshots (attendee-price.ts).
+      subtotalPaise: true,
+      discountPaise: true,
+      items: { select: { ticketTypeId: true, unitPricePaise: true, quantity: true } },
+      tickets: { select: { id: true, code: true, ticketTypeId: true } },
       // PER_ORDER answers live on the order and are repeated onto each of its tickets.
       answers: { select: { fieldId: true, value: true, valueJson: true } },
     },
@@ -279,6 +287,8 @@ function toRow(raw: RawRow): AttendeeRow {
     email: raw.attendeeEmail,
     phone: raw.attendeePhone,
     tierName: raw.ticketType.name,
+    paidPaise:
+      allocatePaidPerTicket(raw.order, raw.order.items, raw.order.tickets)?.get(raw.id) ?? null,
     status: raw.status,
     checkedInAt: raw.checkedInAt,
     orderReference: raw.order.reference,

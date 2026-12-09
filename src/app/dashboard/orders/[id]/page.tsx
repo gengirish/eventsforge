@@ -203,7 +203,11 @@ export default async function OrderDetailPage({ params }: Props) {
       <DeliveryPanel order={order} />
       <WhatsAppPanel order={order} />
 
-      <RefundPanel order={order} isOwner={isOwner} offlineRefunds={offlineRefunds} />
+      {/* A refund needs money taken; the API refuses the rest, and showing the panel there only
+          renders a refusal. Server-side checks are untouched. */}
+      {order.status === "PAID" || order.refundedPaise > 0 ? (
+        <RefundPanel order={order} isOwner={isOwner} offlineRefunds={offlineRefunds} />
+      ) : null}
     </div>
     </OrderLiveProvider>
   );
