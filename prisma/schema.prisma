@@ -439,7 +439,65 @@ model Organization {
   /// Slugs this org used to have. `/o/<old>` answers a permanent redirect to the current slug.
   slugHistory OrgSlugHistory[]
 
+  /// What the platform operator changed about this org (plan, limits, fee, settlements).
+  operatorActions OperatorAction[]
+
   @@index([slug])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Operator change log
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Who changed something only the platform operator may change.
+enum OperatorActorKind {
+  /// A signed-in Clerk user on the `OPERATOR_CLERK_USER_IDS` allowlist — the /admin console.
+  CLERK
+  /// A caller holding the shared `ADMIN_SECRET` (curl). Anonymous by construction.
+  ADMIN_SECRET
+}
+
+enum OperatorActionKind {
+  PLAN_SET
+  LIMITS_SET
+  ORG_FEE_SET
+  PLATFORM_FEE_SET
+  SETTLEMENT_CUT
+  SETTLEMENT_PAID
+}
+
+/// Append-only record of every operator write: who, when, what it was before and after, and why.
+/// Written by `recordOperatorAction()` (src/lib/operators.ts) — in the same transaction as the
+/// change for plan, limits and fees; just after the commit for settlements, whose transactions are
+/// load-bearing and are not widened for a log row. A write that changed nothing writes no row.
+///
+/// Not tenant data: no organizer reads it. `orgId` is SET NULL on org deletion and `orgSlug` is a
+/// snapshot, so the history of a deleted org still says which org it was. Platform-scope actions
+/// (`PLATFORM_FEE_SET`) have no org.
+model OperatorAction {
+  id   String             @id @default(cuid())
+  kind OperatorActionKind
+
+  actorKind  OperatorActorKind
+  /// The Clerk user id for CLERK; NULL for ADMIN_SECRET (CHECK OperatorAction_actor_complete).
+  actorId    String?
+  /// The operator's email when the change was made, for display. Never used to authorize.
+  actorLabel String?
+
+  orgId   String?
+  org     Organization? @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  orgSlug String?
+
+  /// Required from the console; optional over curl, which predates it.
+  reason String?
+  before Json?
+  after  Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([orgId, createdAt(sort: Desc)])
+  @@index([kind, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
 }
 
 /// A slug an organization has retired, so links to `/o/<old>` keep working after a rename

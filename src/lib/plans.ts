@@ -1,5 +1,6 @@
 import { Prisma, type OrgPlan, type PaymentMode } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { recordOperatorAction, type OperatorAudit } from "@/lib/operator-log";
 import {
   PLAN_LIMITS,
   PLAN_LIMIT_KEYS,
@@ -196,11 +197,13 @@ export async function loadPlanUsage(orgId: string, now = new Date()): Promise<Pl
 
 /**
  * The operator's write. Records when, so `planUpdatedAt` can answer "since when has this org
- * been on PRO". Changing to the same plan is a no-op that still answers the current state.
+ * been on PRO", and logs who and why in the same transaction. Changing to the same plan is a
+ * no-op that still answers the current state, and logs nothing.
  */
 export async function setOrgPlan(
   orgId: string,
-  plan: OrgPlan
+  plan: OrgPlan,
+  audit: OperatorAudit
 ): Promise<{ orgId: string; slug: string; plan: OrgPlan; previous: OrgPlan } | null> {
   const current = await prisma.organization.findUnique({
     where: { id: orgId },
@@ -208,9 +211,17 @@ export async function setOrgPlan(
   });
   if (!current) return null;
   if (current.plan !== plan) {
-    await prisma.organization.update({
-      where: { id: orgId },
-      data: { plan, planUpdatedAt: new Date() },
+    await prisma.$transaction(async (tx) => {
+      await tx.organization.update({
+        where: { id: orgId },
+        data: { plan, planUpdatedAt: new Date() },
+      });
+      await recordOperatorAction(tx, audit, {
+        kind: "PLAN_SET",
+        org: { id: current.id, slug: current.slug },
+        before: { plan: current.plan },
+        after: { plan },
+      });
     });
   }
   return { orgId: current.id, slug: current.slug, plan, previous: current.plan };
@@ -295,7 +306,8 @@ function canonical(o: PlanOverrides): string {
  */
 export async function setOrgPlanOverrides(
   orgId: string,
-  change: { clearAll: true } | { patch: PlanOverridePatch }
+  change: { clearAll: true } | { patch: PlanOverridePatch },
+  audit: OperatorAudit
 ): Promise<{ view: OrgPlanOverridesView; changed: boolean } | null> {
   const current = await prisma.organization.findUnique({ where: { id: orgId }, select: OVERRIDE_SELECT });
   if (!current) return null;
@@ -318,13 +330,23 @@ export async function setOrgPlanOverrides(
     return { view: toOverridesView(current), changed: false };
   }
 
-  const updated = await prisma.organization.update({
-    where: { id: orgId },
-    data: {
-      planOverrides: Object.keys(next).length === 0 ? Prisma.DbNull : (next as Prisma.InputJsonObject),
-      planOverridesUpdatedAt: new Date(),
-    },
-    select: OVERRIDE_SELECT,
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.organization.update({
+      where: { id: orgId },
+      data: {
+        planOverrides: Object.keys(next).length === 0 ? Prisma.DbNull : (next as Prisma.InputJsonObject),
+        planOverridesUpdatedAt: new Date(),
+      },
+      select: OVERRIDE_SELECT,
+    });
+    // `before` is the stored value as it was, unreadable or not, so a repair is visible in the log.
+    await recordOperatorAction(tx, audit, {
+      kind: "LIMITS_SET",
+      org: { id: current.id, slug: current.slug },
+      before: (current.planOverrides ?? {}) as Prisma.InputJsonValue,
+      after: next as Prisma.InputJsonObject,
+    });
+    return row;
   });
   return { view: toOverridesView(updated), changed: true };
 }
