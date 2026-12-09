@@ -5,6 +5,7 @@ import { UserButton } from "@clerk/nextjs";
 import { AdminConsole } from "@/components/admin/admin-console";
 import { clerkEnabled } from "@/components/clerk-boundary";
 import { PageHeader } from "@/components/dashboard/states";
+import { ThemeSwitcher } from "@/components/theme-switcher";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getClerkUserId } from "@/lib/auth";
 import { isOperatorClerkId, operatorAllowlist } from "@/lib/operators";
@@ -64,7 +65,12 @@ export default async function AdminPage() {
       <PageHeader
         title="Operator console"
         description="Plans, limits and fees for every organization, settlements and WhatsApp delivery. Every change asks why and is logged with your name."
-        action={account}
+        action={
+          <div className="flex items-center gap-3">
+            <ThemeSwitcher />
+            {account}
+          </div>
+        }
       />
       {/* useSearchParams needs a Suspense boundary. */}
       <Suspense fallback={<p className="text-sm text-[var(--ink-muted)]">Loading…</p>}>
