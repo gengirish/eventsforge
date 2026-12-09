@@ -1,4 +1,4 @@
-{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts */}
+{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts, src/app/api/checkout/quote/route.ts */}
 
 Pick a ticket, fill in your details, pay. Your ticket arrives by email as a link.
 
@@ -36,8 +36,12 @@ way**.
 
 ## Paying
 
-Your seats are held while you pay, and the total is worked out on our side rather than in your
-browser.
+Before you confirm, the checkout shows an **order summary**: each ticket and quantity, any
+discount, and the total you will pay. If you have a promo code, type it and press **Apply** — the
+summary updates, or the box tells you straight away if the code is not valid for this event.
+
+Your seats are held while you pay, and the exact amount is shown again on the payment screen before
+any money moves.
 
 Two things can happen:
 

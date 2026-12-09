@@ -78,7 +78,12 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         success: false,
         error: result.message,
         reason: result.reason,
-        ...(result.promoReason ? { promoReason: result.promoReason } : {}),
+        // `WRONG_EVENT` is reported as `NOT_FOUND`: the two messages are deliberately the same
+        // sentence (promo.ts), and a distinct reason would confirm a code exists on a sibling
+        // event — an oracle `/hold` never offered (review, 2026-12-09).
+        ...(result.promoReason
+          ? { promoReason: result.promoReason === "WRONG_EVENT" ? "NOT_FOUND" : result.promoReason }
+          : {}),
       },
       { status: STATUS_BY_REASON[result.reason] ?? 400 }
     );

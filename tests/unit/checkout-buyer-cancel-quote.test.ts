@@ -427,15 +427,17 @@ describe.skipIf(!RAW_DATABASE_URL)("buyer cancel + quote (real Postgres)", () =>
   // ───────────────────────────────────────────────────────────────────────────
   // U8 — payee name
 
-  it("the UPI instruction pays the organization's name, not the account holder's", async () => {
+  it("the page headline is the organization; pn= stays the account holder", async () => {
     const { eventId, tierId } = await makeEvent();
     const created = await order(eventId, tierId, 1);
     const instruction = await checkout.getUpiPaymentInstruction(created.order.id);
     expect(instruction.ok).toBe(true);
     if (!instruction.ok) return;
-    expect(instruction.instruction.payeeName).toMatch(/^Acreflow \d+$/);
+    expect(instruction.instruction.organizerName).toMatch(/^Acreflow \d+$/);
+    expect(instruction.instruction.payeeName).toBe("rakesh");
     const params = new URLSearchParams(instruction.instruction.intentUri.slice("upi://pay?".length));
-    expect(params.get("pn")).toBe(instruction.instruction.payeeName);
+    // pn= keeps the name the 2026-08-18 real payment ran with — the one matching the bank account.
+    expect(params.get("pn")).toBe("rakesh");
     expect(params.get("am")).toBe("500.00");
   });
 });

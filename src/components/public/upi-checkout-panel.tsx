@@ -38,7 +38,10 @@ const QR_MARGIN = 4;
 export type UpiHold = {
   intentUri: string;
   vpa: string;
+  /** The UPI account holder (`pn=`); shown as a secondary line when it differs. */
   payeeName: string;
+  /** The organization the buyer bought from — the headline. */
+  organizerName: string;
   amountPaise: number;
   reference: string;
 };
@@ -167,9 +170,13 @@ function usePaymentQr(intentUri: string): { dataUri: string | null; side: number
 type CancelReason = "ORDER_NOT_FOUND" | "ORDER_NOT_PENDING" | "NOT_UPI_ORDER" | "PAYMENT_CLAIMED";
 
 /** `POST /api/checkout/cancel`. Never throws; the server's sentence is shown verbatim. */
-async function postCancel(
-  orderId: string
-): Promise<{ ok: true } | { ok: false; error: string; reason: CancelReason | null }> {
+type CancelOutcome =
+  | { ok: true }
+  | { ok: false; error: string; reason: CancelReason | null }
+  /** The request may or may not have reached the server — the order's state is unknown. */
+  | { ok: false; unknown: true };
+
+async function postCancelOnce(orderId: string): Promise<CancelOutcome> {
   let res: Response;
   try {
     res = await fetch("/api/checkout/cancel", {
@@ -178,11 +185,7 @@ async function postCancel(
       body: JSON.stringify({ orderId }),
     });
   } catch {
-    return {
-      ok: false,
-      error: "Could not reach the server. Your seats are still held — try again in a moment.",
-      reason: null,
-    };
+    return { ok: false, unknown: true };
   }
   const body = (await res.json().catch(() => null)) as
     | { success: true }
@@ -192,12 +195,42 @@ async function postCancel(
   if (res.status === 429) {
     return { ok: false, error: "Too many attempts. Wait a minute and try again.", reason: null };
   }
-  const failure = body && body.success === false ? body : null;
-  return {
-    ok: false,
-    error: failure?.error ?? `Something went wrong (${res.status}). Your seats are still held.`,
-    reason: failure?.reason ?? null,
-  };
+  const failure = body && body.success === false && body.reason ? body : null;
+  // A refusal with a reason is a definite answer: nothing changed. Anything else (a 5xx, a body
+  // that did not parse) may have committed the cancel before failing — the state is unknown.
+  if (!failure) return { ok: false, unknown: true };
+  return { ok: false, error: failure.error ?? "This order could not be released.", reason: failure.reason ?? null };
+}
+
+/**
+ * Release the order, never telling the buyer "your seats are still held" unless the server said
+ * so. A lost response can hide a committed cancel, and a buyer told their seats are held then pays
+ * an order `/claim` will refuse — money in the organizer's VPA, no ticket (review, 2026-12-09).
+ * So an unknown outcome is retried once: the cancel is idempotent in effect, and a second answer
+ * of ORDER_NOT_PENDING means the first one went through.
+ */
+async function postCancel(
+  orderId: string
+): Promise<{ ok: true } | { ok: false; error: string; reason: CancelReason | null }> {
+  let outcome = await postCancelOnce(orderId);
+  if (!outcome.ok && "unknown" in outcome) {
+    await new Promise((r) => setTimeout(r, 1500));
+    outcome = await postCancelOnce(orderId);
+    if (!outcome.ok && !("unknown" in outcome) && outcome.reason === "ORDER_NOT_PENDING") {
+      return { ok: true };
+    }
+  }
+  if (outcome.ok) return outcome;
+  if ("unknown" in outcome) {
+    return {
+      ok: false,
+      error:
+        "We couldn't confirm whether your seats were released. Don't pay for this order — start " +
+        "over instead. Any seats still held free up automatically at the deadline.",
+      reason: null,
+    };
+  }
+  return outcome;
 }
 
 /**
@@ -421,7 +454,7 @@ export function UpiCheckoutPanel({
             // eslint-disable-next-line @next/next/no-img-element -- a data URI generated client-side; next/image would round-trip it through the optimizer for nothing
             <img
               src={dataUri}
-              alt={`UPI payment QR code for ${upi.payeeName}, ${formatPaise(upi.amountPaise)}`}
+              alt={`UPI payment QR code for ${upi.organizerName}, ${formatPaise(upi.amountPaise)}`}
               width={side ?? undefined}
               height={side ?? undefined}
               className="h-auto w-56 bg-white sm:w-64"
@@ -462,7 +495,12 @@ export function UpiCheckoutPanel({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs text-[var(--ink-muted)]">Paying</p>
-            <p className="font-semibold break-words">{upi.payeeName}</p>
+            <p className="font-semibold break-words">{upi.organizerName}</p>
+            {upi.payeeName.trim().toLowerCase() !== upi.organizerName.trim().toLowerCase() && (
+              <p className="text-xs break-words text-[var(--ink-muted)]">
+                Your UPI app may show the account name: {upi.payeeName}
+              </p>
+            )}
             <p className="font-mono text-xs break-all text-[var(--ink-muted)]">{upi.vpa}</p>
           </div>
           <CopyButton value={upi.vpa} label="Copy UPI id" />

@@ -34,7 +34,10 @@ export const GET = withApiErrors(
 
     const body: LiveAvailabilityDto = {
       tiers: result.tiers
-        .filter((t) => t.archivedAt === null)
+        // Only tiers the public page itself lists. A `hidden` tier is buyable by anyone holding
+        // its id and an `inviteOnly` tier's id is deliberately unenumerable (TIER_INVITE_ONLY is a
+        // 404), so returning every non-archived tier would publish both (review, 2026-12-09).
+        .filter((t) => t.listed)
         .map((t) => ({
           id: t.ticketTypeId,
           quantityAvailable: t.quantityAvailable,

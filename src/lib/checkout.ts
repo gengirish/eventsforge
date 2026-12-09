@@ -3187,7 +3187,10 @@ export async function rejectUpiClaim(input: {
 export type UpiPaymentInstruction = {
   intentUri: string;
   vpa: string;
+  /** The account holder, as the organizer entered it — what travels as `pn=` in the intent. */
   payeeName: string;
+  /** The organization's own name — the headline the buyer sees above the QR (U8, 2026-12-09). */
+  organizerName: string;
   amountPaise: number;
   reference: string;
 };
@@ -3217,9 +3220,11 @@ export type UpiPaymentInstructionResult =
  * is that this one writes nothing: there is no gateway order to create and no id to store, so
  * it is a pure read plus a string build and is safe to call as often as a page reloads.
  *
- * `payeeName` is the organization's own name (since 2026-12-09; it used to prefer
- * `Organization.collectionVpaName`, which showed buyers an account holder's first name instead of
- * the organizer they were buying from). It is advisory either way — the buyer's UPI app shows the name the bank has registered
+ * Two names, on purpose (U8, 2026-12-09). `organizerName` is the organization the buyer bought
+ * from and is the headline on the page. `payeeName` prefers `Organization.collectionVpaName` (the
+ * account holder) and is what travels as `pn=`: the only real-money proof of this rail
+ * (2026-08-18) ran with that value, and some UPI apps warn when `pn` disagrees with the
+ * bank-registered name, so the intent keeps the name that matches the account. It is advisory either way — the buyer's UPI app shows the name the bank has registered
  * against the handle, which is the one that matters — and it exists so the page can say who is
  * being paid before the app opens, since a bare handle is not something a buyer can reasonably
  * be asked to trust.
@@ -3267,13 +3272,12 @@ export async function getUpiPaymentInstruction(
   }
 
   const vpa = order.org.collectionVpa?.trim() ?? "";
-  // The organization's own name — the one on the event page the buyer just came from — and never
-  // `collectionVpaName`. That column holds whatever the organizer typed as the account holder,
-  // which in practice is a person ("rakesh", live test 2026-12-09) rather than the organizer the
-  // buyer thinks they are paying, and a stranger's first name above a payment QR reads as fraud.
-  // The bank-registered name the UPI app displays is unaffected either way (`pn` is advisory).
-  // `buildUpiIntentUri()` percent-encodes it like every other component.
-  const payeeName = order.org.name.trim() || order.org.collectionVpaName?.trim() || "";
+  // `pn=` stays the account holder the organizer entered — the value the 2026-08-18 real payment
+  // ran with, and the one a UPI app can match against the bank-registered name. The page headline
+  // is the organization instead (`organizerName`): a stranger's first name ("rakesh", live test
+  // 2026-12-09) alone above a payment QR reads as fraud. `buildUpiIntentUri()` percent-encodes it.
+  const payeeName = order.org.collectionVpaName?.trim() || order.org.name;
+  const organizerName = order.org.name.trim() || payeeName;
 
   const intentUri = buildUpiIntentUri({
     vpa,
@@ -3301,6 +3305,7 @@ export async function getUpiPaymentInstruction(
       intentUri,
       vpa,
       payeeName,
+      organizerName,
       amountPaise: order.totalPaise,
       reference: order.reference,
     },
@@ -4019,6 +4024,28 @@ export async function cancelPendingOrder(
       promoReleased: false,
     };
   }
+  if (guarded) {
+    // The flip above is committed: this order IS cancelled whatever happens next. A throw in the
+    // release steps must not surface as a failure, because the buyer's page reads a failure as
+    // "your seats are still held" and invites them to pay a cancelled order (review, 2026-12-09).
+    // A hold left ACTIVE is returned by the reaper at its `expiresAt`; a promo redemption left
+    // claimed is the one residue, logged so it can be returned by hand.
+    let seatsReturned = 0;
+    let promoReleased = false;
+    try {
+      seatsReturned = (await releaseHoldForOrder(orderId)).seatsReturned;
+      if (order.promoCodeId) {
+        promoReleased = (await releasePromoRedemption(order.promoCodeId)).released;
+      }
+    } catch (err) {
+      console.error(
+        "[checkout] buyer cancel committed but a release step failed; hold returns at expiry",
+        { orderId, promoCodeId: order.promoCodeId, seatsReturned, promoReleased, err }
+      );
+    }
+    return { cancelled: true, status: target, seatsReturned, promoReleased };
+  }
+
   const released = await releaseHoldForOrder(orderId);
 
   let promoReleased = false;

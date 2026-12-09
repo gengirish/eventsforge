@@ -1,4 +1,4 @@
-{/* Sources: src/components/public/upi-checkout-panel.tsx, src/lib/upi.ts, src/app/api/checkout/claim/route.ts */}
+{/* Sources: src/components/public/upi-checkout-panel.tsx, src/lib/upi.ts, src/app/api/checkout/claim/route.ts, src/app/api/checkout/cancel/route.ts */}
 
 <Callout tone="critical" title="Paying is not the last step, and you do not have a ticket yet">
 On this kind of event the money goes straight to the organizer's own account, and nothing tells us
@@ -23,7 +23,9 @@ tap **Open in UPI app** instead. The payee name, address and amount are also the
 if you would rather type them.
 </Step>
 <Step>
-**Check the amount and the payee** before you confirm, exactly as you would with any transfer.
+**Check the amount and the payee** before you confirm, exactly as you would with any transfer. The
+payment screen names the organizer you bought from; your UPI app may show the name on their bank
+account instead, which the screen also lists.
 </Step>
 <Step>
 **Pay.**
@@ -50,6 +52,12 @@ the app it is called the UTR, the transaction id, or the reference number.
 Type it into the box and press **I've paid — submit reference**. Spaces are fine. The button stays
 greyed out until the box holds exactly 12 digits, and the line under the box says what is still
 missing, for example "9 of 12 digits" or "numbers only".
+
+## The deadline, and changing your mind
+
+The payment screen counts down to the time your seats are held until. If you go **Back** before
+paying, you can **continue paying** or **release the seats and start over**. Do not release them if
+you have already paid — send the reference number instead.
 
 ## Then you wait
 

@@ -1,5 +1,5 @@
-import { allocatePaidPerTicket } from "@/lib/attendee-price";
 import "server-only";
+import { allocatePaidPerTicket } from "@/lib/attendee-price";
 import type { Prisma, TicketStatus } from "@prisma/client";
 import { registrationPathnameFromUrl } from "@/lib/blob";
 import { prisma } from "@/lib/prisma";
@@ -192,7 +192,8 @@ const ROW_SELECT = {
       subtotalPaise: true,
       discountPaise: true,
       items: { select: { ticketTypeId: true, unitPricePaise: true, quantity: true } },
-      tickets: { select: { id: true, code: true, ticketTypeId: true } },
+      // Sibling tickets are NOT selected here: nested per row, a 620-ticket order would be
+      // serialised 620 times per batch. `paidPrices()` loads them once per batch instead.
       // PER_ORDER answers live on the order and are repeated onto each of its tickets.
       answers: { select: { fieldId: true, value: true, valueJson: true } },
     },
@@ -215,7 +216,38 @@ type RawRow = Prisma.TicketGetPayload<{ select: typeof ROW_SELECT }>;
  * scopes, but if a scope were ever changed mid-sale the *narrower* answer is the truthful one
  * for this attendee.
  */
-function toRow(raw: RawRow): AttendeeRow {
+/**
+ * `ticketId → paise paid` for one batch of rows: the sibling tickets of every order in the batch in
+ * ONE query, and each order's allocation computed once (review, 2026-12-09 — the nested select
+ * was quadratic in order size on the 620-ticket export fixture).
+ */
+async function paidPrices(raws: RawRow[]): Promise<Map<string, number | null>> {
+  const orders = new Map(raws.map((r) => [r.order.id, r.order]));
+  const out = new Map<string, number | null>();
+  if (orders.size === 0) return out;
+  const siblings = await prisma.ticket.findMany({
+    where: { orderId: { in: [...orders.keys()] } },
+    select: { id: true, code: true, ticketTypeId: true, orderId: true },
+  });
+  const byOrder = new Map<string, typeof siblings>();
+  for (const t of siblings) {
+    const list = byOrder.get(t.orderId) ?? [];
+    list.push(t);
+    byOrder.set(t.orderId, list);
+  }
+  for (const [orderId, order] of orders) {
+    const alloc = allocatePaidPerTicket(order, order.items, byOrder.get(orderId) ?? []);
+    for (const t of byOrder.get(orderId) ?? []) out.set(t.id, alloc?.get(t.id) ?? null);
+  }
+  return out;
+}
+
+async function toRows(raws: RawRow[]): Promise<AttendeeRow[]> {
+  const paid = await paidPrices(raws);
+  return raws.map((r) => toRow(r, paid.get(r.id) ?? null));
+}
+
+function toRow(raw: RawRow, paidPaise: number | null): AttendeeRow {
   const answers: Record<string, string> = {};
   let answersUnreadable = false;
 
@@ -287,8 +319,7 @@ function toRow(raw: RawRow): AttendeeRow {
     email: raw.attendeeEmail,
     phone: raw.attendeePhone,
     tierName: raw.ticketType.name,
-    paidPaise:
-      allocatePaidPerTicket(raw.order, raw.order.items, raw.order.tickets)?.get(raw.id) ?? null,
+    paidPaise,
     status: raw.status,
     checkedInAt: raw.checkedInAt,
     orderReference: raw.order.reference,
@@ -359,7 +390,7 @@ export async function loadAttendees(
     }),
   ]);
 
-  return { rows: raw.map(toRow), columns, total, page, pageSize };
+  return { rows: await toRows(raw), columns, total, page, pageSize };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -399,7 +430,7 @@ export async function* walkAttendees(
     });
     if (batch.length === 0) return;
 
-    yield batch.map(toRow);
+    yield await toRows(batch);
 
     cursor = batch[batch.length - 1]!.id;
     if (batch.length < EXPORT_BATCH_SIZE) return;
