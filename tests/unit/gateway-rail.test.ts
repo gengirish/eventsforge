@@ -34,6 +34,7 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/razorpay-connect", () => ({ getConnectionStatus: h.getConnectionStatus }));
 vi.mock("@/lib/razorpay-connect-dto", () => ({ loadRazorpayConnectDto: async () => null }));
 vi.mock("@/lib/platform-fees", () => ({ loadGatewayFee: async () => null }));
+vi.mock("@/lib/whatsapp-switch", () => ({ loadWhatsAppSwitchView: async () => null }));
 vi.mock("@/app/api/_dto", () => ({
   toEventDto: (e: unknown) => e,
   toEventListItemDto: (e: unknown) => e,
@@ -179,5 +180,30 @@ describe("PUT /api/org", () => {
     expect(data).not.toHaveProperty("platformFeeBps");
     expect(data).not.toHaveProperty("platformFeeFlatPaise");
     expect(data.feeBearer).toBe("ORGANIZER");
+  });
+
+  /**
+   * The operator's WhatsApp block is not the organizer's to lift. Refused out loud like the fee,
+   * and nothing is written — not even the owner's own switch riding in the same body.
+   */
+  it.each([[{ whatsappBlocked: false }], [{ whatsappEnabled: true, whatsappBlocked: false }]])(
+    "refuses an OWNER writing the operator's WhatsApp block: %j",
+    async (body) => {
+      const { PUT } = await import("@/app/api/org/route");
+      const res = await PUT(req("PUT", body));
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe("WHATSAPP_OPERATOR_ONLY");
+      expect(h.orgUpdate).not.toHaveBeenCalled();
+    }
+  );
+
+  it("writes the owner's own WhatsApp switch, and leaves it alone when the body omits it", async () => {
+    const { PUT } = await import("@/app/api/org/route");
+    await PUT(req("PUT", { whatsappEnabled: true }));
+    expect(h.orgUpdate.mock.calls[0][0].data.whatsappEnabled).toBe(true);
+    expect(h.orgUpdate.mock.calls[0][0].data).not.toHaveProperty("whatsappBlocked");
+    h.orgUpdate.mockClear();
+    await PUT(req("PUT", { name: "Renamed" }));
+    expect(h.orgUpdate.mock.calls[0][0].data.whatsappEnabled).toBeUndefined();
   });
 });

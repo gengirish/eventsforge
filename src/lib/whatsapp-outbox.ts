@@ -8,7 +8,6 @@ import {
   getOmnlyTemplateWid,
   OMNLY_WID_ENV,
   readReminderOffsets,
-  readWhatsAppFlag,
   REMINDER_TYPE_BY_OFFSET,
   type OmnlyNotificationType,
 } from "@/lib/omnly/config";
@@ -17,6 +16,13 @@ import { splitE164 } from "@/lib/omnly/phone";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 import { adoptOrphanReceipts } from "@/lib/whatsapp-receipts";
 import { WHATSAPP_RESEND_COOLDOWN_MS } from "@/lib/whatsapp-status";
+import {
+  loadPlatformGates,
+  loadWhatsAppSwitch,
+  newWhatsAppSwitchCache,
+  type WhatsAppSwitchCache,
+} from "@/lib/whatsapp-switch";
+import { WHATSAPP_OFF_REASON } from "@/lib/whatsapp-switch-rules";
 import {
   bookingConfirmedTemplate,
   eventCancelledTemplate,
@@ -48,10 +54,13 @@ import {
  *   2. **The idempotency key is the guard, not a read.** `{TYPE}:{orderId|ticketId|eventId[:vN]}:{e164}`
  *      is unique in Postgres, so a replayed webhook, a reconcile retry and a resend all land on
  *      the row that already exists. A conflict returns that row; it is not an error.
- *   3. **`WHATSAPP_NOTIFICATIONS_ENABLED` is read twice** — at enqueue (off → `SKIPPED_DISABLED`,
- *      as the brief says) and again at send time, so turning it off stops what is already queued
- *      instead of only what comes next. A due row found while it is off is recorded as skipped,
- *      not left queued to go out in a burst the day it is switched back on.
+ *   3. **The WhatsApp switch is read twice** — at enqueue (off → `SKIPPED_DISABLED`, as the brief
+ *      says) and again at send time, so turning it off stops what is already queued instead of
+ *      only what comes next. A due row found while it is off is recorded as skipped, not left
+ *      queued to go out in a burst the day it is switched back on. "The switch" is four gates
+ *      since 2026-12-09 — the deployment's `WHATSAPP_NOTIFICATIONS_ENABLED`, the operator's
+ *      platform switch, the operator's per-org block and the organizer's own switch — and
+ *      `loadWhatsAppSwitch()` (src/lib/whatsapp-switch.ts) is the only reader of all four.
  *   4. **Consent is checked twice as well** — at enqueue, and again just before the call, because a
  *      reminder queued at checkout may be due weeks after the buyer replied STOP.
  *
@@ -87,7 +96,13 @@ export type OutboxDeps = {
   omnly?: OmnlyDeps;
   now?: () => Date;
   random?: () => number;
+  /** Memo for the WhatsApp switches; the dispatcher makes one per run. */
+  switches?: WhatsAppSwitchCache;
 };
+
+function switchDeps(deps: OutboxDeps) {
+  return { env: deps.env, cache: deps.switches };
+}
 
 function nowOf(deps: OutboxDeps): Date {
   return deps.now ? deps.now() : new Date();
@@ -237,7 +252,8 @@ export type EnqueueResult =
  *   - SKIPPED_NO_CONSENT — a booking whose WhatsApp box was not ticked, a number that has opted
  *                          out since (STOP), or an organiser number that replied STOP;
  *   - FAILED             — a number Omnly cannot address (outside India), so it is visible;
- *   - SKIPPED_DISABLED   — the master switch is off;
+ *   - SKIPPED_DISABLED   — a WhatsApp switch is off (deployment, platform, operator block, or the
+ *                          organizer's own — `loadWhatsAppSwitch()`), the reason naming which;
  *   - QUEUED             — everything else, due at `scheduledFor`.
  * Consent is decided before the switch so a row says the more permanent of the two reasons.
  */
@@ -268,12 +284,13 @@ export async function enqueueNotification(input: EnqueueInput, deps: OutboxDeps 
       error = noConsentReason;
     } else {
       const phone = splitE164(input.toPhone);
+      const gate = phone.ok ? await loadWhatsAppSwitch(input.orgId, switchDeps(deps)) : null;
       if (!phone.ok) {
         status = "FAILED";
         error = phone.error;
-      } else if (!readWhatsAppFlag(deps.env).enabled) {
+      } else if (gate && !gate.enabled) {
         status = "SKIPPED_DISABLED";
-        error = "WhatsApp sending was switched off (WHATSAPP_NOTIFICATIONS_ENABLED)";
+        error = WHATSAPP_OFF_REASON[gate.offBy!];
       } else {
         status = "QUEUED";
       }
@@ -566,8 +583,11 @@ export async function resendOrderTicketsWhatsApp(
   input: { orderId: string; orgId: string },
   deps: OutboxDeps = {}
 ): Promise<ResendResult> {
-  if (!readWhatsAppFlag(deps.env).enabled) {
-    return { ok: false, reason: "SWITCHED_OFF", message: "WhatsApp sending is switched off for this site." };
+  // The org-independent gates first; the org's own after the order is found, so another
+  // organization's order still answers NOT_FOUND rather than describing a switch.
+  const platformGate = await loadPlatformGates(switchDeps(deps));
+  if (!platformGate.enabled) {
+    return { ok: false, reason: "SWITCHED_OFF", message: `${WHATSAPP_OFF_REASON[platformGate.offBy!]}.` };
   }
   const config = deps.omnly?.config !== undefined ? deps.omnly.config : getOmnlyConfig(deps.env);
   if (!config || !getOmnlyTemplateWid("TICKET_ISSUED", deps.env)) {
@@ -610,6 +630,10 @@ export async function resendOrderTicketsWhatsApp(
     },
   });
   if (!order) return { ok: false, reason: "NOT_FOUND", message: "Order not found." };
+  const gate = await loadWhatsAppSwitch(input.orgId, switchDeps(deps));
+  if (!gate.enabled) {
+    return { ok: false, reason: "SWITCHED_OFF", message: `${WHATSAPP_OFF_REASON[gate.offBy!]}.` };
+  }
   if (order.status !== "PAID" && order.status !== "PARTIALLY_REFUNDED") {
     return { ok: false, reason: "NOT_PAID", message: "Only a paid booking has a ticket to resend." };
   }
@@ -715,11 +739,13 @@ async function enqueueFanoutJob(
   input: { orgId: string; eventId: string; type: "EVENT_UPDATED" | "EVENT_CANCELLED"; key: string; payload: FanoutPayload },
   deps: OutboxDeps
 ): Promise<EnqueueResult> {
+  const gate = await loadWhatsAppSwitch(input.orgId, switchDeps(deps));
   return insertOrFind({
     orgId: input.orgId,
     channel: "WHATSAPP",
     type: input.type,
-    status: readWhatsAppFlag(deps.env).enabled ? "QUEUED" : "SKIPPED_DISABLED",
+    status: gate.enabled ? "QUEUED" : "SKIPPED_DISABLED",
+    ...(gate.enabled ? {} : { error: WHATSAPP_OFF_REASON[gate.offBy!] }),
     recipientRole: "ATTENDEE",
     toPhone: null,
     body: input.type === "EVENT_UPDATED" ? "Fan-out: tell every booking about the change" : "Fan-out: tell every booking about the cancellation",
@@ -857,15 +883,19 @@ export async function dispatchDueNotifications(opts: DispatchOptions = {}): Prom
   const maxBatches = opts.maxBatches ?? 20;
   const budgetMs = opts.budgetMs ?? 60_000;
   const concurrency = Math.max(1, opts.concurrency ?? 4);
+  // One memo per run: a switch flipped mid-run applies from the next run, never later.
+  opts = { ...opts, switches: opts.switches ?? newWhatsAppSwitchCache() };
 
   try {
     summary.recovered = await recoverStaleClaims(opts);
 
-    if (!readWhatsAppFlag(opts.env).enabled) {
+    // The org-independent gates, once. Per-org gates are checked per row in `processRow()`.
+    const platform = await loadPlatformGates(switchDeps(opts));
+    if (!platform.enabled) {
       summary.disabled = true;
       const skipped = await prisma.notificationLog.updateMany({
         where: { channel: "WHATSAPP", status: "QUEUED", scheduledFor: { lte: nowOf(opts) } },
-        data: { status: "SKIPPED_DISABLED", error: "WHATSAPP_NOTIFICATIONS_ENABLED was off when this was due" },
+        data: { status: "SKIPPED_DISABLED", error: `${WHATSAPP_OFF_REASON[platform.offBy!]} when this was due` },
       });
       summary.skipped += skipped.count;
       return summary;
@@ -961,6 +991,16 @@ async function processRow(
   deps: DispatchOptions
 ): Promise<void> {
   try {
+    // The organization's own gates (operator block, organizer switch), re-read at send time like
+    // consent: a reminder queued at checkout may come due after the organizer switched WhatsApp
+    // off. Covers fan-out jobs too, so a switched-off org's event change expands into nothing.
+    const gate = await loadWhatsAppSwitch(row.orgId, switchDeps(deps));
+    if (!gate.enabled) {
+      await finish(row.id, { status: "SKIPPED_DISABLED", error: `${WHATSAPP_OFF_REASON[gate.offBy!]} when this was due` });
+      summary.skipped++;
+      return;
+    }
+
     const parsed = payloadSchema.safeParse(row.payload);
     if (!parsed.success) {
       await finish(row.id, { status: "FAILED", error: "Stored payload is unreadable" });

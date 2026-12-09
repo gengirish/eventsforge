@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { FeesPanel } from "./fees-panel";
 import { NotificationsPanel, type NotificationFilters } from "./notifications-panel";
+import { WhatsAppSwitchPanel } from "./whatsapp-switch-panel";
 import { OrgBrowser, type OrgFilters } from "./org-browser";
 import { OrgPanel } from "./org-panel";
 import { SettlementsPanel } from "./settlements-panel";
@@ -123,7 +124,12 @@ export function AdminConsole() {
         ) : null}
         {tab === "fees" ? <FeesPanel onOpenOrg={openOrg} /> : null}
         {tab === "settlements" ? <SettlementsPanel onOpenOrg={openOrg} /> : null}
-        {tab === "whatsapp" ? <NotificationsPanel filters={notificationFilters} onFilters={onNotificationFilters} /> : null}
+        {tab === "whatsapp" ? (
+          <div className="space-y-8">
+            <WhatsAppSwitchPanel onOpenOrg={openOrg} />
+            <NotificationsPanel filters={notificationFilters} onFilters={onNotificationFilters} />
+          </div>
+        ) : null}
       </div>
     </div>
   );

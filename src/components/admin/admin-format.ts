@@ -96,6 +96,10 @@ export function describeAction(a: Pick<OperatorActionDto, "kind" | "before" | "a
       const ids = Array.isArray(after?.settlementIds) ? after.settlementIds.length : 0;
       return `Marked ${ids} settlement${ids === 1 ? "" : "s"} paid — reference ${String(after?.utrReference ?? "")}`;
     }
+    case "WHATSAPP_PLATFORM_SET":
+      return after?.enabled === true ? "WhatsApp switched on for every organization" : "WhatsApp paused for every organization";
+    case "WHATSAPP_ORG_BLOCK_SET":
+      return after?.blocked === true ? "WhatsApp blocked for this organization" : "WhatsApp block lifted";
   }
 }
 

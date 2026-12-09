@@ -241,6 +241,12 @@ export const orgUpdateSchema = z
       (value) => value == null || value === "" || /^\+91[6-9]\d{9}$/.test(value),
       "WhatsApp notifications can only go to an Indian mobile number (+91 followed by 10 digits)"
     ),
+    /**
+     * The organizer's own WhatsApp switch (`Organization.whatsappEnabled`). OWNER-only like every
+     * field here. Its sibling `whatsappBlocked` is the operator's and is refused by the route,
+     * not silently stripped by this schema — see `WHATSAPP_OPERATOR_ONLY` in `PUT /api/org`.
+     */
+    whatsappEnabled: z.boolean().optional(),
     feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
     payoutAccountName: optionalText(120),
     payoutAccountLast4: z
@@ -1627,6 +1633,26 @@ export const feeSetSchema = z.union([
 export type FeeSetInput = z.infer<typeof feeSetSchema>;
 
 /**
+ * POST /api/admin/whatsapp. Two shapes:
+ *
+ *   { scope: "PLATFORM", enabled }              the platform switch, for every organization
+ *   { scope: "ORG", orgSlug | orgId, blocked }  the operator's block on one organization
+ *
+ * There is deliberately no shape that writes an organization's own `whatsappEnabled`: that is the
+ * organizer's switch (`PUT /api/org`), and an operator writing it would be overwritten by the
+ * owner's next save. Blocking is the operator's lever, and it survives whatever the owner does.
+ */
+export const whatsappSwitchSetSchema = z.union([
+  z.object({ scope: z.literal("PLATFORM"), enabled: z.boolean(), reason: operatorReason }).strict(),
+  z
+    .object({ scope: z.literal("ORG"), ...orgRef, blocked: z.boolean() })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+]);
+
+export type WhatsAppSwitchSetInput = z.infer<typeof whatsappSwitchSetSchema>;
+
+/**
  * POST /api/admin/orgs/limits — per-organization overrides of the plan limits. Two shapes:
  *
  *   { orgSlug | orgId, limits: { maxSeatsPerEvent: 500, fileQuestions: true, ... } }
@@ -1697,6 +1723,8 @@ export const OPERATOR_ACTION_KINDS = [
   "PLATFORM_FEE_SET",
   "SETTLEMENT_CUT",
   "SETTLEMENT_PAID",
+  "WHATSAPP_PLATFORM_SET",
+  "WHATSAPP_ORG_BLOCK_SET",
 ] as const;
 
 /** `GET /api/admin/actions`. `kind` may repeat (`?kind=PLAN_SET&kind=LIMITS_SET`). */

@@ -30,6 +30,7 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/razorpay-connect-dto", () => ({ loadRazorpayConnectDto: async () => null }));
 // The effective gateway fee (src/lib/platform-fees.ts) rides on the OWNER response; not under test here.
 vi.mock("@/lib/platform-fees", () => ({ loadGatewayFee: async () => null }));
+vi.mock("@/lib/whatsapp-switch", () => ({ loadWhatsAppSwitchView: async () => null }));
 vi.mock("@/app/api/_dto", () => ({ toOrgDto: (o: unknown) => o }));
 
 const put = (body: unknown) =>

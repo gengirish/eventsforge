@@ -61,6 +61,7 @@ under `src/`:
 | Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |
 | Platform fee config | `PlatformSetting`, nullable `Organization.platformFee*` overrides, `src/lib/platform-fees.ts`, `api/admin/fees`, `gateway-fee-text.ts` — see below |
 | Operator console | `/admin`, `src/components/admin/*`, `src/lib/{operators,operator-log,admin-console}.ts`, `OperatorAction`, `api/admin/{orgs,orgs/[id],actions}` — see below |
+| WhatsApp switches | `PlatformSetting.whatsappEnabled`, `Organization.{whatsappEnabled,whatsappBlocked}`, `src/lib/whatsapp-switch{,-rules}.ts`, `api/admin/whatsapp`, `whatsapp-switch-panel.tsx`, the WhatsApp card in `org-form.tsx` — see below |
 
 Both halves are proven in production, not merely built:
 
@@ -210,6 +211,45 @@ routes insert into `OperatorAction`; the old code never reads it), then set
 `OPERATOR_CLERK_USER_IDS` in Vercel and redeploy. Tests: `tests/unit/operator-console.test.ts`,
 `admin-format.test.ts`, `tests/e2e/admin-console.spec.ts`; the e2e server's allowlist is
 `E2E_OPERATOR_CLERK_ID` in `playwright.config.ts`.
+
+### WhatsApp switches — platform, operator block, organizer (2026-12-09)
+
+Whether an Omnly WhatsApp message is sent is four gates, **all** of which must be open.
+`resolveWhatsAppSwitch()` (`src/lib/whatsapp-switch-rules.ts`, pure, client-safe) is the rule and
+`loadWhatsAppSwitch()` (`src/lib/whatsapp-switch.ts`) the only reader — do not read the columns
+anywhere else:
+
+```
+DEPLOYMENT  WHATSAPP_NOTIFICATIONS_ENABLED env     the ceiling; on in production since 2026-12-07
+PLATFORM    PlatformSetting.whatsappEnabled        operator, /admin WhatsApp tab; default true
+BLOCKED     Organization.whatsappBlocked           operator, /admin org panel; default false
+ORGANIZER   Organization.whatsappEnabled           OWNER, Settings → WhatsApp; default FALSE
+```
+
+- **Opt-in per organization** (owner's decision): the migration left every existing org at
+  `whatsappEnabled = false`, so **after the deploy no org sends WhatsApp until its owner ticks the
+  box**. Organizer new-booking alerts obey the same switch. Email is unaffected.
+- **The operator cannot turn an org on** — only block it. `whatsappBlocked` is a separate column so
+  the owner's next save cannot undo it, and lifting the block returns the org to the owner's choice.
+  `PUT /api/org` refuses a body naming `whatsappBlocked` with 403 `WHATSAPP_OPERATOR_ONLY`, out loud
+  like `FEE_OPERATOR_ONLY`.
+- **Checked at enqueue and again per row at dispatch** (the outbox's rule 3, widened from the env
+  flag), so switching any gate off stops what is already queued; a due row found while off is
+  `SKIPPED_DISABLED` with `WHATSAPP_OFF_REASON[gate]` — organizer-readable, never an env var name.
+  The dispatcher memoises the switches per run (`WhatsAppSwitchCache`). `notify()`'s hub path obeys
+  them too, after its `NOT_CONFIGURED` guard.
+- **A missing `PlatformSetting` row reads as off** (and logs) — the opposite of the fee fallback,
+  because a missed WhatsApp costs less than a wrong one. `POST /api/admin/whatsapp` upserts.
+- Operator writes are `POST /api/admin/whatsapp` `{scope:"PLATFORM",enabled}` /
+  `{scope:"ORG",orgSlug|orgId,blocked}`, logged as `WHATSAPP_PLATFORM_SET` / `WHATSAPP_ORG_BLOCK_SET`.
+- Fixtures state it: `seedOrg` defaults `whatsappEnabled: true` (like `plan: "PRO"`), and
+  `whatsapp-outbox.test.ts` creates its org switched on. Tests drive the platform gate through the
+  per-run cache, never by writing the shared `PlatformSetting` row.
+
+Rollout: **migrate `20261211120000_whatsapp_switches` before the deploy** (additive; the new code
+reads the columns on every enqueue). Tests: `whatsapp-switch.test.ts`, the switch cases in
+`whatsapp-outbox.test.ts` / `operator-console.test.ts` / `gateway-rail.test.ts`, and
+`tests/e2e/whatsapp-switches.spec.ts`.
 
 ### The third rail — `RAZORPAY_CONNECT` (built 2026-12-04, unproven)
 

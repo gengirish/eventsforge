@@ -304,6 +304,23 @@ model Organization {
   /// column is handed straight to a provider as a recipient.
   notificationPhone String?
 
+  /// The organizer's own WhatsApp switch: does this organization send WhatsApp messages at all
+  /// (attendee tickets, reminders, event changes, and its own new-booking alerts). Set by an OWNER
+  /// through `PUT /api/org`. **Off by default** — WhatsApp is opt-in per organization (owner's
+  /// decision, 2026-12-09), including for every org that existed when the switch shipped.
+  ///
+  /// One of four gates, all of which must be open (`resolveWhatsAppSwitch()` in
+  /// src/lib/whatsapp-switch.ts is the one definition): the deployment's
+  /// `WHATSAPP_NOTIFICATIONS_ENABLED`, `PlatformSetting.whatsappEnabled`, this column, and
+  /// `whatsappBlocked` below.
+  whatsappEnabled Boolean @default(false)
+
+  /// The platform operator's block on this organization's WhatsApp, set through
+  /// `POST /api/admin/whatsapp` and logged in `OperatorAction`. **A separate column from
+  /// `whatsappEnabled`, never the same one with two writers**: if the operator wrote the owner's
+  /// switch, the owner could simply turn it back on. `PUT /api/org` refuses this field outright.
+  whatsappBlocked Boolean @default(false)
+
   /// The organizer's accent colour, as `#rrggbb`. Rendered on the public event page, the org page,
   /// the wallet page and the ticket email.
   ///
@@ -464,6 +481,8 @@ enum OperatorActionKind {
   PLATFORM_FEE_SET
   SETTLEMENT_CUT
   SETTLEMENT_PAID
+  WHATSAPP_PLATFORM_SET
+  WHATSAPP_ORG_BLOCK_SET
 }
 
 /// Append-only record of every operator write: who, when, what it was before and after, and why.
@@ -1771,5 +1790,12 @@ model PlatformSetting {
   id                  String   @id @default("default")
   gatewayFeeBps       Int
   gatewayFeeFlatPaise Int
+  /// The platform-wide WhatsApp switch, set by the operator from /admin (`POST /api/admin/whatsapp`
+  /// `{scope:"PLATFORM"}`), logged in `OperatorAction`. Off here stops every organization at the
+  /// next enqueue *and* the next dispatch, without a redeploy. The deployment's
+  /// `WHATSAPP_NOTIFICATIONS_ENABLED` is still the ceiling above it: this cannot turn on what the
+  /// environment has switched off. Migration default `true`, so shipping it changed nothing at the
+  /// platform level (production already had the env switch on).
+  whatsappEnabled     Boolean  @default(true)
   updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 }

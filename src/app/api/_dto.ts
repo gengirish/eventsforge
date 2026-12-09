@@ -15,6 +15,7 @@ import type {
 } from "@prisma/client";
 import type { ForwardTarget } from "@/lib/whatsapp-forward";
 import type { GatewayFee } from "@/lib/platform-fees";
+import type { WhatsAppSwitchView } from "@/lib/whatsapp-switch-rules";
 import { resolveOrgLimits, type OrgLimits } from "@/lib/plan-limits";
 import type {
   OrderRefundSummary,
@@ -91,7 +92,15 @@ export type OrgDto = {
    * "New booking for …"). `null` for anyone below OWNER, like `finance`: it is a private number,
    * deliberately not `supportPhone`, which is printed on public pages.
    */
-  notifications: { notificationPhone: string | null } | null;
+  notifications: {
+    notificationPhone: string | null;
+    /**
+     * Every WhatsApp gate for this org and the verdict (`resolveWhatsAppSwitch()`): the owner's
+     * own switch is `orgEnabled`; the rest are read-only here and explain why the switch alone
+     * may not be enough. `null` when the caller did not load it.
+     */
+    whatsapp: WhatsAppSwitchView | null;
+  } | null;
   /**
    * The Razorpay Connect rail (PLAN-RAZORPAY-CONNECT.md). NEVER carries a token, encrypted or
    * not - by construction, because the loader selects status columns only.
@@ -149,7 +158,9 @@ export function toOrgDto(
   includeFinance: boolean,
   razorpayConnect: RazorpayConnectDto,
   /** `loadGatewayFee(orgId)`; read only when `includeFinance`, so pass `null` otherwise. */
-  gatewayFee: GatewayFee | null = null
+  gatewayFee: GatewayFee | null = null,
+  /** `loadWhatsAppSwitchView(org)`; read only when `includeFinance`, so pass `null` otherwise. */
+  whatsapp: WhatsAppSwitchView | null = null
 ): OrgDto {
   return {
     id: org.id,
@@ -176,7 +187,7 @@ export function toOrgDto(
           payoutVpa: org.payoutVpa,
         }
       : null,
-    notifications: includeFinance ? { notificationPhone: org.notificationPhone } : null,
+    notifications: includeFinance ? { notificationPhone: org.notificationPhone, whatsapp } : null,
     razorpayConnect,
     plan: org.plan,
     planLimits: resolveOrgLimits(org.plan, org.planOverrides),

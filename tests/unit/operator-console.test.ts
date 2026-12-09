@@ -216,6 +216,55 @@ describe.skipIf(!hasDatabase)("the operator console (real Postgres)", () => {
     expect(last).toMatchObject({ actorKind: "ADMIN_SECRET", actorId: null, actorLabel: null, reason: null });
   });
 
+  it("blocks one org's WhatsApp with who and why, never touching the owner's switch; a repeat logs nothing", async () => {
+    h.clerkUserId.mockResolvedValue(OPERATOR);
+    const { POST } = await import("@/app/api/admin/whatsapp/route");
+    await prisma.organization.update({ where: { id: proOrg }, data: { whatsappEnabled: true } });
+
+    const noReason = await json(await POST(req("POST", "/api/admin/whatsapp", { scope: "ORG", orgId: proOrg, blocked: true })));
+    expect(noReason.status).toBe(400);
+
+    const body = { scope: "ORG", orgId: proOrg, blocked: true, reason: "Template abuse reported, 09/12" };
+    const res = await json(await POST(req("POST", "/api/admin/whatsapp", body)));
+    expect(res.status).toBe(200);
+    expect(res.body.data.org).toMatchObject({ orgBlocked: true, orgEnabled: true, enabled: false });
+    expect((await POST(req("POST", "/api/admin/whatsapp", body))).status).toBe(200);
+
+    const org = await prisma.organization.findUnique({ where: { id: proOrg }, select: { whatsappEnabled: true, whatsappBlocked: true } });
+    expect(org).toEqual({ whatsappEnabled: true, whatsappBlocked: true });
+    const log = await prisma.operatorAction.findMany({ where: { orgId: proOrg, kind: "WHATSAPP_ORG_BLOCK_SET" } });
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ actorId: OPERATOR, reason: "Template abuse reported, 09/12", before: { blocked: false }, after: { blocked: true } });
+
+    // Lifting it returns the org to the owner's choice (still on), not to "off".
+    await POST(req("POST", "/api/admin/whatsapp", { ...body, blocked: false }));
+    expect(await prisma.organization.findUnique({ where: { id: proOrg }, select: { whatsappEnabled: true, whatsappBlocked: true } })).toEqual({
+      whatsappEnabled: true,
+      whatsappBlocked: false,
+    });
+
+    // The org list shows the owner's switch and the block.
+    const { GET } = await import("@/app/api/admin/whatsapp/route");
+    const list = await json(await GET(req("GET", "/api/admin/whatsapp")));
+    expect(list.body.data.orgs.find((o: { orgId: string }) => o.orgId === proOrg)).toMatchObject({ enabled: true, blocked: false });
+  });
+
+  it("refuses the platform WhatsApp switch without a reason, or from a non-operator, and changes nothing", async () => {
+    const { POST, GET } = await import("@/app/api/admin/whatsapp/route");
+    h.clerkUserId.mockResolvedValue(OPERATOR);
+    const before = (await json(await GET(req("GET", "/api/admin/whatsapp")))).body.data.platform;
+
+    const noReason = await POST(req("POST", "/api/admin/whatsapp", { scope: "PLATFORM", enabled: !before.enabled }));
+    expect(noReason.status).toBe(400);
+    h.clerkUserId.mockResolvedValue("user_not_an_operator");
+    const outsider = await POST(req("POST", "/api/admin/whatsapp", { scope: "PLATFORM", enabled: !before.enabled, reason: "Trying my luck" }));
+    expect(outsider.status).toBe(403);
+
+    h.clerkUserId.mockResolvedValue(OPERATOR);
+    const after = (await json(await GET(req("GET", "/api/admin/whatsapp")))).body.data.platform;
+    expect(after.enabled).toBe(before.enabled);
+  });
+
   it("shows one org's plan, usage, limits, fee and history in one read", async () => {
     h.clerkUserId.mockResolvedValue(OPERATOR);
     const limits = await import("@/app/api/admin/orgs/limits/route");

@@ -12,6 +12,7 @@ import {
 } from "@/lib/plans";
 import { getPlatformFee, resolveGatewayFee, type FeeRate, type GatewayFee } from "@/lib/platform-fees";
 import { SETTLEMENT_HOLD_HOURS } from "@/lib/settlements";
+import { loadWhatsAppSwitchView, type WhatsAppSwitchView } from "@/lib/whatsapp-switch";
 import type { AdminOrgListQuery } from "@/lib/validations";
 
 /**
@@ -165,6 +166,8 @@ export type AdminOrgDetail = {
   usage: Omit<PlanUsage, "limits">;
   limits: OrgPlanOverridesView;
   fee: GatewayFee & { platform: FeeRate; override: FeeRate | null };
+  /** Every WhatsApp gate for the org. The operator writes only `orgBlocked` (and the platform). */
+  whatsapp: WhatsAppSwitchView;
   history: OperatorActionDto[];
 };
 
@@ -181,18 +184,21 @@ export async function loadOrgForOperator(orgId: string): Promise<AdminOrgDetail 
       createdAt: true,
       platformFeeBps: true,
       platformFeeFlatPaise: true,
+      whatsappEnabled: true,
+      whatsappBlocked: true,
       admins: { where: { role: "OWNER" }, orderBy: { createdAt: "asc" }, take: 1, select: { email: true, name: true } },
       _count: { select: { events: true } },
     },
   });
   if (!org) return null;
 
-  const [usage, limits, platform, paidOrderCount, history] = await Promise.all([
+  const [usage, limits, platform, paidOrderCount, history, whatsapp] = await Promise.all([
     loadPlanUsage(orgId),
     loadOrgPlanOverrides(orgId),
     getPlatformFee(),
     prisma.order.count({ where: { orgId, status: "PAID" } }),
     loadOperatorActions({ orgId, take: 20 }),
+    loadWhatsAppSwitchView(org),
   ]);
   if (!limits) return null;
 
@@ -224,6 +230,7 @@ export async function loadOrgForOperator(orgId: string): Promise<AdminOrgDetail 
       platform: { bps: platform.bps, flatPaise: platform.flatPaise },
       override,
     },
+    whatsapp,
     history: history.items,
   };
 }

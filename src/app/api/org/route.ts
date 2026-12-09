@@ -16,6 +16,7 @@ import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
 import { planLimitResponse } from "@/app/api/_plan";
 import { paymentModeRefusal, resolveOrgLimits } from "@/lib/plans";
 import { loadGatewayFee } from "@/lib/platform-fees";
+import { loadWhatsAppSwitchView } from "@/lib/whatsapp-switch";
 
 /**
  * GET  /api/org — the caller's organization. Any admin; finance fields OWNER-only.
@@ -33,14 +34,13 @@ export const GET = withApiErrors(async (): Promise<Response> => {
   });
   if (!org) return apiError("Organization not found", 404);
 
-  return apiOk<OrgDto>(
-    toOrgDto(
-      org,
-      session.role === "OWNER",
-      await loadRazorpayConnectDto(session.orgId, session.role === "OWNER"),
-      session.role === "OWNER" ? await loadGatewayFee(session.orgId) : null
-    )
-  );
+  const isOwner = session.role === "OWNER";
+  const [razorpayConnect, gatewayFee, whatsapp] = await Promise.all([
+    loadRazorpayConnectDto(session.orgId, isOwner),
+    isOwner ? loadGatewayFee(session.orgId) : null,
+    isOwner ? loadWhatsAppSwitchView(org) : null,
+  ]);
+  return apiOk<OrgDto>(toOrgDto(org, isOwner, razorpayConnect, gatewayFee, whatsapp));
 });
 
 export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => {
@@ -55,6 +55,19 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
   if (raw && typeof raw === "object" && ("platformFeeBps" in raw || "platformFeeFlatPaise" in raw)) {
     return NextResponse.json<ApiResponse<never>>(
       { success: false, code: "FEE_OPERATOR_ONLY", error: "Platform fees are set by IntelliForge, not from organization settings." },
+      { status: 403 }
+    );
+  }
+
+  // The operator's block on this org's WhatsApp is not the organizer's to lift — refused out loud
+  // for the same reason as the fee fields above. The owner's own switch is `whatsappEnabled`.
+  if (raw && typeof raw === "object" && "whatsappBlocked" in raw) {
+    return NextResponse.json<ApiResponse<never>>(
+      {
+        success: false,
+        code: "WHATSAPP_OPERATOR_ONLY",
+        error: "A block on WhatsApp is set by IntelliForge, not from organization settings.",
+      },
       { status: 403 }
     );
   }
@@ -123,6 +136,8 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       supportPhone: nullable(input.supportPhone),
       // The organizer's private WhatsApp number; its own column, never `supportPhone` (public).
       notificationPhone: nullable(input.notificationPhone),
+      // The owner's own WhatsApp switch. Never `whatsappBlocked` — that is refused above.
+      whatsappEnabled: input.whatsappEnabled,
       // Who bears the platform fee stays the organizer's call. The *rate* is not written here at
       // all — see the FEE_OPERATOR_ONLY refusal above and src/lib/platform-fees.ts.
       feeBearer: input.feeBearer,
@@ -143,9 +158,12 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     },
   });
 
-  return apiOk<OrgDto>(
-    toOrgDto(org, true, await loadRazorpayConnectDto(session.orgId, true), await loadGatewayFee(session.orgId))
-  );
+  const [razorpayConnect, gatewayFee, whatsapp] = await Promise.all([
+    loadRazorpayConnectDto(session.orgId, true),
+    loadGatewayFee(session.orgId),
+    loadWhatsAppSwitchView(org),
+  ]);
+  return apiOk<OrgDto>(toOrgDto(org, true, razorpayConnect, gatewayFee, whatsapp));
 });
 
 function sameVpaResponse(): Response {

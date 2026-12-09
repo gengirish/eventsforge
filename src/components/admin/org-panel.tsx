@@ -33,8 +33,8 @@ import {
 import { HistoryList, IST, LoadError, ReasonField, reasonError, useAdminResource } from "./bits";
 
 /**
- * One organization: what it is on, what it uses, and the three things an operator changes —
- * plan, limit overrides, fee. Every save goes to the existing admin route for that thing and
+ * One organization: what it is on, what it uses, and the four things an operator changes —
+ * plan, limit overrides, fee, WhatsApp block. Every save goes to the existing admin route for that thing and
  * then re-reads the org, so the panel shows what the server stored and enforces.
  *
  * Each form keeps its own reason. A shared one would let a reason typed for a fee change be
@@ -77,6 +77,7 @@ export function OrgPanel({ orgId, onClose, onChanged }: { orgId: string; onClose
             <PlanForm key={`plan-${result.data.org.plan}`} d={result.data} onSaved={saved} />
             <LimitsForm key={`limits-${result.data.limits.overridesUpdatedAt}`} d={result.data} onSaved={saved} />
             <FeeForm key={`fee-${JSON.stringify(result.data.fee.override)}`} d={result.data} onSaved={saved} />
+            <WhatsAppForm key={`whatsapp-${result.data.whatsapp.orgBlocked}`} d={result.data} onSaved={saved} />
             <section aria-labelledby="org-history" className="space-y-3">
               <h3 id="org-history" className="text-sm font-semibold">Change log</h3>
               <HistoryList items={result.data.history} />
@@ -98,6 +99,7 @@ function Summary({ d }: { d: AdminOrgDetail }) {
         {PLAN_LABELS[d.org.plan]}
         {effective.overridden.length > 0 ? <Badge variant="warning">Custom limits</Badge> : null}
         {d.fee.override ? <Badge variant="warning">Custom fee</Badge> : null}
+        {d.whatsapp.orgBlocked ? <Badge variant="warning">WhatsApp blocked</Badge> : null}
       </dd>
       <dt className="text-[var(--ink-muted)]">Live events</dt>
       <dd className="tabular-nums">
@@ -384,6 +386,66 @@ function FeeForm({ d, onSaved }: { d: AdminOrgDetail; onSaved: () => void }) {
         <>
           <ReasonField id="fee-reason" value={reason} onChange={setReason} error={errs.reason} />
           <SubmitButton pending={save.pending}>{custom ? "Save fee" : "Use the platform rate"}</SubmitButton>
+        </>
+      ) : null}
+    </form>
+  );
+}
+
+/** What the organization's WhatsApp verdict is, in one line, naming the gate that decides it. */
+function whatsappVerdict(w: AdminOrgDetail["whatsapp"]): string {
+  switch (w.offBy) {
+    case null:
+      return "Sending — the owner switched it on.";
+    case "DEPLOYMENT":
+      return "Not sending — WHATSAPP_NOTIFICATIONS_ENABLED is off for this deployment.";
+    case "PLATFORM":
+      return "Not sending — WhatsApp is paused for every organization (WhatsApp tab).";
+    case "BLOCKED":
+      return `Not sending — blocked here. The owner has it ${w.orgEnabled ? "on" : "off"}; lifting the block returns to that.`;
+    case "ORGANIZER":
+      return "Not sending — the owner has not switched it on in Settings.";
+  }
+}
+
+/**
+ * The operator's block on this org's WhatsApp (`POST /api/admin/whatsapp {scope:"ORG"}`). There is
+ * no "turn on" here: the organization's own switch is the owner's, in their Settings.
+ */
+function WhatsAppForm({ d, onSaved }: { d: AdminOrgDetail; onSaved: () => void }) {
+  const [blocked, setBlocked] = useState(d.whatsapp.orgBlocked);
+  const [reason, setReason] = useState("");
+  const [reasonErr, setReasonErr] = useState<string | undefined>();
+  const save = useSave(onSaved);
+  const dirty = blocked !== d.whatsapp.orgBlocked;
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    const err = reasonError(reason);
+    setReasonErr(err);
+    if (err || !dirty) return;
+    await save.run("/api/admin/whatsapp", { scope: "ORG", orgId: d.org.id, blocked, reason }, () =>
+      blocked ? `WhatsApp blocked for ${d.org.slug}` : `WhatsApp block lifted for ${d.org.slug}`
+    );
+  }
+
+  return (
+    <form onSubmit={onSubmit} noValidate aria-labelledby="whatsapp-form" className="space-y-3">
+      <div>
+        <h3 id="whatsapp-form" className="text-sm font-semibold">WhatsApp</h3>
+        <p className="text-xs text-[var(--ink-muted)]">{whatsappVerdict(d.whatsapp)}</p>
+      </div>
+      <FormError message={save.error} />
+      <Field id="whatsapp-block" label="Operator block">
+        <SelectInput id="whatsapp-block" value={blocked ? "blocked" : "open"} onChange={(e) => setBlocked(e.target.value === "blocked")}>
+          <option value="open">Not blocked — the owner decides</option>
+          <option value="blocked">Blocked — nothing is sent, whatever the owner chooses</option>
+        </SelectInput>
+      </Field>
+      {dirty ? (
+        <>
+          <ReasonField id="whatsapp-reason" value={reason} onChange={setReason} error={reasonErr} />
+          <SubmitButton pending={save.pending}>{blocked ? "Block WhatsApp" : "Lift the block"}</SubmitButton>
         </>
       ) : null}
     </form>
