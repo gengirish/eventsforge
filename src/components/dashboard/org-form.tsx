@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { OrgWithCollection } from "@/components/dashboard/data";
 import type { OrganiserWhatsAppStatus } from "@/lib/whatsapp-dashboard";
+import type { WhatsAppSwitchView } from "@/lib/whatsapp-switch-rules";
 import { formatDateTime12 } from "@/components/format";
 import {
   SAME_VPA_CODE,
@@ -124,6 +125,7 @@ type Draft = {
   supportEmail: string;
   supportPhone: string;
   notificationPhone: string;
+  whatsappEnabled: boolean;
   payoutAccountName: string;
   payoutAccountLast4: string;
   payoutIfsc: string;
@@ -153,6 +155,7 @@ export function OrgForm({
     supportEmail: org.supportEmail ?? "",
     supportPhone: org.supportPhone ?? "",
     notificationPhone: org.notifications?.notificationPhone ?? "",
+    whatsappEnabled: org.notifications?.whatsapp?.orgEnabled ?? false,
     payoutAccountName: org.finance?.payoutAccountName ?? "",
     payoutAccountLast4: org.finance?.payoutAccountLast4 ?? "",
     payoutIfsc: org.finance?.payoutIfsc ?? "",
@@ -230,7 +233,14 @@ export function OrgForm({
       supportEmail: draft.supportEmail.trim(),
       supportPhone: draft.supportPhone.trim(),
       // Only an OWNER is shown the field; anyone else leaves the column untouched (undefined).
-      ...(org.notifications ? { notificationPhone: draft.notificationPhone.trim() } : {}),
+      ...(org.notifications
+        ? {
+            notificationPhone: draft.notificationPhone.trim(),
+            // Sent only when the server told us the stored value, so a stale page can never
+            // switch WhatsApp off by defaulting the box to unticked.
+            ...(org.notifications.whatsapp ? { whatsappEnabled: draft.whatsappEnabled } : {}),
+          }
+        : {}),
       payoutAccountName: draft.payoutAccountName.trim(),
       payoutAccountLast4: draft.payoutAccountLast4.trim(),
       payoutIfsc: draft.payoutIfsc.trim(),
@@ -712,17 +722,26 @@ export function OrgForm({
       {org.notifications ? (
         <Card>
           <CardHeader>
-            <CardTitle>WhatsApp alerts</CardTitle>
+            <CardTitle>WhatsApp</CardTitle>
             <CardDescription>
-              A WhatsApp message to you for every new booking. This number is private — it is
-              never shown to buyers, unlike the support phone above.
+              Tickets, event reminders and changes on WhatsApp for buyers who ask for them at
+              checkout, and an alert to you for every new booking.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            {org.notifications.whatsapp ? (
+              <WhatsAppSwitchRow
+                view={org.notifications.whatsapp}
+                checked={draft.whatsappEnabled}
+                onChange={(v) => set("whatsappEnabled", v)}
+                disabled={pending}
+              />
+            ) : null}
+
             <Field
               id="org-form-notification-phone"
               label="Your WhatsApp number"
-              hint="An Indian mobile, e.g. +91 98765 43210. Leave blank for no WhatsApp alerts. Reply STOP to any alert to pause them."
+              hint="Private — never shown to buyers, unlike the support phone above. An Indian mobile, e.g. +91 98765 43210. Leave blank for no new-booking alerts. Reply STOP to any alert to pause them."
               error={fieldErrors.notificationPhone}
             >
               <Input
@@ -763,5 +782,61 @@ export function OrgForm({
 
       <SubmitButton pending={pending || uploading}>Save organization</SubmitButton>
     </form>
+  );
+}
+
+/**
+ * The owner's own WhatsApp switch, and — when something above it is closed — why ticking it is not
+ * enough on its own. The notice reads the *saved* state (`view`), so it describes what is true now,
+ * not what the unsaved box would make true.
+ */
+function WhatsAppSwitchRow({
+  view,
+  checked,
+  onChange,
+  disabled,
+}: {
+  view: WhatsAppSwitchView;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  disabled: boolean;
+}) {
+  const platformOff = !view.deploymentEnabled || !view.platformEnabled;
+  const notice = platformOff
+    ? "WhatsApp is paused across EventsForge at the moment, so nothing is sent even with this switched on. Your choice is kept for when it resumes."
+    : view.orgBlocked
+      ? "IntelliForge has turned WhatsApp off for your organization, so nothing is sent even with this switched on. Contact support to have it reviewed."
+      : null;
+  return (
+    <div className="space-y-3">
+      <div className="flex items-start gap-3">
+        <Checkbox
+          id="org-form-whatsapp-enabled"
+          checked={checked}
+          onCheckedChange={(v) => onChange(v === true)}
+          aria-describedby="org-form-whatsapp-enabled-hint"
+          disabled={disabled}
+          className="mt-0.5"
+        />
+        <div>
+          <label htmlFor="org-form-whatsapp-enabled" className="text-sm font-medium">
+            Send WhatsApp messages for this organization
+          </label>
+          <p id="org-form-whatsapp-enabled-hint" className="text-xs text-[var(--ink-muted)]">
+            Off by default. Buyers still choose for themselves at checkout; nobody gets a WhatsApp
+            they did not ask for. Email is sent either way.
+          </p>
+        </div>
+      </div>
+      {notice ? (
+        <div
+          role="status"
+          className="flex gap-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-4 py-3 text-sm"
+        >
+          <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" />
+          <p>{notice}</p>
+        </div>
+      ) : null}
+    </div>
   );
 }

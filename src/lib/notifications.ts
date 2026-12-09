@@ -13,6 +13,8 @@ import { renderTransferCompletedOutgoingHtml } from "@/lib/email/transfer-comple
 import { renderTransferOfferHtml } from "@/lib/email/transfer-offer";
 import { prisma } from "@/lib/prisma";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
+import { loadWhatsAppSwitch } from "@/lib/whatsapp-switch";
+import { WHATSAPP_OFF_REASON } from "@/lib/whatsapp-switch-rules";
 
 /**
  * The single orchestrator for outbound attendee communication. CLAUDE.md, "Notifications":
@@ -239,6 +241,15 @@ async function deliverWhatsApp(
       "WhatsApp hub is not configured (WHATSAPP_HUB_URL / WHATSAPP_HUB_API_KEY — see src/lib/whatsapp-hub.ts)";
     await finishLog(log, { ok: false, error });
     return { channel: "WHATSAPP", ok: false, skipped: true, error: "NOT_CONFIGURED", logId: log };
+  }
+
+  // The same four switches the Omnly outbox obeys (src/lib/whatsapp-switch.ts). Checked after the
+  // hub guard so an unconfigured hub — every deployment today — costs no query.
+  const gate = await loadWhatsAppSwitch(recipient.orgId);
+  if (!gate.enabled) {
+    const error = WHATSAPP_OFF_REASON[gate.offBy!];
+    await finishLog(log, { ok: false, error });
+    return { channel: "WHATSAPP", ok: false, skipped: true, error: "SWITCHED_OFF", logId: log };
   }
 
   const phone = normalizePhoneE164(recipient.phone);

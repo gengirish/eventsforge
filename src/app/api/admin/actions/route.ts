@@ -8,7 +8,7 @@ import { adminActionListQuerySchema } from "@/lib/validations";
  *
  *   ?orgId=    one org's history
  *   ?kind=     repeatable: PLAN_SET, LIMITS_SET, ORG_FEE_SET, PLATFORM_FEE_SET, SETTLEMENT_CUT,
- *              SETTLEMENT_PAID
+ *              SETTLEMENT_PAID, WHATSAPP_PLATFORM_SET, WHATSAPP_ORG_BLOCK_SET
  *   ?cursor=   the previous page's `nextCursor`; ?take= (1–100, default 30)
  */
 export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => {
