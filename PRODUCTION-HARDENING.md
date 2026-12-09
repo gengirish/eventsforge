@@ -156,7 +156,15 @@ on an already-paid-out order becomes a debit on that event's *next* batch, and a
 collect that; it is netted off their next payout, and if the event never sells again it stays
 outstanding with nothing chasing it.
 
-### 1.4b The Razorpay webhook must name `www.eventsforge.app` — OPEN until confirmed
+### 1.4b The Razorpay webhook must name `www.eventsforge.app` — CLOSED 2026-12-07
+
+**Proven with real money.** The first gateway purchase after the re-open was `EF-7QFYQQ`
+(`pay_U9EUdruYGEOjyA`, 2026-12-07 17:05 UTC). Its `payment.captured` webhook landed on the `www`
+host and was processed 11 s later, and the ticket was minted and emailed. By 2026-12-09 there were
+six paid gateway orders across two orgs. Each was delivered, and every webhook since the re-open
+(7 captured, 3 failed) was processed within 11 s. The single unprocessed row is an acknowledged
+`ORDER_NOT_FOUND` for a ₹4,999 bootcamp payment on the shared merchant account. It is not one of
+our orders. The rest of this section is kept as the reason the URL must not drift back.
 
 By 2026-12-07, `eventsforge.intelliforge.tech` 308-redirects to `https://www.eventsforge.app`.
 Razorpay does not follow redirects. A webhook URL still naming the old host therefore fails every
