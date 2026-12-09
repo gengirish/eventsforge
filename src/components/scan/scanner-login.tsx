@@ -17,6 +17,32 @@ import {
 import { HelpLink } from "@/components/help/help-link";
 
 /**
+ * The sign-in fields' own styling, layered over the shared `Input` (B5, live test 2026-12-09).
+ *
+ * After a wrong PIN a phone showed the box as a flat light-grey block. Nothing in this form ever
+ * set `aria-invalid`, and headless Chromium keeps the dark `--surface-sunk` fill before and after
+ * the error. What does repaint the box is the browser's **autofill highlight**: a refused PIN is
+ * exactly when the browser offers the value just typed back (`autoComplete="one-time-code"`
+ * invites it), and its user-agent rule sets `background-color` with `!important`, which no
+ * author class can outrank. The shared `Input` has no autofill handling, so every input on the
+ * site inherits that; it is overridden here rather than there (`src/components/ui` is not this
+ * scanner's to edit).
+ *
+ * - **Autofill** (all three fields, since any of them can be autofilled): an inset shadow as wide as the box repaints the dark fill *over* the UA
+ *   background, and `-webkit-text-fill-color` keeps the digits light. It composes with the ring
+ *   utilities — Tailwind v4 puts `--tw-shadow` and `--tw-ring-shadow` in one `box-shadow`.
+ * - **Error:** a red border (from `Input`'s own `aria-invalid:` rule) plus a red ring that
+ *   outranks the violet focus ring, so the box reads as "this is what was wrong" whether or not
+ *   it has focus. The fill does not change.
+ *
+ * Static strings only: Tailwind v4 purges anything assembled at runtime.
+ */
+const KEEP_DARK_ON_AUTOFILL =
+  "autofill:shadow-[inset_0_0_0_1000px_var(--surface-sunk)] autofill:[-webkit-text-fill-color:var(--ink)] autofill:[caret-color:var(--ink)]";
+const ERROR_RING =
+  "aria-invalid:ring-3 aria-invalid:ring-[color-mix(in_oklch,var(--critical),transparent_45%)]";
+
+/**
  * PIN entry for venue staff.
  *
  * Two fields, because that is what the organizer hands a volunteer: the event id and a PIN.
@@ -39,6 +65,13 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * The server refused the event + PIN pair (400/401), as opposed to a rate limit, a dead
+   * connection or an unreadable answer — only then is the PIN box marked invalid. It is the PIN
+   * that is marked because that is what the server's single refusal ("Incorrect PIN") names for
+   * both a wrong PIN and an unknown event; the copy never tells the two apart.
+   */
+  const [pinRejected, setPinRejected] = useState(false);
   /** Announced *and* focused — see `useErrorFocus`. Matters most on a wrong PIN at a venue door, on a phone, with a queue forming. */
   const errorRef = useRef<HTMLParagraphElement>(null);
   useErrorFocus(errorRef, error);
@@ -80,6 +113,7 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setPinRejected(false);
     setBusy(true);
 
     try {
@@ -98,6 +132,7 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
             ? "Too many attempts. Wait a minute and try again."
             : (body?.error ?? "That event and PIN did not match.")
         );
+        setPinRejected(res.status === 400 || res.status === 401);
         setBusy(false);
         return;
       }
@@ -158,7 +193,7 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
                 spellCheck={false}
                 value={eventId}
                 onChange={(e) => setEventId(e.target.value)}
-                className="font-[family-name:var(--font-mono)]"
+                className={`font-[family-name:var(--font-mono)] ${KEEP_DARK_ON_AUTOFILL}`}
               />
             </div>
 
@@ -177,7 +212,9 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
                 autoComplete="one-time-code"
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
-                className="text-center font-[family-name:var(--font-mono)] text-2xl tracking-[0.3em]"
+                aria-invalid={pinRejected || undefined}
+                aria-describedby={pinRejected && error ? "scan-signin-error" : undefined}
+                className={`text-center font-[family-name:var(--font-mono)] text-2xl tracking-[0.3em] ${KEEP_DARK_ON_AUTOFILL} ${ERROR_RING}`}
               />
             </div>
 
@@ -192,6 +229,7 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
                 placeholder="Gate 2 — Priya"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
+                className={KEEP_DARK_ON_AUTOFILL}
               />
               {/* Recorded against every check-in, which is what makes a duplicate scan
                   answerable with "admitted at 19:04 by Gate 2" rather than a bare refusal. */}
@@ -204,6 +242,7 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
           {error ? (
             <p
               ref={errorRef}
+              id="scan-signin-error"
               role="alert"
               tabIndex={-1}
               className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_88%)] px-4 py-3 text-sm focus-visible:outline-none"

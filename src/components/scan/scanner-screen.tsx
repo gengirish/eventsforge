@@ -44,6 +44,7 @@ import {
 import { ScanModeBar } from "@/components/scan/scan-mode-bar";
 import { useCheckinQueue } from "@/components/scan/use-checkin-queue";
 import { useQrCamera } from "@/components/scan/use-qr-camera";
+import { cameraMayRun, loadCameraConsent, saveCameraConsent } from "@/components/scan/camera-consent";
 import { CameraPanel } from "@/components/scan/camera-panel";
 import { warmScannerPage } from "@/components/scan/offline-shell";
 import { LastScanRow } from "@/components/scan/last-scan-row";
@@ -134,6 +135,12 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
   const returnFocus = useRef<HTMLElement | null>(null);
   const [lastScan, setLastScan] = useState<ReturnType<typeof lastScanSummary> | null>(null);
   const [manualCode, setManualCode] = useState("");
+  /**
+   * The operator has asked for the camera on this device — by tapping **Start camera** now, or on
+   * an earlier visit (`camera-consent.ts`). `false` until the stored choice is read, so the first
+   * render can never open the camera on a device that was never asked (U13).
+   */
+  const [cameraRequested, setCameraRequested] = useState(false);
 
   const queue = useCheckinQueue(session);
   // Lets the minute poll skip a tick while a sync is still out — on bad venue wifi a request can
@@ -301,9 +308,14 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     [processScan]
   );
 
-  // Starts on its own once there is something to scan against (F4); see `use-qr-camera.ts`.
-  const cameraEnabled =
-    manifest !== null && mode !== null && !(mode === "food" && (manifest.meals?.length ?? 0) === 0);
+  // Runs once there is something to scan against AND the operator has asked for it on this
+  // device (U13) — see `camera-consent.ts`. The hook then starts, pauses and resumes it itself.
+  const cameraEnabled = cameraMayRun({
+    hasList: manifest !== null,
+    mode,
+    mealCount: manifest?.meals?.length ?? 0,
+    requested: cameraRequested,
+  });
   const {
     videoRef,
     canvasRef,
@@ -315,6 +327,12 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
     canSwitch,
     switchCamera,
   } = useQrCamera(handlePayload, { enabled: cameraEnabled });
+
+  // Remember the choice only once the camera really runs: a tap followed by "Block", or a laptop
+  // with no camera, must not turn every later reload into the same refusal.
+  useEffect(() => {
+    if (cameraState.status === "running") saveCameraConsent();
+  }, [cameraState.status]);
 
   // Put the focus back where it was once the card is gone (see `returnFocus`).
   useEffect(() => {
@@ -346,6 +364,8 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
         // Read in the same tick as the session, and before anything paints. A phone that was
         // working the food counter and got its tab evicted comes back to the food counter.
         setMode(loadScanMode(eventId) ?? "entry");
+        // Same tick: a device that started the camera before goes straight to the viewfinder.
+        setCameraRequested(loadCameraConsent());
       }
     })();
     return () => {
@@ -763,6 +783,10 @@ export function ScannerScreen({ eventId }: { eventId: string }) {
         syncing={syncing}
         syncError={syncError}
         onDownload={() => void sync(session, "full")}
+        cameraRequested={cameraRequested}
+        // Flips `enabled`; the hook's own effect makes the one `getUserMedia` call, so there is a
+        // single start path and the busy/sheet/card gates in `processScan` apply unchanged.
+        onStartCamera={() => setCameraRequested(true)}
         onRetryCamera={() => void startCamera()}
         torch={torch}
         onToggleTorch={() => void toggleTorch()}
