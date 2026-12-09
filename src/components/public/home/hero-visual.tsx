@@ -66,9 +66,9 @@ export function HeroVisual() {
   return (
     <figure className="relative mx-auto w-full max-w-[20rem] sm:max-w-[26rem]">
       <figcaption className="mb-3 flex justify-center lg:justify-end">
-        <span className="label-caps rounded-[var(--radius-pill)] border border-[var(--forge)]/50 bg-[var(--forge)]/10 px-3 py-1 text-[var(--forge)]">
-          Sample ticket · illustrative data
-        </span>
+        {/* Plain muted text, not a chip: it has to be legible, not loud. It used to be an
+            amber pill, which spent the reserved signature colour (DESIGN.md §7.2) on a caption. */}
+        <span className="label-caps text-[var(--ink-faint)]">Sample ticket · illustrative data</span>
       </figcaption>
 
       <div
