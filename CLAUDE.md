@@ -1933,7 +1933,7 @@ Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were o
 | Attendee list / export | none | **`attendees.spec.ts` (11)** † |
 | Tier groups, deadline, transfer switch | `event-deadline.test.ts` (16) | none |
 | Age floors, approximate option caps | `eligibility.test.ts` (28) | none |
-| Settlement ledger | `settlements.test.ts` (19; 16 DB-gated) | none |
+| Settlement ledger | `settlements.test.ts` (19; 16 DB-gated) | **`admin-settlements.spec.ts` (3)** — the `/admin` Settlements tab: cut, refusal, one-UTR payout |
 | Comp invites | `invites.test.ts` (20, DB-gated) | **`invites.spec.ts` (11)** |
 
 **† These two specs were finally executed on 2026-08-31, and both failed.** They had been written
