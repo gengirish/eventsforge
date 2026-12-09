@@ -18,6 +18,16 @@
  *
  * 3. **Static assets** — cache-first. Immutable, hashed filenames.
  *
+ * 4. **Scanner pages (`/scan/<eventId>`)** — network-first, but every good response is kept and
+ *    served when the network is gone. Until 2026-12-09 these fell through to `/offline` on a
+ *    reload with no signal — a door phone whose tab was evicted, or that a volunteer refreshed,
+ *    lost the scanner while its attendee list sat intact in IndexedDB. The page renders no server
+ *    data and enforces no server-side auth (the credential is the PIN token in the client's own
+ *    storage), so a cached copy is exactly as good as a fresh one. The scanner screen also warms
+ *    this cache itself (`src/components/scan/offline-shell.ts`), because the usual way in — sign
+ *    in at `/scan`, then a client-side redirect — never makes a navigation this worker could
+ *    keep. The cache name is shared with that file; `tests/unit/offline-shell.test.ts` pins it.
+ *
  * ── What is never cached ─────────────────────────────────────────────────────
  *
  * Every `/api/*` request. Check-in is a conditional UPDATE whose whole purpose is to be
@@ -37,6 +47,7 @@ const VERSION = "v1";
 const SHELL_CACHE = `ef-shell-${VERSION}`;
 const TICKET_CACHE = `ef-tickets-${VERSION}`;
 const ASSET_CACHE = `ef-assets-${VERSION}`;
+const SCAN_PAGE_CACHE = `ef-scan-pages-${VERSION}`;
 
 /**
  * Precached on install. Deliberately short: `/scan` and the offline fallback are what must
@@ -78,7 +89,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      const keep = new Set([SHELL_CACHE, TICKET_CACHE, ASSET_CACHE]);
+      const keep = new Set([SHELL_CACHE, TICKET_CACHE, ASSET_CACHE, SCAN_PAGE_CACHE]);
       const names = await caches.keys();
       await Promise.all(names.filter((n) => !keep.has(n)).map((n) => caches.delete(n)));
       await self.clients.claim();
@@ -89,6 +100,11 @@ self.addEventListener("activate", (event) => {
 /** Ticket pages are the one HTML route worth keeping a copy of. */
 function isTicketPage(url) {
   return url.origin === self.location.origin && /^\/t\/[^/]+\/?$/.test(url.pathname);
+}
+
+/** `/scan/<eventId>` — the door scanner for one event. Not `/scan` itself, which is precached. */
+function isScannerPage(url) {
+  return url.origin === self.location.origin && /^\/scan\/[^/]+\/?$/.test(url.pathname);
 }
 
 function isStaticAsset(url) {
@@ -131,7 +147,7 @@ self.addEventListener("fetch", (event) => {
 
   // Everything else: network, falling back to a cached copy and then to the offline page.
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request));
+    event.respondWith(isScannerPage(url) ? scannerPage(request) : networkFirst(request));
   }
 });
 
@@ -176,6 +192,23 @@ async function networkFirst(request) {
   } catch {
     const cached = await caches.match(request);
     return cached ?? offlineFallback();
+  }
+}
+
+/**
+ * Network-first for a scanner page, keeping every good response. Keyed without the query string,
+ * so `/scan/abc?x=1` and `/scan/abc` share one copy.
+ */
+async function scannerPage(request) {
+  const cache = await caches.open(SCAN_PAGE_CACHE);
+  const key = new URL(request.url);
+  key.search = "";
+  try {
+    const response = await fetch(request);
+    if (response.ok) cache.put(key.toString(), response.clone());
+    return response;
+  } catch {
+    return (await cache.match(key.toString())) ?? (await caches.match(request)) ?? offlineFallback();
   }
 }
 

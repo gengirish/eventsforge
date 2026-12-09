@@ -4,6 +4,7 @@ import { apiError, apiOk, requireScannerAccess, withApiErrors } from "@/lib/auth
 import { prisma } from "@/lib/prisma";
 import { getSigningKeys, manifestHmacFor } from "@/lib/tickets";
 import { manifestHmacForMeal } from "@/lib/meal-coupons";
+import { checkedInByLabel } from "@/lib/checkin";
 import { firstIssueMessage, manifestQuerySchema } from "@/lib/validations";
 import type { EventManifestDto, ManifestMealDto, ManifestTicketDto } from "@/app/api/_dto";
 
@@ -46,7 +47,12 @@ const MANIFEST_TICKET_SELECT = {
   ticketType: { select: { name: true } },
   // One meal coupon per ticket at most (`MealCoupon_ticketId_key`) — only tickets on a tier with
   // `includesMeal` ever have one, so this is empty for most rows.
-  mealCoupons: { select: { id: true, code: true } },
+  mealCoupons: { select: { id: true, code: true, redeemedAt: true } },
+  // Check-in state (docs/scanner/PROPOSAL-progress.md §A). `checkedInBy` is a nullable FK, so a
+  // PIN scanner's row resolves through `checkInSource` instead — `checkedInByLabel()` does both.
+  checkedInAt: true,
+  checkInSource: true,
+  checkedInBy: { select: { name: true, email: true } },
 } as const;
 
 export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Response> => {
@@ -71,6 +77,10 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     return apiError(firstIssueMessage(parsed.error), 400);
   }
   const { cursor, limit } = parsed.data;
+  // Taken BEFORE the ticket query, not after it and the HMAC loop: the scanner asks its first
+  // delta from the head page's `issuedAt`, so a check-in committed between this query and a
+  // later timestamp would be in neither the manifest nor any delta until the next full download.
+  const issuedAt = new Date().toISOString();
 
   const rows = await prisma.ticket.findMany({
     where: { eventId, status: "ISSUED" },
@@ -90,6 +100,8 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     code: ticket.code,
     name: ticket.attendeeName,
     tierName: ticket.ticketType.name,
+    checkedInAt: ticket.checkedInAt?.toISOString() ?? null,
+    checkedInBy: ticket.checkedInAt ? checkedInByLabel(ticket) : null,
   }));
 
   // Scoped to the same page of tickets as `tickets` above — a scanner paging through
@@ -101,10 +113,10 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
       ticketId: ticket.id,
       name: ticket.attendeeName,
       hmac: manifestHmacForMeal(coupon.id, signingKey.version),
+      redeemedAt: coupon.redeemedAt?.toISOString() ?? null,
     }))
   );
 
-  const issuedAt = new Date().toISOString();
   const unsigned = {
     eventId,
     keyVersion: signingKey.version,

@@ -494,3 +494,19 @@ export const HOME_SEGMENTS: readonly {
     ],
   },
 ];
+
+/**
+ * Most rows any one list in a manifest delta carries. The route caps each list here, and the
+ * door scanner treats a list that comes back exactly this long as truncated and downloads the
+ * whole manifest instead — otherwise the rows past the cap would never arrive. Client-safe on
+ * purpose: both sides must agree on the number.
+ */
+export const MANIFEST_DELTA_LIMIT = 10_000;
+
+/**
+ * How far before the last delta's cut the scanner asks from again. Covers a check-in stamped
+ * just before a cut but committed just after it, and clock skew between server instances. The
+ * overlap is harmless: every delta list merges idempotently (upsert by id, set union, earliest
+ * time wins).
+ */
+export const MANIFEST_DELTA_OVERLAP_MS = 60_000;

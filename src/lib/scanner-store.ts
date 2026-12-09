@@ -1,5 +1,7 @@
 "use client";
 
+import { z } from "zod";
+import { MANIFEST_DELTA_LIMIT, MANIFEST_DELTA_OVERLAP_MS } from "@/lib/constants";
 import type { EventManifestDto, ManifestMealDto, ManifestTicketDto } from "@/app/api/_dto";
 
 /**
@@ -139,6 +141,85 @@ export type RedeemedMealRecord = {
   by: string;
 };
 
+/**
+ * A ticket the server already knows is in, from the manifest's `checkedInAt` or the delta's
+ * `checkedIn` (docs/scanner/PROPOSAL-progress.md §A). The ticket counterpart of
+ * `RedeemedMealRecord`, and it exists for the same reason: the queue only remembers what **this**
+ * phone did, so without it a ticket admitted at gate 1 reads green at gate 2 for as long as gate
+ * 2 has no signal — and every phone's progress bar counts only itself.
+ *
+ * **Evidence for amber, never a check-in.** Nothing in this file or the resolver turns a record
+ * here into a check-in; the server's conditional UPDATE is still the only latch (hard rule 5).
+ */
+export type CheckedInRecord = {
+  ticketId: string;
+  /** ISO. Null only for a record whose time could not be read — still enough to refuse. */
+  at: string | null;
+  by: string;
+};
+
+/**
+ * One row of the delta's `checkedIn`, parsed at the boundary. A row that fails is dropped rather
+ * than failing the whole delta: one unreadable check-in must not cost the phone the revocations
+ * that arrived in the same response.
+ */
+const deltaCheckedInRowSchema = z.object({
+  ticketId: z.string().min(1),
+  checkedInAt: z.string().min(1),
+  by: z.string().max(200).nullable().optional(),
+});
+
+export function parseDeltaCheckIns(input: unknown): CheckedInRecord[] {
+  if (!Array.isArray(input)) return [];
+  const out: CheckedInRecord[] = [];
+  for (const raw of input) {
+    const row = deltaCheckedInRowSchema.safeParse(raw);
+    if (!row.success) continue;
+    out.push({
+      ticketId: row.data.ticketId,
+      at: Number.isNaN(Date.parse(row.data.checkedInAt)) ? null : row.data.checkedInAt,
+      by: row.data.by || "another scanner",
+    });
+  }
+  return out;
+}
+
+/**
+ * The check-ins a list of tickets carries, from `ManifestTicketDto.checkedInAt`. A ticket from a
+ * server that predates the field simply contributes nothing.
+ */
+function checkInsFromTickets(tickets: readonly ManifestTicketDto[]): CheckedInRecord[] {
+  return tickets.flatMap((t) =>
+    t.checkedInAt ? [{ ticketId: t.id, at: t.checkedInAt, by: t.checkedInBy || "another scanner" }] : []
+  );
+}
+
+/** Redemptions the cut-time list carries, from `ManifestMealDto.redeemedAt`. */
+function redemptionsFromMeals(meals: readonly ManifestMealDto[]): RedeemedMealRecord[] {
+  return meals.flatMap((m) =>
+    m.redeemedAt ? [{ couponId: m.couponId, at: m.redeemedAt, by: "another counter" }] : []
+  );
+}
+
+/**
+ * Union by key, keeping the **earliest** time per key: the question every amber card answers is
+ * "when did this first happen", and a later sighting of the same latch is not news. A null time
+ * loses to a real one.
+ */
+export function mergeEarliest<T extends { at: string | null }>(key: (r: T) => string, ...lists: T[][]): T[] {
+  const byKey = new Map<string, T>();
+  for (const list of lists) {
+    for (const record of list) {
+      const k = key(record);
+      const prev = byKey.get(k);
+      if (!prev || (record.at !== null && (prev.at === null || record.at < prev.at))) {
+        byKey.set(k, record);
+      }
+    }
+  }
+  return [...byKey.values()];
+}
+
 export type CachedManifest = {
   eventId: string;
   keyVersion: string;
@@ -160,6 +241,31 @@ export type CachedManifest = {
   revoked: string[];
   /** Coupons redeemed since `issuedAt`, learned from the delta. Optional for the same reason. */
   redeemedMeals?: RedeemedMealRecord[];
+  /**
+   * Tickets the server says are in, from any scanner. Optional for the same reason as `meals`.
+   * **This, not `ManifestTicketDto.checkedInAt`, is what readers consult** — it is also fed by
+   * the delta, and it survives a full re-download.
+   */
+  checkedIn?: CheckedInRecord[];
+  /**
+   * When this phone last heard from the server about this list (full download or delta). Kept
+   * apart from `cachedAt` on purpose: `cachedAt` drives the TTL backstop, and bumping it on every
+   * delta would mean a phone with signal never takes the whole list again.
+   */
+  syncedAt?: string;
+  /**
+   * Where the next delta asks from: the last delta's server-side cut (or the full download's,
+   * until the first delta). It used to be `issuedAt` for ever, so every poll re-sent every
+   * check-in since the download — a response that grew all shift, and past the delta's row cap
+   * the newest check-ins never arrived at all. Optional: older records fall back to `issuedAt`.
+   */
+  deltaSince?: string;
+  /**
+   * The server sends check-in state (`ManifestTicketDto.checkedInAt` is present). Without this an
+   * older server and a new one with nobody in yet look identical — an empty `checkedIn` — and the
+   * progress bar would claim "at this event" while counting only this phone.
+   */
+  serverCheckIns?: boolean;
   cachedAt: string;
 };
 
@@ -177,6 +283,7 @@ function hydrate(record: CachedManifest): CachedManifest {
     meals: record.meals ?? [],
     revoked: record.revoked ?? [],
     redeemedMeals: record.redeemedMeals ?? [],
+    checkedIn: record.checkedIn ?? [],
   };
 }
 
@@ -250,6 +357,11 @@ export async function saveManifest(
   const meals = manifest.meals ?? [];
   const stillListed = new Set(meals.map((m) => m.couponId));
   const carried = (previous?.redeemedMeals ?? []).filter((r) => stillListed.has(r.couponId));
+  // Check-ins carry forward on the same argument: a check-in never un-happens, and pruning to
+  // tickets still listed drops refunded ones (the route ships ISSUED only) so this stays bounded.
+  const ticketIds = new Set(manifest.tickets.map((t) => t.id));
+  const carriedIn = (previous?.checkedIn ?? []).filter((r) => ticketIds.has(r.ticketId));
+  const now = new Date().toISOString();
 
   const record: CachedManifest = {
     eventId: manifest.eventId,
@@ -259,8 +371,12 @@ export async function saveManifest(
     tickets: manifest.tickets,
     meals,
     revoked,
-    redeemedMeals: carried,
-    cachedAt: new Date().toISOString(),
+    redeemedMeals: mergeEarliest((r) => r.couponId, carried, redemptionsFromMeals(meals)),
+    checkedIn: mergeEarliest((r) => r.ticketId, carriedIn, checkInsFromTickets(manifest.tickets)),
+    syncedAt: now,
+    deltaSince: manifest.issuedAt,
+    serverCheckIns: manifest.tickets.every((t) => "checkedInAt" in t),
+    cachedAt: now,
   };
   await tx(MANIFEST_STORE, "readwrite", (s) => s.put(record));
 }
@@ -284,7 +400,10 @@ export async function applyDelta(
   eventId: string,
   added: ManifestTicketDto[],
   revokedIds: string[],
-  meal: { added?: ManifestMealDto[]; redeemed?: RedeemedMealRecord[] } = {}
+  meal: { added?: ManifestMealDto[]; redeemed?: RedeemedMealRecord[] } = {},
+  checkedIn: CheckedInRecord[] = [],
+  /** The delta's own `issuedAt`; the next delta asks from here (less an overlap). */
+  cutAt?: string
 ): Promise<void> {
   const current = await loadManifest(eventId);
   if (!current) return;
@@ -295,10 +414,20 @@ export async function applyDelta(
   const mealsById = new Map((current.meals ?? []).map((m) => [m.couponId, m]));
   for (const coupon of meal.added ?? []) mealsById.set(coupon.couponId, coupon);
 
-  // Last writer wins per coupon, and the delta is the newer source — but an entry that only
-  // ever existed locally must not be dropped, hence a map seeded from the cache.
-  const redeemedById = new Map((current.redeemedMeals ?? []).map((r) => [r.couponId, r]));
-  for (const record of meal.redeemed ?? []) redeemedById.set(record.couponId, record);
+  // Earliest time wins per coupon — but an entry that only ever existed locally must not be
+  // dropped, hence a merge seeded from the cache.
+  const redeemedMeals = mergeEarliest(
+    (r) => r.couponId,
+    current.redeemedMeals ?? [],
+    meal.redeemed ?? [],
+    redemptionsFromMeals(meal.added ?? [])
+  );
+  const checkedInMerged = mergeEarliest(
+    (r) => r.ticketId,
+    current.checkedIn ?? [],
+    checkedIn,
+    checkInsFromTickets(added)
+  );
 
   const revoked = new Set([...current.revoked, ...revokedIds]);
   await tx(MANIFEST_STORE, "readwrite", (s) =>
@@ -307,10 +436,64 @@ export async function applyDelta(
       tickets: [...byId.values()],
       meals: [...mealsById.values()],
       revoked: [...revoked],
-      redeemedMeals: [...redeemedById.values()],
-      cachedAt: new Date().toISOString(),
+      redeemedMeals,
+      checkedIn: checkedInMerged,
+      syncedAt: new Date().toISOString(),
+      deltaSince: laterOf(current.deltaSince, cutAt),
+      // `cachedAt` deliberately keeps its value: the TTL backstop measures from the last FULL
+      // download (see `CachedManifest.syncedAt`). It used to be bumped here, so a phone whose
+      // deltas kept changing something never took the whole list again.
     } satisfies CachedManifest)
   );
+}
+
+/**
+ * Record that a delta came back with nothing to fold in. `applyDelta` is skipped in that case, so
+ * without this the "as of HH:mm" on the progress bar would freeze at the last change rather than
+ * the last time the server was asked.
+ */
+export async function markSynced(eventId: string, cutAt?: string): Promise<void> {
+  const current = await loadManifest(eventId);
+  if (!current) return;
+  await tx(MANIFEST_STORE, "readwrite", (s) =>
+    s.put({
+      ...current,
+      syncedAt: new Date().toISOString(),
+      deltaSince: laterOf(current.deltaSince, cutAt),
+    } satisfies CachedManifest)
+  );
+}
+
+/** A server cut only ever moves forward; a delayed response must not rewind it. */
+function laterOf(a: string | undefined, b: string | undefined): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return b > a ? b : a;
+}
+
+/**
+ * The `since` for the next delta: the last server cut, less MANIFEST_DELTA_OVERLAP_MS for a
+ * check-in stamped before the cut but committed after it, and for clock skew between server
+ * instances. Before the first delta that is the full download's cut, which needs the same
+ * overlap for the same reason. Pure, so it is tested without IndexedDB.
+ */
+export function nextDeltaSince(
+  manifest: Pick<CachedManifest, "issuedAt" | "deltaSince">,
+  overlapMs: number = MANIFEST_DELTA_OVERLAP_MS
+): string {
+  const from = manifest.deltaSince ?? manifest.issuedAt;
+  const t = Date.parse(from);
+  if (Number.isNaN(t)) return manifest.issuedAt;
+  return new Date(t - overlapMs).toISOString();
+}
+
+/**
+ * True when any list in a delta came back at the route's row cap, so rows past it were left
+ * behind. The caller downloads the whole manifest instead: advancing past a truncated delta
+ * would lose those rows for good.
+ */
+export function deltaTruncated(lists: unknown[][], limit: number = MANIFEST_DELTA_LIMIT): boolean {
+  return lists.some((l) => l.length >= limit);
 }
 
 /**

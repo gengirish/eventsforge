@@ -587,6 +587,15 @@ export type ManifestTicketDto = {
   code: string;
   name: string;
   tierName: string;
+  /**
+   * When the server latched this ticket in, or null. Lets every phone count the whole event's
+   * progress and refuse a rescan made on *another* phone while offline — docs/scanner/
+   * PROPOSAL-progress.md §A. Advisory: the check-in endpoint's conditional UPDATE is still the
+   * only latch, and a phone treats this as evidence for amber, never as a check-in.
+   */
+  checkedInAt: string | null;
+  /** Who latched it, resolved by `checkedInByLabel()` exactly as the 409 resolves it. */
+  checkedInBy: string | null;
 };
 
 /**
@@ -603,6 +612,8 @@ export type ManifestMealDto = {
   ticketId: string;
   name: string;
   hmac: string;
+  /** When the coupon was collected, or null — the cut-time half of the delta's `redeemed`. */
+  redeemedAt: string | null;
 };
 
 /** GET /api/events/[id]/manifest */
@@ -674,6 +685,11 @@ export type EventManifestDeltaDto = {
    * attribution field; this route sends the richer `{ couponId, redeemedAt }` shape.
    */
   redeemed: { couponId: string; redeemedAt: string }[];
+  /**
+   * Tickets checked in since `since`, from any scanner — mirrors `redeemed` for meals. Upserted by
+   * `ticketId` into the cached manifest. Advisory, like `ManifestTicketDto.checkedInAt`.
+   */
+  checkedIn: { ticketId: string; checkedInAt: string; by: string }[];
   signature: string;
 };
 

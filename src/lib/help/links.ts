@@ -60,6 +60,6 @@ export const HELP_ARTICLE_TITLES: Record<HelpArticleId, string> = {
 
   "door/install-the-scanner-and-sign-in": "Install the scanner and sign in",
   "door/download-the-list-and-scan-offline": "Download the list and scan offline",
-  "door/entry-vs-food-mode": "ENTRY mode and FOOD mode",
+  "door/entry-vs-food-mode": "Entry and Food coupon modes",
   "door/what-each-verdict-means": "What each scan verdict means",
 };

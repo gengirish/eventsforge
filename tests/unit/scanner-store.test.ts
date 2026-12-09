@@ -1,6 +1,11 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { verifyAgainstManifest, type CachedManifest } from "@/lib/scanner-store";
+import {
+  mergeEarliest,
+  parseDeltaCheckIns,
+  verifyAgainstManifest,
+  type CachedManifest,
+} from "@/lib/scanner-store";
 import type { ManifestTicketDto } from "@/app/api/_dto";
 
 /**
@@ -18,6 +23,8 @@ const ticket = (over: Partial<ManifestTicketDto> = {}): ManifestTicketDto => ({
   name: "Priya Sharma",
   tierName: "General",
   hmac: "sig-alpha",
+  checkedInAt: null,
+  checkedInBy: null,
   ...over,
 });
 
@@ -165,5 +172,68 @@ describe("verifyAgainstManifest", () => {
       const result = verifyAgainstManifest(payload, m);
       if (result.ok) expect(m.tickets).toContain(result.ticket);
     }
+  });
+});
+
+/**
+ * The delta's `checkedIn` list (docs/scanner/PROPOSAL-progress.md §A), parsed at the boundary.
+ * One unreadable row must not cost the phone the rest of the delta.
+ */
+describe("parseDeltaCheckIns", () => {
+  it("keeps good rows and drops malformed ones individually", () => {
+    expect(
+      parseDeltaCheckIns([
+        { ticketId: "tkt_a", checkedInAt: "2026-12-09T10:30:00.000Z", by: "Gate 3" },
+        { ticketId: "", checkedInAt: "2026-12-09T10:31:00.000Z", by: "x" },
+        { checkedInAt: "2026-12-09T10:32:00.000Z" },
+        "tkt_b",
+        null,
+        { ticketId: "tkt_c", checkedInAt: "2026-12-09T10:33:00.000Z", by: null },
+      ])
+    ).toEqual([
+      { ticketId: "tkt_a", at: "2026-12-09T10:30:00.000Z", by: "Gate 3" },
+      { ticketId: "tkt_c", at: "2026-12-09T10:33:00.000Z", by: "another scanner" },
+    ]);
+  });
+
+  it("an older server (field absent) yields nothing, not a throw", () => {
+    expect(parseDeltaCheckIns(undefined)).toEqual([]);
+    expect(parseDeltaCheckIns({})).toEqual([]);
+  });
+
+  it("an unparseable time keeps the record and drops only the time — it still refuses", () => {
+    expect(parseDeltaCheckIns([{ ticketId: "tkt_a", checkedInAt: "yesterday", by: "Gate 1" }])).toEqual([
+      { ticketId: "tkt_a", at: null, by: "Gate 1" },
+    ]);
+  });
+});
+
+describe("mergeEarliest", () => {
+  const key = (r: { id: string }) => r.id;
+
+  it("unions by key, keeping the earliest time per key", () => {
+    const merged = mergeEarliest(
+      key,
+      [{ id: "a", at: "2026-12-09T10:30:00.000Z", by: "late" }],
+      [
+        { id: "a", at: "2026-12-09T10:00:00.000Z", by: "early" },
+        { id: "b", at: "2026-12-09T11:00:00.000Z", by: "only" },
+      ]
+    );
+    expect(merged.find((r) => r.id === "a")?.by).toBe("early");
+    expect(merged).toHaveLength(2);
+  });
+
+  it("a real time beats a null one, in either order", () => {
+    type R = { id: string; at: string | null; by: string };
+    const timed: R = { id: "a", at: "2026-12-09T10:00:00.000Z", by: "timed" };
+    const untimed: R = { id: "a", at: null, by: "untimed" };
+    expect(mergeEarliest(key, [untimed], [timed])[0].by).toBe("timed");
+    expect(mergeEarliest(key, [timed], [untimed])[0].by).toBe("timed");
+  });
+
+  it("never drops a record that only one side has — a check-in never un-happens", () => {
+    const local = { id: "x", at: "2026-12-09T09:00:00.000Z", by: "cache" };
+    expect(mergeEarliest(key, [local], [])).toEqual([local]);
   });
 });

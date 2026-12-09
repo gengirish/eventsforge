@@ -57,6 +57,47 @@
   --warning: oklch(0.7697 0.1689 68.03); /* #f99c00 */
   --critical: oklch(0.7036 0.1881 22.15); /* #ff6568 */
 
+  /* ── Door scanner (/scan/[eventId]) — DESIGN.md §4 "Door scanner" ──────── */
+  /*
+   * The scanner's own palette, from its redesign brief. Scoped by name rather than by selector:
+   * nothing outside src/components/scan/ may use a --scan-* or --verdict-* token. Ratios are
+   * measured, not estimated.
+   */
+  --scan-canvas: #0b0b1a;
+  --scan-surface: #15152b;
+  --scan-line: #2a2a48;
+  --scan-track: #22223d;
+  --scan-ink: #f2f2f8; /* 16.04:1 on scan-surface */
+  --scan-muted: #a3a3c2; /* 7.30:1 on scan-surface, 7.96:1 on scan-canvas */
+  --scan-accent: #6366f1; /* fills, rings, the progress bar. Never under white text: 4.47:1 */
+  --scan-accent-strong: #4f46e5; /* filled controls with white text: 6.29:1 */
+  /* Verdicts: always with an icon and a word, never colour alone. */
+  --verdict-admit: #22c55e;
+  --verdict-admit-ink: #052e16; /* 6.54:1 */
+  --verdict-repeat: #fbbf24;
+  --verdict-repeat-ink: #451a03; /* 8.97:1 */
+  --verdict-refuse: #b91c1c;
+  --verdict-refuse-ink: #ffffff; /* 6.47:1 */
+
+  /* Scanner surfaces and status tones (2026-12 redesign, Phase 3 — were hex in components). */
+  --scan-sunken: #050510; /* behind the camera feed */
+  --scan-bar: #0f0f22; /* the pinned manual-entry bar */
+  --scan-bar-line: #1e1e36; /* its top rule; also the camera buttons' fill */
+  --scan-field-line: #3a3a5e; /* text-field border */
+  --scan-placeholder: #6b6b8a; /* placeholder only — never information */
+  --scan-overlay-ink: #d4d4e6; /* aim hint over the feed, on black/50 */
+  --scan-link: #a5b4fc; /* 8.97:1 on scan-surface */
+  --scan-link-hover: #c7d2fe;
+  --status-ok-bg: #10291c;
+  --status-ok-ink: #86efac; /* 11.03:1 on status-ok-bg */
+  --status-wait-bg: #2b210a;
+  --status-wait-ink: #fcd34d; /* 10.99:1 on status-wait-bg */
+  --status-off-bg: #2a1215;
+  --status-off-ink: #fca5a5; /* 9.25:1 on status-off-bg */
+  --status-off-dot: #f87171;
+  --verdict-repeat-panel: #fde68a; /* evidence box on the amber card; repeat-ink on it is 12.3:1 */
+  --verdict-refuse-panel: #7f1d1d; /* boxed advice on the red card; white on it is 10.2:1 */
+
   /* ── Geometry. Pill is the brand's, and it is not optional. ────────────── */
   --radius-tight: 8px;
   --radius-base: 12px;
@@ -129,6 +170,37 @@
   --color-positive: var(--positive);
   --color-warning: var(--warning);
   --color-critical: var(--critical);
+  --color-scan-canvas: var(--scan-canvas);
+  --color-scan-surface: var(--scan-surface);
+  --color-scan-line: var(--scan-line);
+  --color-scan-track: var(--scan-track);
+  --color-scan-ink: var(--scan-ink);
+  --color-scan-muted: var(--scan-muted);
+  --color-scan-accent: var(--scan-accent);
+  --color-scan-accent-strong: var(--scan-accent-strong);
+  --color-verdict-admit: var(--verdict-admit);
+  --color-verdict-admit-ink: var(--verdict-admit-ink);
+  --color-verdict-repeat: var(--verdict-repeat);
+  --color-verdict-repeat-ink: var(--verdict-repeat-ink);
+  --color-verdict-refuse: var(--verdict-refuse);
+  --color-verdict-refuse-ink: var(--verdict-refuse-ink);
+  --color-scan-sunken: var(--scan-sunken);
+  --color-scan-bar: var(--scan-bar);
+  --color-scan-bar-line: var(--scan-bar-line);
+  --color-scan-field-line: var(--scan-field-line);
+  --color-scan-placeholder: var(--scan-placeholder);
+  --color-scan-overlay-ink: var(--scan-overlay-ink);
+  --color-scan-link: var(--scan-link);
+  --color-scan-link-hover: var(--scan-link-hover);
+  --color-status-ok-bg: var(--status-ok-bg);
+  --color-status-ok-ink: var(--status-ok-ink);
+  --color-status-wait-bg: var(--status-wait-bg);
+  --color-status-wait-ink: var(--status-wait-ink);
+  --color-status-off-bg: var(--status-off-bg);
+  --color-status-off-ink: var(--status-off-ink);
+  --color-status-off-dot: var(--status-off-dot);
+  --color-verdict-repeat-panel: var(--verdict-repeat-panel);
+  --color-verdict-refuse-panel: var(--verdict-refuse-panel);
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -570,5 +642,19 @@
    */
   .animate-spin {
     animation-duration: 2.4s;
+  }
+}
+
+/*
+ * The green card's countdown: a bar that empties over `ADMIT_RESUME_MS` (src/lib/scan-resolve.ts).
+ * The duration is set inline from that constant, so the bar and the timer cannot disagree.
+ * Under reduced motion the bar stays full and the sentence beside it carries the information.
+ */
+@keyframes verdict-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
   }
 }
