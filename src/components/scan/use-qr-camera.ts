@@ -24,8 +24,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
  *
  * ── Starts on its own, and stops when nobody is looking (F4) ─────────────────
  *
- * With `enabled`, the camera starts as soon as the screen can use it — no "Start camera" tap
- * between a volunteer and the first scan. It stops when the tab is hidden (the phone locked, the
+ * With `enabled`, the camera starts as soon as the screen can use it. The screen withholds
+ * `enabled` until an operator has tapped **Start camera** once on this device (U13,
+ * `camera-consent.ts`) — after that, no tap stands between a volunteer and the first scan, on
+ * this load or any later one. It stops when the tab is hidden (the phone locked, the
  * volunteer switched apps) and starts again when it comes back: a camera left running in a
  * background tab keeps the privacy light on and the battery draining for nothing. A refusal is
  * never retried on its own — prompting again after "Block" is a loop, so that waits for a tap.
