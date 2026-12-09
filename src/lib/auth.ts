@@ -584,7 +584,7 @@ function verifyScannerPinToken(token: string, eventId: string): PinTokenClaim {
 }
 
 export type ScannerPinExchangeResult =
-  | { ok: true; token: string; expiresAt: string }
+  | { ok: true; token: string; expiresAt: string; eventTitle: string }
   | { ok: false; reason: "NOT_FOUND" | "NO_PIN_SET" | "INVALID_PIN" | "NOT_CONFIGURED" };
 
 /**
@@ -601,7 +601,10 @@ export async function exchangeScannerPin(
 ): Promise<ScannerPinExchangeResult> {
   const event = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { scannerPinHash: true },
+    // `title` rides along so the scanner can name the event it is signed into — a volunteer who
+    // typed the wrong event id must see the wrong name before admitting anybody. Read only after
+    // the PIN matches, so it is never an oracle for an unauthenticated caller.
+    select: { scannerPinHash: true, title: true },
   });
   if (!event) return { ok: false, reason: "NOT_FOUND" };
   if (!event.scannerPinHash) return { ok: false, reason: "NO_PIN_SET" };
@@ -610,7 +613,7 @@ export async function exchangeScannerPin(
   }
   const signed = signScannerPinToken(eventId, label);
   if (!signed) return { ok: false, reason: "NOT_CONFIGURED" };
-  return { ok: true, token: signed.token, expiresAt: signed.expiresAt };
+  return { ok: true, token: signed.token, expiresAt: signed.expiresAt, eventTitle: event.title };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

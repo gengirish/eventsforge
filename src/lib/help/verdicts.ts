@@ -28,7 +28,7 @@ export const SCAN_REFUSAL_HELP: Record<
   }
 > = {
   MALFORMED: {
-    heading: "Not one of ours",
+    heading: "Do not admit — not one of ours",
     whatHappened:
       "The code scanned is not an EventsForge payload at all — a parcel label, a product barcode, a QR from another app.",
     whatToDo:
@@ -36,23 +36,23 @@ export const SCAN_REFUSAL_HELP: Record<
     blame: false,
   },
   WRONG_KEY: {
-    heading: "Re-download the list",
+    heading: "Can't verify",
     whatHappened:
-      "A genuine ticket, signed with a key this phone's copy of the list does not know about. The list on this device is out of date.",
+      "The code was signed with a key this phone's copy of the list does not know about. Usually the list on this device is out of date — but until it verifies, nothing about the ticket has been checked.",
     whatToDo:
-      "Tap the refresh icon in the status bar to pull a fresh list, then scan again. Do not turn anyone away for this — it is the phone that is behind, not the ticket.",
+      "Tap Re-download list on the card, then scan again. Do not admit anyone on this card, and do not accuse them either: if it still will not verify, tap Search by name, or send them to the organizer.",
     blame: false,
   },
   UNKNOWN: {
-    heading: "Not on this phone's list",
+    heading: "Not on this list",
     whatHappened:
       "The code is not in the copy of the attendee list stored on this device. Usually the ticket was issued after the list was downloaded.",
     whatToDo:
-      "Re-download the list and scan again. If it still does not appear, check with the organizer — they can see the order.",
+      "Check the card's \"Did you mean\" suggestions for a typo, then re-download the list and scan again. If it still does not appear, check with the organizer — they can see the order.",
     blame: false,
   },
   BAD_SIGNATURE: {
-    heading: "This ticket has been tampered with",
+    heading: "Do not admit — signature does not match",
     whatHappened:
       "The ticket id is on the list but the signature does not match it. That combination cannot happen by accident.",
     whatToDo:
@@ -60,18 +60,18 @@ export const SCAN_REFUSAL_HELP: Record<
     blame: true,
   },
   REVOKED: {
-    heading: "This ticket is no longer valid",
+    heading: "Do not admit — refunded or cancelled",
     whatHappened: "The ticket has been refunded or its order was cancelled.",
     whatToDo:
       "Do not admit on this code. If they believe it is a mistake, the organizer can check the order and refund history.",
     blame: false,
   },
   WRONG_TYPE: {
-    heading: "Wrong scanner mode",
+    heading: "Wrong mode",
     whatHappened:
       "A real code of the other kind — an entry ticket scanned at a food counter, or a meal coupon scanned at a door. Nothing was recorded.",
     whatToDo:
-      "Switch the mode at the top of the screen and scan again. This is the scanner being in the wrong mode, never a problem with the code.",
+      "Tap Switch to … on the card, then scan again. This is the scanner being in the wrong mode, never a problem with the code.",
     blame: false,
   },
 };
@@ -96,9 +96,9 @@ export const ALREADY_REDEEMED_HELP = {
 
 /** The entry-side equivalent, shown when a ticket has already been checked in. */
 export const ALREADY_CHECKED_IN_HELP = {
-  heading: "Already checked in",
+  heading: "Already in",
   whatHappened:
-    "This ticket has been checked in. The screen names when, and which operator recorded it. If it says \"Recorded on this phone\", this phone checked it in earlier — with or without signal — and \"not yet synced\" means that check-in has not reached the server yet.",
+    "This ticket has been checked in. The card shows the first check-in time, who scanned it, and where that record came from: \"This phone\" (with \"not yet synced\" if it has not reached the server yet), \"Event list · synced\" (another phone, learned at the last sync), or \"Server\".",
   whatToDo:
     "Read the time and the name back to them. A ticket admits one person once — a second green would be the replay this refusal exists to stop.",
   blame: false,

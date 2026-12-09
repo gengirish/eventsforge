@@ -153,6 +153,39 @@ Two rules, and neither is stylistic:
   new organizer meets and fourteen labelled fields is the thing being fixed; a settings form
   read once a quarter earns nothing by hiding its labels.
 
+**Door scanner.** `/scan/[eventId]` (`src/components/scan/`) is the one surface with its own
+palette, because it is used one-handed, at arm's length, in a dark venue, by a volunteer who did
+not choose this app. Its tokens are `--scan-*` and `--verdict-*` in `globals.css`, each annotated
+with its measured contrast; **nothing outside `src/components/scan/` uses them.**
+
+- **Verdicts are a colour, an icon and a word — never colour alone.** Admit `--verdict-admit` on
+  `--verdict-admit-ink` (6.54:1), already in `--verdict-repeat` / `-ink` (8.97:1), do not admit
+  `--verdict-refuse` / `-ink` (6.47:1).
+- **A verdict is a full-screen card** (`verdict-card.tsx`): icon disc, the word in capitals (CSS
+  only), the name, chips, then boxed detail on a panel tone — `--verdict-repeat-panel` (#fde68a,
+  repeat-ink on it 12.3:1) on amber, `--verdict-refuse-panel` (#7f1d1d, white on it 10.2:1) on
+  red. "Did you mean" rows are white cards inside the red. The middle scrolls, the buttons never
+  do. **The words live in `verdict-copy.ts`, not in the card** — one pure function with a test per
+  wording rule.
+- **Only green moves on its own**, with a visible countdown bar (`@keyframes verdict-countdown`,
+  duration taken from `ADMIT_RESUME_MS`, still under reduced motion). Every other card says
+  "Stays until you tap".
+- **One assertive voice.** Verdicts are announced from a single always-mounted
+  `aria-live="assertive"` region filled by `verdictAnnouncement()`; the card itself is not a live
+  region (one that mounts already filled is read unreliably). While a card is up the page behind
+  is `inert`, Tab wraps inside the card, Esc dismisses, and focus returns to where it was —
+  `ScanSheet` does the same for every sheet, since none has a Radix trigger to return to.
+- **Status tones are tokens too** — `--status-ok-*`, `--status-wait-*`, `--status-off-*` for the
+  sync chip and the queue banners, `--scan-sunken`, `--scan-bar*`, `--scan-link*` for the
+  surfaces. No hex literal remains in `src/components/scan/`.
+- **`--scan-accent` (#6366f1) never sits under white text** — that pair measures 4.47:1. Filled
+  controls (the active mode segment, the Check in button) use `--scan-accent-strong` (#4f46e5,
+  6.29:1). The accent itself is for fills with no text: the progress bar, rings.
+- **Floors, all of them hard:** every control ≥44px, body text ≥15px, secondary text ≥13px
+  (`text-[13px]`, never `text-xs` here), contrast ≥4.5:1.
+- **Mode is a segmented control, not a band.** Entry is indigo, Food coupon is `--brand` amber,
+  and the active segment is filled — shape, word and colour, so it survives greyscale.
+
 ## 5. Layout Principles
 
 - Spacing scale: `4 · 8 · 12 · 16 · 24 · 32 · 48 · 64 · 96`. Nothing between.

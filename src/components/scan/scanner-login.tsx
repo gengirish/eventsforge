@@ -7,7 +7,13 @@ import { Loader2, ScanLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useErrorFocus } from "@/components/use-error-focus";
 import { Input } from "@/components/ui/input";
-import { clearSession, isExpired, loadSession, saveSession } from "@/components/scan/session";
+import {
+  clearSession,
+  isExpired,
+  loadSession,
+  saveSession,
+  scannerAuthResponseSchema,
+} from "@/components/scan/session";
 import { HelpLink } from "@/components/help/help-link";
 
 /**
@@ -96,10 +102,17 @@ export function ScannerLogin({ requestedEventId = null }: { requestedEventId?: s
         return;
       }
 
+      const auth = scannerAuthResponseSchema.safeParse(body.data);
+      if (!auth.success) {
+        setError("The server sent an answer this scanner could not read. Try again.");
+        setBusy(false);
+        return;
+      }
       saveSession({
         eventId: eventId.trim(),
-        token: body.data.token,
-        expiresAt: body.data.expiresAt,
+        eventTitle: auth.data.eventTitle,
+        token: auth.data.token,
+        expiresAt: auth.data.expiresAt,
         label: label.trim() || undefined,
       });
       router.replace(`/scan/${encodeURIComponent(eventId.trim())}`);

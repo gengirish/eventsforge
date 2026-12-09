@@ -1,40 +1,63 @@
-{/* Sources: src/lib/scanner-store.ts (ScanRefusal), src/lib/help/verdicts.ts, src/components/scan/scanner-screen.tsx, src/app/api/tickets/[id]/checkin/route.ts */}
+{/* Sources: src/lib/scan-resolve.ts, src/lib/scanner-store.ts (ScanRefusal), src/lib/help/verdicts.ts, src/components/scan/scanner-screen.tsx, src/components/scan/verdict-copy.ts, src/components/scan/verdict-card.tsx, src/components/scan/order-picker-sheet.tsx, src/components/scan/name-search-sheet.tsx, src/components/scan/name-search.ts, src/components/scan/scanner-top-bar.tsx, src/app/api/tickets/[id]/checkin/route.ts, src/app/api/events/[id]/manifest/delta/route.ts */}
 
-The verdict is the biggest thing on the screen, and the colour is the summary. What follows is what
-each one is actually telling you.
+Every verdict fills the screen, and every one has an icon and a word as well as a colour, so you
+can read it in sunlight or if you do not tell red from green easily. What follows is what each one
+is telling you.
 
-## Green — let them in
+**Only green clears itself.** A bar along the bottom empties over two seconds — *"Camera resumes
+in 2 s · tap anywhere to scan now"* — and then the camera is ready for the next person. Tap anywhere
+on the green screen, or **Next scan**, to go sooner. Every other verdict says *"Stays until you
+tap"* and waits for **Back to scanning**, so you can read it properly with a queue in front of you.
 
-Name, ticket type and code, and they go through.
+## Green — Admit
+
+**Admit** (or **Give meal** in Food coupon mode), the name, the ticket type and the code. If the
+order has more than one ticket it also says which one this is — *"Ticket 2 of 3 on this order"*.
 
 If you are offline you will also see *"Saved on this phone · not yet synced"*. That is fine. The
 check-in is recorded and will be sent when there is signal.
 
-## Amber — already checked in
+## Amber — Already in
 
-The code is real, and it has been checked in before. The screen says **Already checked in** and
-shows **when** and **by whom** — *"Checked in at 19:04 by Gate 2"*.
+The code is real, and it has been checked in before. The screen says **Already in** (or **Already
+collected** for a meal coupon) and a box below the name settles the argument:
 
-If this phone is the one that checked it in, the card also says *"Recorded on this phone"* — and
-*"not yet synced"* if that check-in is still waiting to reach the server. That works the same with
-or without signal: a ticket scanned twice on one phone is always amber the second time.
+- **First check-in** — the time, and how long ago: *"19:04 · 12 min ago"*.
+- **Scanned by** — the operator name that phone signed in with, such as *Gate 2*.
+- **Recorded on** — where the record came from. *This phone* (plus *not yet synced* if it is still
+  waiting to reach the server); *Event list · synced* when **another phone** checked them in and
+  this phone heard about it at its last sync; or *Server*.
 
-That detail is the whole point of the amber state. A generic error invites an argument you cannot
+That box is the whole point of the amber state. A generic error invites an argument you cannot
 settle; a time and an operator name usually ends it. Common innocent explanations: a ticket already
 scanned at another gate, a double-tap, or a group where one person's screenshot got shown twice.
 
-## Red and violet — refused
+Because phones share what they have checked in each time they sync — about once a minute while the
+scanner is open, and every time signal comes back — a ticket scanned at gate 1 shows amber at gate 2
+**even if gate 2 has since lost signal**, as long as gate 2 synced in between.
+
+## Red — refused, and violet — wrong mode
 
 Each refusal means something different and asks for something different from you.
 
 <VerdictList />
 
 <Callout tone="warning" title="Two of these look similar and are not">
-**Re-download the list** is the phone being out of date and is nobody's fault — fix it and admit
-them. **This ticket has been tampered with** is a real problem. Do not treat one as the other; the
-first turns a working ticket into a turned-away attendee, and the second lets somebody in on a
-code that was made up.
+**Not on this list** and **Can't verify** usually mean the phone is behind, and are nobody's fault —
+re-download the list (the button is on the card) and scan again. **Do not admit — signature does
+not match** is a real problem. Do not treat one as the other; the first turns a working ticket into
+a turned-away attendee, and the second lets somebody in on a code that was made up.
+
+Neither card is a reason to wave someone in, though. Nothing about the ticket has been checked
+yet. If a rescan after re-downloading still does not verify, tap **Search by name**: that checks
+the attendee's real ticket like any other scan.
 </Callout>
+
+**Not on this list** also shows the code you typed, a **Before turning them away** box with how old
+this phone's list is and the event it is for, and — when the code is one keystroke away from a
+real one — up to three **Did you mean** suggestions with the attendee's name. **Use this** checks
+in the suggested code exactly as if you had typed it. Nothing is ever checked in on a guess without
+that tap.
 
 ## When the camera will not read it
 
@@ -44,20 +67,53 @@ the viewfinder.
 <Steps>
 <Step>
 Ask them for the **ticket code** — printed under the QR on their ticket, and it looks like
-`EF-XXXXXX-01`. In FOOD mode ask for the coupon code instead.
+`EF-XXXXXX-01`. In Food coupon mode ask for the coupon code instead.
 </Step>
 <Step>
-Type it into **Check in by ticket code** and submit.
+Type it into **Check in by ticket code** and submit. Capitals, spaces and the `EF-` at the
+front do not matter: `7qfyqq 01` finds `EF-7QFYQQ-01`.
 </Step>
 <Step>
 You get the same verdicts as a scan.
 </Step>
 </Steps>
 
+If they give you the **order code** instead (`EF-XXXXXX`, without the `-01` on the end), a sheet
+lists every ticket on that order. Anyone already in shows *In 19:04* and anyone refunded shows
+*Refunded*; the rest are ticked. Untick anyone who is not standing in front of you, then tap
+**Check in N people**. Opening the sheet checks nobody in — and if any of them is refused, that
+card is the one you see, with a line saying how many of the others went through.
+
 If you are offline, a code that is not on this phone's list is refused as not on the list — the
 scanner cannot check it against anything else. With signal, it is checked against the server. If
-the server does not answer within a few seconds you see **Couldn't check this code**: they have not
-been checked in, so refresh the list and try again.
+the server does not answer within a few seconds you see **Couldn't check**: do not let them in on
+that card. Scan again once there is signal. If the first try did reach the server after all, the
+second shows green with a line saying so — never amber with your own name on it.
+
+## When they have no code at all
+
+A dead phone, a screenshot nobody can read, a guest who never opened the email: tap the
+**magnifying glass** beside the code box (or **Search by name** on a *Not on this list* or
+*Can't verify* card) and
+type a couple of letters of their name. Every word you type must be the start of a word in the
+name, so `pri sha` finds *Priya Sharma*. Accents and capitals do not matter.
+
+The search uses the list on this phone, so it **works with no signal**. Each result shows the
+ticket type, the code and whether they are already in (*In 19:04*) or refunded. Tapping a result
+checks that ticket exactly as if you had typed its code — and you get the same verdict card,
+including amber if they are already inside. In Food coupon mode it finds meal coupons instead.
+
+Ask to see something with their name on it before you pick someone who is not already in: a name
+search has no QR code behind it.
+
+## With a screen reader or a keyboard
+
+Each verdict is read out as it appears — the word first, then the name and the reason, and for
+**Already in** the time and who scanned it. Codes are not read out; they are on the screen.
+
+Amber and red cards take the focus on their **Back to scanning** button; **Esc** dismisses any card
+or sheet, and the focus goes back to the code box (or whatever you were on). While a card is up,
+Tab stays inside it.
 
 ## The name shown may be out of date
 

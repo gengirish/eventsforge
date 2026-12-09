@@ -1,5 +1,7 @@
 "use client";
 
+import { z } from "zod";
+
 /**
  * The scanner's credential, and where it lives.
  *
@@ -26,6 +28,17 @@ export type ScannerSession = {
   expiresAt: string;
   label?: string;
 };
+
+/**
+ * The body of a successful `POST /api/scan/[eventId]/auth`, parsed at the boundary.
+ * `eventTitle` is optional so a scanner talking to a server that predates it still signs in —
+ * the top bar then falls back to "Door scanner".
+ */
+export const scannerAuthResponseSchema = z.object({
+  token: z.string().min(1),
+  expiresAt: z.string().min(1),
+  eventTitle: z.string().max(200).optional(),
+});
 
 export function loadSession(): ScannerSession | null {
   if (typeof window === "undefined") return null;
