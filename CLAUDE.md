@@ -109,15 +109,23 @@ breaks every paid checkout, because the old code throws on a NULL `platformFeeBp
   from the OWNER-editable days: `aquila` 0/0 (its gateway events pay **no** platform fee),
   `federal-bank-gunners` 0 bps + ₹1, `outskill-hyderabad` 200 bps + ₹3. Clear one with
   `POST /api/admin/fees {scope:"ORG",orgSlug,inherit:true}` if it should not stand.
-- No event is on `GATEWAY` yet: all 24 are `UPI_VPA` (the retirement migration moved them, and
-  that is not reversed).
+- The events the retirement migration moved stay on `UPI_VPA` (not reversed); new events have
+  chosen `GATEWAY` since.
 - **The Razorpay dashboard webhook must name `https://www.eventsforge.app/api/webhooks/razorpay`.**
   `eventsforge.intelliforge.tech` now 308s to `www`, and Razorpay does not follow redirects. A
   webhook pointing at the old host fails every delivery, leaving only `/confirm` and the **daily**
   `recoverPayments()` sweep. That is up to 24 hours paid-with-no-ticket.
-- **Not re-proven with money since the re-open.** The rail's code paths are the ones proven on
-  2026-08-18/29. The new fee resolver, and the webhook on the new host, have taken no real payment
-  yet. One small real gateway purchase is the proof.
+- **Re-proven with money, 2026-12-07 → 12-09.** First real purchase after the re-open:
+  `EF-7QFYQQ` / `pay_U9EUdruYGEOjyA`, 2026-12-07 17:05 UTC. By 2026-12-09, six paid gateway orders
+  across two orgs, every one delivered. Every `payment.captured` / `payment.failed` webhook landed
+  on the `www` host and processed in ≤ 11 s. The new fee resolver charged the inherited 300 bps +
+  ₹3 (e.g. `EF-8MR28Z`: ₹10 net → ₹13.30 total). The webhook host and the fee path are proven, not
+  merely built.
+- **An `ACKNOWLEDGED: ORDER_NOT_FOUND` row on this account is usually bootcamp, not us.**
+  The merchant account is shared with intelliforge-bootcamp, so its payments reach this webhook too.
+  On 2026-12-07 04:01 UTC, a ₹4,999 capture (`pay_U918jNgTKNTM5f`, = `SPRINT_PRICE_IN_PAISE`) was
+  acknowledged with no order. That is the designed outcome ("A payment we can never match is
+  acknowledged") and needs no refund from here.
 
 **A stale local Prisma client fakes a migration failure.** Run against production from the main
 checkout, `verify-constraints.mjs` reported "a new org inherits the platform rate — 300/300". The
