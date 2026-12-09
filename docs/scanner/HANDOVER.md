@@ -1,6 +1,7 @@
 # Door scanner mobile redesign: handover
 
-**Branch:** `feat/scanner-mobile-redesign`. Nothing is committed, merged or deployed.
+**Branch:** `feat/scanner-mobile-redesign`, merged as PR #28 (`934ac3f`) and deployed to production
+2026-12-09.
 **Phases:** 0 (recon) to 5 (review), 2026-12-09.
 **Design reference:** artifact `449bc5b8-30d4-45c0-8b79-76f6a57682aa`.
 
@@ -95,8 +96,8 @@ Every finding below was checked against the code before it was fixed, and each f
 - **Undo and Allow re-entry** are designed (`PROPOSAL-undo-reentry.md`) and not built. They need
   a migration and two endpoints.
 - **CI** has not run on this repo since 2026-08-06 (billing). The suites below were run locally.
-- **CLAUDE.md** does not yet describe the delta cursor, `inFlight`, `refusedOnPhone()` or the
-  screen's scan gates. Worth adding at merge time, in "The PWA and the door scanner".
+- **CLAUDE.md** describes the delta cursor, `inFlight`, `refusedOnPhone()` and the scan gates
+  under "The scanner screen", inside "The PWA and the door scanner".
 
 ## Tests
 

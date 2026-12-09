@@ -25,7 +25,7 @@ under `src/`:
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
 | Labelled QR image | `src/lib/qr-label/`, `scripts/build-label-fonts.mjs`, `assets/fonts/` |
 | Check-in API | `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin`, `api/events/[id]/scanner-pin` |
-| Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/scanner-store.ts` |
+| Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/{scanner-store,scan-resolve}.ts`, `src/components/scan/*` — see `docs/scanner/HANDOVER.md` |
 | Refund engine | `src/lib/refunds.ts`, `api/refunds/*`, `api/cron/drain-refunds`, `refund.*` webhook events |
 | Offline refund destination | `api/refunds/[id]/{request-vpa,payout}`, `api/refund-claim`, `/refund/[token]`, `refund-vpa-form.tsx` |
 | Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
@@ -1488,10 +1488,14 @@ string comparison. A stolen scanner phone therefore cannot mint a ticket — it 
 recognise ones the server already issued. Keep it that way: moving verification server-side
 breaks the door, and moving the secret client-side breaks the whole scheme.
 
-Its five refusals are deliberately distinct and must stay that way — `WRONG_KEY` (a real
-ticket under a rotated key: re-download) reads very differently at a door from `BAD_SIGNATURE`
-(a forgery), and collapsing them turns an operator mistake into a turned-away attendee.
-`tests/unit/scanner-store.test.ts` pins each one.
+Its five refusals are deliberately distinct and must stay that way — `WRONG_KEY` (a key this
+list does not have: re-download) reads very differently at a door from `BAD_SIGNATURE` (a
+forgery), and collapsing them turns an operator mistake into a turned-away attendee.
+`tests/unit/scanner-store.test.ts` pins each one. **But `WRONG_KEY` is not an admit, and its card
+must never say so.** The key-version check runs *before* the revoked and HMAC checks, so a
+refunded ticket's QR with `v1.` rewritten to `v2.` lands there with nothing checked. Until
+2026-12-09 that card told volunteers the code was "probably fine — do not turn anyone away"; it
+is now **Can't verify**, admits nobody, and offers Search by name, which runs the normal checks.
 
 **Record before send, always.** `useCheckinQueue` writes every scan to IndexedDB *before* any
 request, even when online — the post-then-fallback ordering loses the record whenever the tab
@@ -1509,6 +1513,51 @@ default CDN so the first scan of the evening does not need the internet.
 must render from cache with no network. The credential is the PIN token in the client's own
 storage, and `requireScannerAccess()` checks it on the manifest and on every check-in — the
 page alone is a viewfinder that can neither download a list nor record anything.
+
+#### The scanner screen — verdicts, sync and the camera gates (2026-12-09)
+
+The phone-first redesign (PR #28; `docs/scanner/HANDOVER.md` is the full record) moved every
+decision out of the screen. Rules a later edit must not break, each with a test:
+
+- **Every verdict comes from `src/lib/scan-resolve.ts`**, which is pure — no clock, no network,
+  no IndexedDB. The screen performs at most one side effect per scan (record-then-send, or a
+  lookup) and passes the outcome back in through `resolveServerAnswer()` /
+  `resolveLookupAnswer()`. Card wording is `verdict-copy.ts`, also pure; `verdict-card.tsx` is
+  layout only. Nothing in a component decides that a ticket is admitted.
+- **A refusal the server already gave this phone is remembered.** `refusedOnPhone()` reads failed
+  queue entries carrying a `rejectedReason` and is consulted on every path — QR, typed code, the
+  order picker, both meal paths, search badges and the progress count (`revokedIds()`). Without
+  it a rescan before the next delta reads green on a ticket the server just refused. A failed
+  entry with **no** reason (an abandoned lookup) says nothing about the ticket and must not be
+  treated as a refusal.
+- **A live send owns its queue entry.** `recordThenSend()` adds the entry id to
+  `SyncDeps.inFlight` right after the IndexedDB write and removes it only once the outcome is
+  written; `drainQueue()` skips claimed ids. Without it a drain sends the same entry, commits
+  first, and the live scan reads amber "Already in" against its own check-in.
+  `checkin-queue-flush.test.ts` was mutation-checked against this.
+- **A lookup the phone gave up on may still have committed.** `resolveLookupAnswer()` turns that
+  409 into a green admit marked `recovered` only when an abandoned try for that code exists, the
+  operator label matches `answer.by`, and it is within 10 minutes. Anything else stays amber.
+- **The delta has a cursor.** The phone stores `deltaSince` (the last cut's `issuedAt`) and asks
+  from `nextDeltaSince()`, 60 s (`MANIFEST_DELTA_OVERLAP_MS`) before it. Both manifest routes take
+  `issuedAt` **before** their queries, so a check-in committing mid-query is inside the next
+  window rather than lost between two. A delta list that comes back at `MANIFEST_DELTA_LIMIT`
+  (10,000) is treated as truncated (`deltaTruncated()`) and triggers a full download — never
+  applied as if complete.
+- **The camera is gated, not just hidden.** A QR sighting is dropped while a card is showing,
+  while any `ScanSheet` is open (`scanSheetOpen()`, a module-level count), while a scan is in
+  flight (`busyRef` is a **count**, not a boolean) or while an order-picker batch runs. A camera
+  that keeps decoding behind a sheet checks people in with the card rendered underneath, unseen
+  and unannounced.
+- **The "Scanned by" label never falls back to an email.** `checkedInByLabel()` ships to every PIN
+  phone; a missing name reads "an organizer", capped at `CHECKED_IN_BY_MAX` (60).
+
+Known gaps, deliberately not fixed: USB/Bluetooth scanners that type into the page (focus sits on
+"Back to scanning", so their Enter dismisses a card); key rotation (the manifest carries one
+`keyVersion`, so old-key tickets read Can't verify for the whole rotation); every poll still
+rewrites the whole cached manifest record. Undo and Allow re-entry are designed in
+`docs/scanner/PROPOSAL-undo-reentry.md` and need a migration — not built. **No real two-phone check
+at a real door has been done yet**; the e2e suite runs in headless Chromium, which has no camera.
 
 ### Multi-tenant isolation
 
