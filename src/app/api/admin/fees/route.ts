@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiOk, requireAdminSecret, withApiErrors } from "@/lib/auth";
+import { apiError, apiOk, withApiErrors } from "@/lib/auth";
+import { reasonRefusal, requireOperator } from "@/lib/operators";
 import { prisma } from "@/lib/prisma";
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import {
@@ -13,7 +14,8 @@ import {
 import { feeSetSchema, firstIssueMessage } from "@/lib/validations";
 
 /**
- * The platform take rate on GATEWAY orders, at platform or org level. `ADMIN_SECRET`.
+ * The platform take rate on GATEWAY orders, at platform or org level. Operator only
+ * (`requireOperator`: the /admin console, or `ADMIN_SECRET` over curl). Logged in `OperatorAction`.
  *
  *   # read: the platform rate and every org override (or one org's effective rate)
  *   curl -H "Authorization: Bearer $ADMIN_SECRET" https://www.eventsforge.app/api/admin/fees
@@ -89,7 +91,7 @@ async function buildDto(orgRef: { orgId?: string; orgSlug?: string } | null): Pr
 }
 
 export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  await requireOperator(req);
 
   const params = req.nextUrl.searchParams;
   const orgId = params.get("orgId")?.trim() || undefined;
@@ -102,7 +104,7 @@ export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => 
 });
 
 export const POST = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  const operator = await requireOperator(req);
 
   if (!(await rateLimitAsync(`admin-fees:${getClientIp(req)}`, 30, 60_000))) {
     return apiError("Too many requests", 429);
@@ -112,9 +114,12 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   const parsed = feeSetSchema.safeParse(raw);
   if (!parsed.success) return apiError(firstIssueMessage(parsed.error), 400);
   const input = parsed.data;
+  const noReason = reasonRefusal(operator, input.reason);
+  if (noReason) return apiError(noReason, 400);
+  const audit = { operator, reason: input.reason };
 
   if (input.scope === "PLATFORM") {
-    await setPlatformFee({ bps: input.bps, flatPaise: input.flatPaise });
+    await setPlatformFee({ bps: input.bps, flatPaise: input.flatPaise }, audit);
     return apiOk<FeesDto>((await buildDto(null))!);
   }
 
@@ -125,7 +130,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   });
   if (!org) return apiError("Organization not found", 404);
 
-  await setOrgFeeOverride(org.id, "inherit" in input ? null : { bps: input.bps, flatPaise: input.flatPaise });
+  await setOrgFeeOverride(org.id, "inherit" in input ? null : { bps: input.bps, flatPaise: input.flatPaise }, audit);
   const dto = await buildDto({ orgId: org.id });
   if (!dto) return apiError("Organization not found", 404);
   return apiOk<FeesDto>(dto);

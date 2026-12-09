@@ -26,6 +26,7 @@ const L = (plan: "FREE" | "PARTNER" | "PRO") => resolveOrgLimits(plan, null);
 const h = vi.hoisted(() => ({
   orgFindUnique: vi.fn(),
   orgUpdate: vi.fn(),
+  actionCreate: vi.fn(),
   eventFindFirst: vi.fn(),
   eventUpdate: vi.fn(),
   eventCount: vi.fn(),
@@ -54,9 +55,10 @@ vi.mock("@/lib/auth", async (importOriginal) => {
     }),
   };
 });
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const client: Record<string, unknown> = {
     organization: { findUnique: h.orgFindUnique, update: h.orgUpdate },
+    operatorAction: { create: h.actionCreate },
     event: { findFirst: h.eventFindFirst, update: h.eventUpdate, count: h.eventCount },
     ticketType: {
       count: h.tierCount,
@@ -71,8 +73,10 @@ vi.mock("@/lib/prisma", () => ({
       aggregate: h.fieldAggregate,
     },
     $executeRaw: h.executeRaw,
-  },
-}));
+  };
+  client.$transaction = async (fn: (tx: unknown) => unknown) => fn(client);
+  return { prisma: client };
+});
 vi.mock("@/lib/razorpay-connect", () => ({ getConnectionStatus: h.getConnectionStatus }));
 vi.mock("@/app/api/_dto", () => ({
   toEventDto: (e: unknown) => e,

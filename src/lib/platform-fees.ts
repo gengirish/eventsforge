@@ -1,5 +1,6 @@
 import type { PaymentMode, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { recordOperatorAction, type OperatorAudit } from "@/lib/operator-log";
 
 /**
  * The platform take rate on the GATEWAY rail, configured at two levels (owner's decision,
@@ -101,26 +102,78 @@ export async function loadGatewayFee(orgId: string): Promise<GatewayFee | null> 
   return resolveGatewayFee(org, await getPlatformFee());
 }
 
-/** Operator only. Upserts, so it also repairs a missing singleton row. */
-export async function setPlatformFee(rate: FeeRate): Promise<FeeRate & { updatedAt: Date }> {
-  const row = await prisma.platformSetting.upsert({
-    where: { id: SINGLETON_ID },
-    create: { id: SINGLETON_ID, gatewayFeeBps: rate.bps, gatewayFeeFlatPaise: rate.flatPaise },
-    update: { gatewayFeeBps: rate.bps, gatewayFeeFlatPaise: rate.flatPaise },
+/**
+ * Operator only. Upserts, so it also repairs a missing singleton row, and logs who and why in the
+ * same transaction. Restating the current rate changes nothing and logs nothing; re-creating a
+ * missing row is always a change.
+ */
+export async function setPlatformFee(
+  rate: FeeRate,
+  audit: OperatorAudit
+): Promise<FeeRate & { updatedAt: Date; changed: boolean }> {
+  return prisma.$transaction(async (tx) => {
+    const before = await tx.platformSetting.findUnique({ where: { id: SINGLETON_ID } });
+    if (before && before.gatewayFeeBps === rate.bps && before.gatewayFeeFlatPaise === rate.flatPaise) {
+      return { bps: before.gatewayFeeBps, flatPaise: before.gatewayFeeFlatPaise, updatedAt: before.updatedAt, changed: false };
+    }
+    const row = await tx.platformSetting.upsert({
+      where: { id: SINGLETON_ID },
+      create: { id: SINGLETON_ID, gatewayFeeBps: rate.bps, gatewayFeeFlatPaise: rate.flatPaise },
+      update: { gatewayFeeBps: rate.bps, gatewayFeeFlatPaise: rate.flatPaise },
+    });
+    await recordOperatorAction(tx, audit, {
+      kind: "PLATFORM_FEE_SET",
+      org: null,
+      before: before ? { bps: before.gatewayFeeBps, flatPaise: before.gatewayFeeFlatPaise } : null,
+      after: { bps: row.gatewayFeeBps, flatPaise: row.gatewayFeeFlatPaise },
+    });
+    return { bps: row.gatewayFeeBps, flatPaise: row.gatewayFeeFlatPaise, updatedAt: row.updatedAt, changed: true };
   });
-  return { bps: row.gatewayFeeBps, flatPaise: row.gatewayFeeFlatPaise, updatedAt: row.updatedAt };
 }
 
 /**
  * Operator only. `null` clears the override, so the org follows the platform rate again —
  * including any later change to it, which is the point of inheriting rather than copying.
+ * Logged in the same transaction; a call that restates what is stored changes and logs nothing.
+ * `null` when the org does not exist.
  */
-export async function setOrgFeeOverride(orgId: string, rate: FeeRate | null): Promise<void> {
-  await prisma.organization.update({
+export async function setOrgFeeOverride(
+  orgId: string,
+  rate: FeeRate | null,
+  audit: OperatorAudit
+): Promise<{ changed: boolean } | null> {
+  const current = await prisma.organization.findUnique({
     where: { id: orgId },
-    data: {
-      platformFeeBps: rate ? rate.bps : null,
-      platformFeeFlatPaise: rate ? rate.flatPaise : null,
-    },
+    select: { id: true, slug: true, platformFeeBps: true, platformFeeFlatPaise: true },
   });
+  if (!current) return null;
+
+  const stored =
+    current.platformFeeBps !== null && current.platformFeeFlatPaise !== null
+      ? { bps: current.platformFeeBps, flatPaise: current.platformFeeFlatPaise }
+      : null;
+  // A half-set row reads as inheriting (resolveGatewayFee) but is not "no override" on disk, so
+  // clearing it is a repair, never a no-op.
+  const halfSet = stored === null && (current.platformFeeBps !== null || current.platformFeeFlatPaise !== null);
+  const same =
+    !halfSet &&
+    (rate === null ? stored === null : stored !== null && stored.bps === rate.bps && stored.flatPaise === rate.flatPaise);
+  if (same) return { changed: false };
+
+  await prisma.$transaction(async (tx) => {
+    await tx.organization.update({
+      where: { id: orgId },
+      data: {
+        platformFeeBps: rate ? rate.bps : null,
+        platformFeeFlatPaise: rate ? rate.flatPaise : null,
+      },
+    });
+    await recordOperatorAction(tx, audit, {
+      kind: "ORG_FEE_SET",
+      org: { id: current.id, slug: current.slug },
+      before: stored ?? { inherit: true },
+      after: rate ?? { inherit: true },
+    });
+  });
+  return { changed: true };
 }

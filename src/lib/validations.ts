@@ -1439,9 +1439,17 @@ export type RefundPayoutInput = z.infer<typeof refundPayoutSchema>;
  * `cutoff` is an operator override for the `SETTLEMENT_HOLD_HOURS` default — useful for settling
  * an event that finished long ago, and the thing a test drives to avoid waiting 48 hours.
  */
+/**
+ * Why an operator made a change, recorded in the `OperatorAction` log. Optional in the shape,
+ * because the curl path predates the log; `reasonRefusal()` (src/lib/operators.ts) requires it
+ * of a console (Clerk) caller. Bounded to match CHECK OperatorAction_reason_length.
+ */
+export const operatorReason = z.string().max(500, "Keep the reason under 500 characters").optional();
+
 export const settlementCutSchema = z.object({
   eventId: z.string().trim().min(1, "Choose an event to settle"),
   cutoff: z.iso.datetime({ offset: true }).optional(),
+  reason: operatorReason,
 });
 export type SettlementCutInput = z.infer<typeof settlementCutSchema>;
 
@@ -1467,6 +1475,7 @@ export const settlementSettleSchema = z.object({
     .min(1, "Enter the reference your bank gave you")
     .max(128, "That reference is too long"),
   notes: z.string().trim().max(2000, "That note is too long").optional(),
+  reason: operatorReason,
 });
 export type SettlementSettleInput = z.infer<typeof settlementSettleSchema>;
 
@@ -1521,6 +1530,7 @@ export const orgPlanSetSchema = z
     orgId: z.string().trim().min(1).max(64).optional(),
     orgSlug: z.string().trim().min(1).max(80).optional(),
     plan: z.enum(["FREE", "PARTNER", "PRO"]),
+    reason: operatorReason,
   })
   .refine((v) => (v.orgId === undefined) !== (v.orgSlug === undefined), {
     message: "Name the organization by orgId or orgSlug, not both",
@@ -1589,6 +1599,7 @@ const feeFlatPaise = z
 const orgRef = {
   orgId: z.string().trim().min(1).max(64).optional(),
   orgSlug: z.string().trim().min(1).max(80).optional(),
+  reason: operatorReason,
 };
 const oneOrgRef = (v: { orgId?: string; orgSlug?: string }) =>
   (v.orgId === undefined) !== (v.orgSlug === undefined);
@@ -1602,7 +1613,7 @@ const ONE_ORG_REF = "Name the organization by orgId or orgSlug, not both";
  *   { scope: "ORG", orgSlug | orgId, inherit: true }   clear the override
  */
 export const feeSetSchema = z.union([
-  z.object({ scope: z.literal("PLATFORM"), bps: feeBps, flatPaise: feeFlatPaise }).strict(),
+  z.object({ scope: z.literal("PLATFORM"), bps: feeBps, flatPaise: feeFlatPaise, reason: operatorReason }).strict(),
   z
     .object({ scope: z.literal("ORG"), ...orgRef, bps: feeBps, flatPaise: feeFlatPaise })
     .strict()
@@ -1663,3 +1674,35 @@ export const orgPlanOverridesSetSchema = z.union([
 ]);
 
 export type OrgPlanOverridesSetInput = z.infer<typeof orgPlanOverridesSetSchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The /admin operator console — read queries
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** `GET /api/admin/orgs`. Same posture as the other list queries: a malformed param narrows nothing. */
+export const adminOrgListQuerySchema = z.object({
+  q: z.string().trim().min(1).max(100).optional().catch(undefined),
+  plan: z.enum(["FREE", "PARTNER", "PRO"]).optional().catch(undefined),
+  /** Only orgs with an operator override: of the limits, of the fee, or of either. */
+  custom: z.enum(["limits", "fee", "any"]).optional().catch(undefined),
+  page: z.coerce.number().int().min(1).default(1).catch(1),
+  pageSize: z.coerce.number().int().min(10).max(100).default(25).catch(25),
+});
+export type AdminOrgListQuery = z.infer<typeof adminOrgListQuerySchema>;
+
+export const OPERATOR_ACTION_KINDS = [
+  "PLAN_SET",
+  "LIMITS_SET",
+  "ORG_FEE_SET",
+  "PLATFORM_FEE_SET",
+  "SETTLEMENT_CUT",
+  "SETTLEMENT_PAID",
+] as const;
+
+/** `GET /api/admin/actions`. `kind` may repeat (`?kind=PLAN_SET&kind=LIMITS_SET`). */
+export const adminActionListQuerySchema = z.object({
+  orgId: z.string().trim().min(1).max(64).optional().catch(undefined),
+  kinds: z.array(z.enum(OPERATOR_ACTION_KINDS)).max(OPERATOR_ACTION_KINDS.length).catch([]),
+  cursor: z.string().trim().min(1).max(64).optional().catch(undefined),
+  take: z.coerce.number().int().min(1).max(100).default(30).catch(30),
+});

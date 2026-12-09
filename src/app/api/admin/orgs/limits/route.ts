@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiOk, requireAdminSecret, withApiErrors } from "@/lib/auth";
+import { apiError, apiOk, withApiErrors } from "@/lib/auth";
+import { reasonRefusal, requireOperator } from "@/lib/operators";
 import { prisma } from "@/lib/prisma";
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import {
@@ -11,7 +12,8 @@ import {
 import { firstIssueMessage, orgPlanOverridesSetSchema } from "@/lib/validations";
 
 /**
- * Per-organization overrides of the plan limits. `ADMIN_SECRET`.
+ * Per-organization overrides of the plan limits. Operator only (`requireOperator`: the /admin
+ * console, or `ADMIN_SECRET` over curl). Every change is logged in `OperatorAction`.
  *
  *   # read: every org with an override, or one org's plan, overrides and effective limits
  *   curl -H "Authorization: Bearer $ADMIN_SECRET" https://www.eventsforge.app/api/admin/orgs/limits
@@ -47,7 +49,7 @@ export type OrgPlanOverridesSetDto = OrgPlanOverridesView & {
 };
 
 export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  await requireOperator(req);
 
   const params = req.nextUrl.searchParams;
   const orgId = params.get("orgId")?.trim() || undefined;
@@ -68,7 +70,7 @@ export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => 
 });
 
 export const POST = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  const operator = await requireOperator(req);
 
   if (!(await rateLimitAsync(`admin-org-limits:${getClientIp(req)}`, 30, 60_000))) {
     return apiError("Too many requests", 429);
@@ -78,6 +80,8 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   const parsed = orgPlanOverridesSetSchema.safeParse(raw);
   if (!parsed.success) return apiError(firstIssueMessage(parsed.error), 400);
   const input = parsed.data;
+  const noReason = reasonRefusal(operator, input.reason);
+  if (noReason) return apiError(noReason, 400);
 
   const org = await prisma.organization.findUnique({
     where: input.orgId ? { id: input.orgId } : { slug: input.orgSlug },
@@ -87,7 +91,8 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
 
   const result = await setOrgPlanOverrides(
     org.id,
-    "inherit" in input ? { clearAll: true } : { patch: input.limits }
+    "inherit" in input ? { clearAll: true } : { patch: input.limits },
+    { operator, reason: input.reason }
   );
   if (!result) return apiError("Organization not found", 404);
 

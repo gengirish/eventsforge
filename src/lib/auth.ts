@@ -59,7 +59,9 @@ export type AuthErrorCode =
   | "NO_ADMIN"
   | "FORBIDDEN"
   /** `/api/admin/*` — a platform operator's shared secret, not an organizer's session. */
-  | "BAD_ADMIN_SECRET";
+  | "BAD_ADMIN_SECRET"
+  /** `/api/admin/*` — signed in, but not on `OPERATOR_CLERK_USER_IDS` (src/lib/operators.ts). */
+  | "NOT_OPERATOR";
 
 /**
  * Thrown by `requireSession()` / `requireRole()`. Handlers do not catch it — `withApiErrors`

@@ -1,5 +1,8 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiOk, requireAdminSecret, withApiErrors } from "@/lib/auth";
+import { apiError, apiOk, withApiErrors } from "@/lib/auth";
+import { loadSettlementQueue, type SettlementQueue } from "@/lib/admin-console";
+import { reasonRefusal, recordOperatorAction, requireOperator } from "@/lib/operators";
+import { prisma } from "@/lib/prisma";
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { cutSettlement } from "@/lib/settlements";
 import { firstIssueMessage, settlementCutSchema } from "@/lib/validations";
@@ -43,8 +46,17 @@ const FAILURE_MESSAGE = {
     "Nothing to settle: no unsettled orders past the hold window, and no refunds to carry forward",
 } as const;
 
+/**
+ * GET — the console's settlement queue: events with unclaimed paid gateway orders, batches cut but
+ * not yet paid, and the most recent paid ones. Cross-org; operator only.
+ */
+export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => {
+  await requireOperator(req);
+  return apiOk<SettlementQueue>(await loadSettlementQueue());
+});
+
 export const POST = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  const operator = await requireOperator(req);
 
   // Rate limited despite being secret-gated: this endpoint writes, and a leaked or brute-forced
   // secret should not also get unbounded throughput. Keyed on IP because there is no session and
@@ -56,6 +68,8 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   const raw = await req.json().catch(() => null);
   const parsed = settlementCutSchema.safeParse(raw);
   if (!parsed.success) return apiError(firstIssueMessage(parsed.error), 400);
+  const noReason = reasonRefusal(operator, parsed.data.reason);
+  if (noReason) return apiError(noReason, 400);
 
   const result = await cutSettlement(parsed.data.eventId, {
     cutoff: parsed.data.cutoff ? new Date(parsed.data.cutoff) : undefined,
@@ -66,6 +80,26 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   }
 
   const { settlement } = result;
+
+  // Logged after the cut commits, not inside it: `cutSettlement()`'s transaction is the D3 claim
+  // sequence and is not widened for a log row. A crash between the two leaves a batch with no
+  // "who" — the batch itself is still the record of what was cut.
+  const org = await prisma.organization.findUnique({
+    where: { id: settlement.orgId },
+    select: { id: true, slug: true },
+  });
+  await recordOperatorAction(prisma, { operator, reason: parsed.data.reason }, {
+    kind: "SETTLEMENT_CUT",
+    org,
+    before: null,
+    after: {
+      settlementId: settlement.id,
+      reference: settlement.reference,
+      eventId: settlement.eventId,
+      netPaise: settlement.netPaise,
+      orderCount: result.orderCount,
+    },
+  });
   return apiOk<SettlementCutDto>(
     {
       id: settlement.id,

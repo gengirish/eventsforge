@@ -133,9 +133,15 @@ describe.skipIf(!hasDatabase)("loadPlanUsage (real Postgres)", () => {
   it("an override moves the limits, the grandfathering and the round trip through Postgres", async () => {
     const { setOrgPlanOverrides, loadOrgLimits } = await import("@/lib/plans");
     // Raise the cap past the 1,000,000-seat event: nothing is grandfathered any more.
-    const set = await setOrgPlanOverrides(freeOrg, {
-      patch: { maxSeatsPerEvent: 2_000_000, maxLiveEvents: null },
-    });
+    const audit = {
+      operator: { kind: "CLERK" as const, clerkUserId: "user_operator", label: "ops@example.test" },
+      reason: "Agreed on a call",
+    };
+    const set = await setOrgPlanOverrides(
+      freeOrg,
+      { patch: { maxSeatsPerEvent: 2_000_000, maxLiveEvents: null } },
+      audit
+    );
     expect(set?.changed).toBe(true);
     let u = await loadPlanUsage(freeOrg);
     expect(u.limits).toMatchObject({ plan: "FREE", maxSeatsPerEvent: 2_000_000, maxLiveEvents: null });
@@ -147,13 +153,31 @@ describe.skipIf(!hasDatabase)("loadPlanUsage (real Postgres)", () => {
     expect(row?.planOverrides).toEqual({ maxSeatsPerEvent: 2_000_000, maxLiveEvents: null });
 
     // Clearing every override writes SQL NULL and puts the plan back.
-    await setOrgPlanOverrides(freeOrg, { clearAll: true });
+    await setOrgPlanOverrides(freeOrg, { clearAll: true }, audit);
+    // A repeat clear is a no-op and logs nothing.
+    expect((await setOrgPlanOverrides(freeOrg, { clearAll: true }, audit))?.changed).toBe(false);
     const cleared = await prisma.organization.findUnique({ where: { id: freeOrg }, select: { planOverrides: true } });
     expect(cleared?.planOverrides).toBeNull();
     u = await loadPlanUsage(freeOrg);
     expect(u.limits.overridden).toEqual([]);
     expect((await loadOrgLimits(freeOrg)).maxSeatsPerEvent).toBe(100);
     expect(u.grandfatheredEvents.map((e) => e.id)).toEqual([bigLive]);
+
+    // Both changes were logged in their own transactions, with who, why, before and after.
+    const log = await prisma.operatorAction.findMany({
+      where: { orgId: freeOrg },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(log.map((a) => a.kind)).toEqual(["LIMITS_SET", "LIMITS_SET"]);
+    expect(log[0]).toMatchObject({
+      actorKind: "CLERK",
+      actorId: "user_operator",
+      actorLabel: "ops@example.test",
+      reason: "Agreed on a call",
+      before: {},
+      after: { maxSeatsPerEvent: 2_000_000, maxLiveEvents: null },
+    });
+    expect(log[1]).toMatchObject({ before: { maxSeatsPerEvent: 2_000_000, maxLiveEvents: null }, after: {} });
   });
 
   it("an unlimited plan grandfathers nothing", async () => {

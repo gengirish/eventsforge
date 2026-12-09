@@ -12,14 +12,18 @@ const h = vi.hoisted(() => ({
   orgFindUnique: vi.fn(),
   orgFindMany: vi.fn(),
   orgUpdate: vi.fn(),
+  actionCreate: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const client: Record<string, unknown> = {
     platformSetting: { findUnique: h.settingFindUnique, upsert: h.settingUpsert },
     organization: { findUnique: h.orgFindUnique, findMany: h.orgFindMany, update: h.orgUpdate },
-  },
-}));
+    operatorAction: { create: h.actionCreate },
+  };
+  client.$transaction = async (fn: (tx: unknown) => unknown) => fn(client);
+  return { prisma: client };
+});
 
 import { feeRateForOrder, resolveGatewayFee, SEEDED_PLATFORM_FEE } from "@/lib/platform-fees";
 import { computeOrderMoney } from "@/lib/checkout";
@@ -147,6 +151,23 @@ describe("/api/admin/fees", () => {
     const res = await POST(adminReq("POST", { scope: "PLATFORM", bps: 200, flatPaise: 0 }));
     expect(res.status).toBe(200);
     expect(h.settingUpsert.mock.calls[0][0].update).toEqual({ gatewayFeeBps: 200, gatewayFeeFlatPaise: 0 });
+    expect(h.actionCreate.mock.calls[0][0].data).toMatchObject({
+      kind: "PLATFORM_FEE_SET",
+      actorKind: "ADMIN_SECRET",
+      actorId: null,
+      orgId: null,
+      before: { bps: 300, flatPaise: 300 },
+      after: { bps: 200, flatPaise: 0 },
+    });
+  });
+
+  it("restating the platform rate writes and logs nothing", async () => {
+    h.orgFindMany.mockResolvedValue([]);
+    const { POST } = await import("@/app/api/admin/fees/route");
+    const res = await POST(adminReq("POST", { scope: "PLATFORM", bps: 300, flatPaise: 300 }));
+    expect(res.status).toBe(200);
+    expect(h.settingUpsert).not.toHaveBeenCalled();
+    expect(h.actionCreate).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -171,6 +192,7 @@ describe("/api/admin/fees", () => {
   it("sets an org override as a pair", async () => {
     h.orgFindUnique
       .mockResolvedValueOnce({ id: "org_A" })
+      .mockResolvedValueOnce({ id: "org_A", slug: "a", ...INHERIT })
       .mockResolvedValueOnce({ id: "org_A", slug: "a", platformFeeBps: 100, platformFeeFlatPaise: 0 });
     const { POST } = await import("@/app/api/admin/fees/route");
     const res = await POST(adminReq("POST", { scope: "ORG", orgSlug: "a", bps: 100, flatPaise: 0 }));
@@ -180,11 +202,19 @@ describe("/api/admin/fees", () => {
       data: { platformFeeBps: 100, platformFeeFlatPaise: 0 },
     });
     expect((await res.json()).data.org).toMatchObject({ bps: 100, flatPaise: 0, source: "ORG" });
+    expect(h.actionCreate.mock.calls[0][0].data).toMatchObject({
+      kind: "ORG_FEE_SET",
+      orgId: "org_A",
+      orgSlug: "a",
+      before: { inherit: true },
+      after: { bps: 100, flatPaise: 0 },
+    });
   });
 
   it("clears an override with inherit: true, and reports the platform rate", async () => {
     h.orgFindUnique
       .mockResolvedValueOnce({ id: "org_A" })
+      .mockResolvedValueOnce({ id: "org_A", slug: "a", platformFeeBps: 200, platformFeeFlatPaise: 0 })
       .mockResolvedValueOnce({ id: "org_A", slug: "a", ...INHERIT });
     const { POST } = await import("@/app/api/admin/fees/route");
     const res = await POST(adminReq("POST", { scope: "ORG", orgId: "org_A", inherit: true }));

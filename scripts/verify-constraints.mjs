@@ -623,7 +623,33 @@ try {
   await prisma.$executeRaw`
     UPDATE "Organization" SET "planOverrides" = '{"maxSeatsPerEvent":500}'::jsonb WHERE id = ${feeOrg.id}`;
   check("an object planOverrides is allowed", true, "accepted");
+
+  // ── Operator change log (migration 20261210120000_operator_actions) ─────────────────
+  //
+  // A Clerk actor always names the user and the shared secret never claims to be anyone, and the
+  // log survives the deletion of the org it describes (SET NULL, slug snapshot).
+  for (const [label, kind, actorId] of [
+    ["a CLERK operator action with no actorId is rejected", "CLERK", null],
+    ["an ADMIN_SECRET operator action with an actorId is rejected", "ADMIN_SECRET", "user_x"],
+  ]) {
+    try {
+      await prisma.$executeRaw`
+        INSERT INTO "OperatorAction" ("id", "kind", "actorKind", "actorId", "orgSlug")
+        VALUES (${`verify-${kind}`}, 'PLAN_SET', ${kind}::"OperatorActorKind", ${actorId}, 'verify')`;
+      check(label, false, "INSERT succeeded");
+    } catch (e) {
+      check(label, /OperatorAction_actor_complete/.test(e.message), errDetail(e));
+    }
+  }
+  const logRow = await prisma.operatorAction.create({
+    data: { kind: "PLAN_SET", actorKind: "ADMIN_SECRET", orgId: feeOrg.id, orgSlug: "verify-log" },
+    select: { id: true },
+  });
   await prisma.organization.delete({ where: { id: feeOrg.id } });
+  const orphaned = await prisma.operatorAction.findUnique({ where: { id: logRow.id } });
+  check("deleting an org keeps its operator history, unlinked", orphaned !== null && orphaned.orgId === null,
+    JSON.stringify(orphaned));
+  await prisma.operatorAction.delete({ where: { id: logRow.id } });
 
   // ── Timestamps (migration 0004) ──────────────────────────────────────────────────────
   //
