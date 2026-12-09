@@ -30,6 +30,7 @@ export default function robots(): MetadataRoute.Robots {
         "/scan", // door scanner, staff only
         "/offline", // service-worker fallback, meaningless to a crawler
         "/dashboard/",
+        "/admin", // operator console, staff only
         "/sign-in",
         "/sign-up",
         "/api/",

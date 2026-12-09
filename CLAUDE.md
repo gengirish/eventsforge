@@ -60,6 +60,7 @@ under `src/`:
 | Unlisted events | `Event.hiddenFromPublic` — off `/` and `/o/[orgSlug]`, `noindex` on `/e/[slug]`, **still sells by link**; `listing-toggle.tsx` |
 | Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |
 | Platform fee config | `PlatformSetting`, nullable `Organization.platformFee*` overrides, `src/lib/platform-fees.ts`, `api/admin/fees`, `gateway-fee-text.ts` — see below |
+| Operator console | `/admin`, `src/components/admin/*`, `src/lib/{operators,operator-log,admin-console}.ts`, `OperatorAction`, `api/admin/{orgs,orgs/[id],actions}` — see below |
 
 Both halves are proven in production, not merely built:
 
@@ -148,7 +149,8 @@ Connect checkouts cost no extra query), `resolveGatewayFee()` / `loadGatewayFee(
 `gateway-fee-text.ts`. Do not read the raw columns anywhere else — they are nullable now, and a
 second resolver is how Billing ends up quoting a rate checkout does not charge.
 
-- **Written through `POST /api/admin/fees` only** (`requireAdminSecret()`), bodies
+- **Written through `POST /api/admin/fees` only** (`requireOperator()` — the secret or an allowlisted
+  operator, from curl or `/admin`), bodies
   `{scope:"PLATFORM",bps,flatPaise}`, `{scope:"ORG",orgSlug|orgId,bps,flatPaise}` and
   `{scope:"ORG",…,inherit:true}`; `GET /api/admin/fees[?orgSlug=]` reads. `PUT /api/org` refuses any
   body naming either fee field with 403 `FEE_OPERATOR_ONLY` and writes nothing — refused out loud,
@@ -164,6 +166,42 @@ second resolver is how Billing ends up quoting a rate checkout does not charge.
   sale. The admin POST upserts, so it also repairs the row.
 - `verify-constraints.mjs` asserts all four CHECKs, the singleton, and a new org inheriting.
 - Help articles never quote a rate (the existing rule) — they point at the Billing page.
+
+### The operator console — `/admin` (2026-12-10)
+
+The platform operator's screen for what used to be curl-only: org plans and limit overrides, the
+platform rate and org fee overrides, the settlement queue (cut + mark paid), and a read-only view of
+WhatsApp notifications across every org. Every `/api/admin/*` write route is shared by the console
+and curl; nothing the console does has a second implementation.
+
+- **Two ways in, one guard — `requireOperator(req)`** (`src/lib/operators.ts`). A request carrying an
+  `Authorization` header is judged by `requireAdminSecret()` alone and **never falls through to the
+  cookie**, so a wrong secret is a 401 even from a signed-in operator's browser. Otherwise the Clerk
+  user must be on `OPERATOR_CLERK_USER_IDS` — empty or unset refuses everyone (fails closed, like
+  `ADMIN_SECRET`). This is a **platform** allowlist, not an `AdminRole`: an OWNER of any org is
+  refused (403 `NOT_OPERATOR`), for the reason `requireAdminSecret()` exists at all. Cookie writes
+  also pass `originAllowed()`, because a cookie is what a cross-site form would ride on.
+- **`/admin` decides on the server.** Signed out → `/sign-in`; signed in but not listed → a dead
+  end showing the Clerk id to add; listed → the client console. The page is `noindex`, disallowed in
+  `robots.ts`, and protected in middleware — but authorization is still the guard on every route.
+- **Every write asks why and is logged.** A Clerk caller must give a `reason` (≥ 5 chars); the
+  secret may omit it (curl users predate the field). `OperatorAction` records kind, actor
+  (`CLERK` + user id + email, or `ADMIN_SECRET` with no person — `OperatorAction_actor_complete`
+  CHECKs it), org, reason and the before/after values. **No row for a no-op** (restating a rate,
+  an empty patch). `orgId` is `ON DELETE SET NULL` with `orgSlug` snapshotted, so deleting an org
+  keeps its history readable.
+- **The log row is in the write's transaction — except settlements.** Plan, limits and fee writes
+  commit their log row atomically. A settlement cut logs **after** its commit, because the cut
+  transaction is the D3 claim sequence ("Settlement" above) and widening it is not worth an audit
+  row; a crash between the two loses a log line, never a batch.
+- **State is the URL** (`?tab=&q=&plan=&custom=&page=&org=`), so a view can be pasted to another
+  operator. The org panel is a sheet below `xl`.
+
+Rollout order matters: **migrate `20261210120000_operator_actions` before the deploy** (the
+routes insert into `OperatorAction`; the old code never reads it), then set
+`OPERATOR_CLERK_USER_IDS` in Vercel and redeploy. Tests: `tests/unit/operator-console.test.ts`,
+`admin-format.test.ts`, `tests/e2e/admin-console.spec.ts`; the e2e server's allowlist is
+`E2E_OPERATOR_CLERK_ID` in `playwright.config.ts`.
 
 ### The third rail — `RAZORPAY_CONNECT` (built 2026-12-04, unproven)
 
@@ -877,7 +915,8 @@ The rules a later edit must not break, each with a test in `tests/unit/plan-limi
 - **Archived tiers count what they sold** (`committedSeats()`), or archive-and-recreate walks past
   the cap.
 - **The plan is set by the operator only** — `POST /api/admin/orgs/plan` behind
-  `requireAdminSecret()`, `{ orgSlug | orgId, plan }`. Never OWNER: that is a self-granted upgrade.
+  `requireOperator()` (the secret, or `/admin`), `{ orgSlug | orgId, plan }`. Never OWNER: that is a
+  self-granted upgrade.
 - **So are per-org overrides** (2026-12-09) — `POST /api/admin/orgs/limits`,
   `{ orgSlug | orgId, limits: { maxSeatsPerEvent: 500, fileQuestions: true, … } }` or
   `{ …, inherit: true }`; `GET` the same path reads one org (`?orgSlug=`) or lists every override.
