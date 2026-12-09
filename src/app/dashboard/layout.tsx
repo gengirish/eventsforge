@@ -56,7 +56,7 @@ export default async function DashboardLayout({
     // redirect() and notFound() are thrown signals; swallowing them would answer 200 on a page
     // that was meant to bounce. Everything else is a failed read (database down, a deploy ahead
     // of its migration): say so and offer a retry rather than failing the whole tree. The error
-    // is logged, never rendered — its message can carry the database host.
+    // is logged, never rendered â€” its message can carry the database host.
     unstable_rethrow(err);
     console.error("[dashboard] layout could not load the organization", err);
     return (

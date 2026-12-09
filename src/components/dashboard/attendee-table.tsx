@@ -129,7 +129,7 @@ export function AttendeeTable({
 
               <TableCell className="numeric whitespace-nowrap text-right">
                 {row.paidPaise === null ? (
-                  <span className="text-[var(--ink-faint)]">—</span>
+                  <span className="text-[var(--ink-faint)]">â€”</span>
                 ) : (
                   formatPaise(row.paidPaise)
                 )}
