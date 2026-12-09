@@ -15,7 +15,7 @@ import type {
 } from "@prisma/client";
 import type { ForwardTarget } from "@/lib/whatsapp-forward";
 import type { GatewayFee } from "@/lib/platform-fees";
-import { planLimits, type PlanLimits } from "@/lib/plan-limits";
+import { resolveOrgLimits, type OrgLimits } from "@/lib/plan-limits";
 import type {
   OrderRefundSummary,
   ProcessRefundResult,
@@ -98,12 +98,13 @@ export type OrgDto = {
    */
   razorpayConnect: RazorpayConnectDto;
   /**
-   * The org's plan and what it allows (src/lib/plan-limits.ts). Visible to every admin: a
+   * The org's plan and what it allows, operator overrides applied (`resolveOrgLimits()` in
+   * src/lib/plan-limits.ts). Visible to every admin: a
    * MANAGER sizing a tier or adding a question needs the limit as much as an OWNER does, and it
    * is not finance data. The server enforces it regardless; this is so the UI can say so first.
    */
   plan: OrgPlan;
-  planLimits: PlanLimits;
+  planLimits: OrgLimits;
 };
 
 /**
@@ -178,7 +179,7 @@ export function toOrgDto(
     notifications: includeFinance ? { notificationPhone: org.notificationPhone } : null,
     razorpayConnect,
     plan: org.plan,
-    planLimits: planLimits(org.plan),
+    planLimits: resolveOrgLimits(org.plan, org.planOverrides),
   };
 }
 

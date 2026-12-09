@@ -404,6 +404,16 @@ model Organization {
   plan          OrgPlan   @default(FREE)
   /// When the operator last changed `plan`. NULL means never changed since creation.
   planUpdatedAt DateTime? @db.Timestamptz(3)
+  /// Per-organization OVERRIDES of the plan's limits, set by the platform operator only
+  /// (`POST /api/admin/orgs/limits`, behind ADMIN_SECRET — never OWNER, which would be a
+  /// self-granted upgrade). A sparse JSON object, `Partial<PlanLimits>`: an absent key inherits
+  /// the plan, a present key wins, and `null` on a numeric limit means unlimited. NULL column =
+  /// no overrides. `resolveOrgLimits()` in src/lib/plan-limits.ts is the one reader; it ignores a
+  /// value that does not parse rather than widening access. CHECK
+  /// Organization_plan_overrides_object keeps it an object.
+  planOverrides          Json?
+  /// When the operator last changed `planOverrides`. NULL means never.
+  planOverridesUpdatedAt DateTime? @db.Timestamptz(3)
 
   verified  Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamptz(3)

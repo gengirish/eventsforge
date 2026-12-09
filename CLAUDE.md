@@ -56,7 +56,7 @@ under `src/`:
 | Event composer | `/dashboard/events/new`, `event-composer.tsx`, `composer-parts.tsx`, `use-map-pin.ts` |
 | Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
 | Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
-| Organization plans | `Organization.plan` (`OrgPlan`), `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/plan`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
+| Organization plans | `Organization.plan` (`OrgPlan`), `Organization.planOverrides`, `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/{plan,limits}`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
 | Unlisted events | `Event.hiddenFromPublic` — off `/` and `/o/[orgSlug]`, `noindex` on `/e/[slug]`, **still sells by link**; `listing-toggle.tsx` |
 | Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |
 | Platform fee config | `PlatformSetting`, nullable `Organization.platformFee*` overrides, `src/lib/platform-fees.ts`, `api/admin/fees`, `gateway-fee-text.ts` — see below |
@@ -878,6 +878,22 @@ The rules a later edit must not break, each with a test in `tests/unit/plan-limi
   the cap.
 - **The plan is set by the operator only** — `POST /api/admin/orgs/plan` behind
   `requireAdminSecret()`, `{ orgSlug | orgId, plan }`. Never OWNER: that is a self-granted upgrade.
+- **So are per-org overrides** (2026-12-09) — `POST /api/admin/orgs/limits`,
+  `{ orgSlug | orgId, limits: { maxSeatsPerEvent: 500, fileQuestions: true, … } }` or
+  `{ …, inherit: true }`; `GET` the same path reads one org (`?orgSlug=`) or lists every override.
+  `Organization.planOverrides` is a sparse JSONB `Partial<PlanLimits>`: **an absent key inherits the
+  plan, a present key wins, and `null` on a numeric limit means unlimited** — three states, which is
+  why it is JSON and not nullable columns. In a patch, `"inherit"` removes one key and a key left out
+  is left alone. An override may tighten as well as widen, and survives a plan change.
+- **`resolveOrgLimits(plan, planOverrides)` is the one definition of an org's limits.** Every
+  refusal function takes its `OrgLimits` result, never an `OrgPlan`, so a check that forgets the
+  override is a type error; `loadOrgLimits()` is the DB loader and there is deliberately no loader
+  returning the bare plan. A stored value that fails Zod is ignored **whole** and logged — the org
+  falls back to its plan rather than half-applying a row nobody can vouch for, because a limit check
+  must never widen access. `OrgLimits.overridden` is what lets a refusal say "your organization's
+  custom plan" and Billing mark a row "set for your organization" instead of quoting a plan whose
+  published limits no longer describe the org. Only the pricing strip on `/` reads
+  `PLAN_LIMITS.FREE` directly, because it advertises the plan, not an org.
 - **The checks race, on purpose.** Two concurrent tier creates or publishes can together pass a
   cap; the loss is a FREE org getting slightly more than its plan, never an oversold seat.
 - Every refusal is 409 `code: "PLAN_LIMIT"` with the sentence from `plan-limits.ts`. The Connect

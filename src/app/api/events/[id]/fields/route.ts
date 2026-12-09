@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { planLimitResponse } from "@/app/api/_plan";
-import { fieldTypeRefusal, loadOrgPlan } from "@/lib/plans";
+import { fieldTypeRefusal, loadOrgLimits } from "@/lib/plans";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { firstIssueMessage, nullable } from "@/lib/validations";
@@ -150,7 +150,7 @@ export const POST = withApiErrors(
     if (tierError) return apiError(tierError, 400);
 
     // Plan limit: FILE questions (they spend Blob storage on attendee uploads).
-    const planRefusal = fieldTypeRefusal(await loadOrgPlan(session.orgId), input.type);
+    const planRefusal = fieldTypeRefusal(await loadOrgLimits(session.orgId), input.type);
     if (planRefusal) return planLimitResponse(planRefusal);
 
     // Appended to the end unless the caller places it. Two fields sharing a `sortOrder` is not
@@ -261,7 +261,7 @@ async function updateField(raw: unknown, eventId: string, orgId: string): Promis
 
   // Plan limit: turning a question INTO a file upload. An existing FILE question stays editable.
   if (input.type !== undefined && input.type !== current.type) {
-    const planRefusal = fieldTypeRefusal(await loadOrgPlan(orgId), input.type);
+    const planRefusal = fieldTypeRefusal(await loadOrgLimits(orgId), input.type);
     if (planRefusal) return planLimitResponse(planRefusal);
   }
 
