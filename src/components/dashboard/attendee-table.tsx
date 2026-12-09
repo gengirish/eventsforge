@@ -1,4 +1,4 @@
-import { formatDateTime } from "@/components/format";
+import { formatDateTime, formatPaise } from "@/components/format";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -74,6 +74,12 @@ export function AttendeeTable({
             <TableHead>Attendee</TableHead>
             <TableHead>Ticket</TableHead>
             <TableHead>Type</TableHead>
+            <TableHead
+              className="text-right"
+              title="What this ticket cost after any promo discount. Platform and payment fees are not included."
+            >
+              Paid (excl. fees)
+            </TableHead>
             <TableHead>Check-in</TableHead>
             <TableHead>Order</TableHead>
             {columns.map((c) => (
@@ -120,6 +126,14 @@ export function AttendeeTable({
               </TableCell>
 
               <TableCell className="whitespace-nowrap">{row.tierName}</TableCell>
+
+              <TableCell className="numeric whitespace-nowrap text-right">
+                {row.paidPaise === null ? (
+                  <span className="text-[var(--ink-faint)]">—</span>
+                ) : (
+                  formatPaise(row.paidPaise)
+                )}
+              </TableCell>
 
               <TableCell className="whitespace-nowrap">
                 {row.checkedInAt ? (
