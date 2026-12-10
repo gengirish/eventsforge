@@ -113,6 +113,10 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   // Six on-demand route compiles on a cold Turbopack cache, each a few seconds. The default
   // 30s is a timeout on the bundler, not on the application.
   test.setTimeout(240_000);
+  // The first look at each route, and the first answer from each API route, waits on a compile.
+  // Under a cold cache that outlasts the 10s default (2026-12-10, locally: /dashboard and the event
+  // page were both still on their loading.tsx at 10s), so those waits, and only those, use this.
+  const firstLook = expect.configure({ timeout: 60_000 });
 
   // ── 1. A signed-in Clerk user with no Admin row gets the org-creation form, not an error ──
   await page.goto("/dashboard");
@@ -125,7 +129,7 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   await bootstrap.getByRole("button", { name: "Create organization" }).click();
 
   // ── 2. The console appears, with a real empty state rather than a blank table ────────────
-  await expect(page.getByRole("heading", { name: "Events", level: 1 })).toBeVisible();
+  await firstLook(page.getByRole("heading", { name: "Events", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "No events yet" })).toBeVisible();
   // Billing and Settings are owner-only links; this account is the OWNER it just created.
   await expect(page.getByRole("link", { name: "Billing" })).toBeVisible();
@@ -142,12 +146,12 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   const settings = page.getByRole("form", { name: "Organization settings" });
   await expect(settings).toBeVisible({ timeout: 60_000 });
   await settings.getByLabel(/^Collection UPI id/).fill(`phaseone.${Date.now()}@okhdfcbank`);
-  await settings.getByLabel(/^Payee name shown to buyers/).fill("Phase One UI Co");
+  await settings.getByLabel(/^UPI account holder name/).fill("Phase One UI Co");
   await settings.getByRole("button", { name: "Save organization" }).click();
   await expect(page.getByText("Organization updated")).toBeVisible({ timeout: 30_000 });
 
   await page.getByRole("link", { name: "Events", exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "No events yet" })).toBeVisible();
+  await firstLook(page.getByRole("heading", { name: "No events yet" })).toBeVisible();
 
   // ── 3. Create the event, in the composer ────────────────────────────────────────────────
   //
@@ -158,7 +162,7 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   await page.getByRole("link", { name: /create your first event/i }).click();
 
   const eventForm = page.getByRole("form", { name: "New event" });
-  await expect(eventForm).toBeVisible();
+  await firstLook(eventForm).toBeVisible();
   await eventForm.getByLabel("Title").fill(`Phase One UI Summit ${TAG}`);
 
   // The date and time boxes arrive prefilled with the next half hour. Overwritten here anyway,
@@ -204,7 +208,7 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   // longer than 10s (a cold compile of `POST /api/events`) surfaced as "Draft badge missing",
   // pointing at the event page instead of at the navigation that had not happened yet.
   await expect(page).toHaveURL(/\/dashboard\/events\/(?!new$)[a-z0-9]+$/i, { timeout: 60_000 });
-  await expect(page.getByText("Draft", { exact: true })).toBeVisible();
+  await firstLook(page.getByText("Draft", { exact: true })).toBeVisible();
 
   // It arrived with something to sell. 1499 typed → 149900 stored → ₹1,499.00 rendered.
   await expect(page.getByText("General admission")).toBeVisible();
@@ -217,12 +221,10 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   // active tiers and 409s) and losing its only coverage because the create flow got better would
   // be a poor trade, so the walkthrough steps into the state deliberately and steps back out.
   await page.getByRole("button", { name: "Archive" }).first().click();
-  await expect(page.getByText("This event cannot be published yet")).toBeVisible();
+  await firstLook(page.getByText("This event cannot be published yet")).toBeVisible();
 
   await page.getByRole("button", { name: "Publish event" }).click();
-  await expect(
-    page.getByText("Add at least one ticket type before publishing")
-  ).toBeVisible();
+  await firstLook(page.getByText("Add at least one ticket type before publishing")).toBeVisible();
 
   await page.getByRole("button", { name: "Restore" }).first().click();
   await expect(page.getByText("This event cannot be published yet")).toBeHidden();
@@ -239,7 +241,7 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
   await fillStable(tierForm.getByLabel(/^Price/), "2499.50");
   await fillStable(tierForm.getByLabel(/^Capacity/), "250");
   await tierForm.getByRole("button", { name: "Add ticket type" }).click();
-  await expect(tierForm.getByText(/allows up to 100 seats per event/)).toBeVisible();
+  await firstLook(tierForm.getByText(/allows up to 100 seats per event/)).toBeVisible();
 
   await fillStable(tierForm.getByLabel(/^Capacity/), "40");
   await tierForm.getByRole("button", { name: "Add ticket type" }).click();

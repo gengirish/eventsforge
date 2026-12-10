@@ -231,7 +231,9 @@ export default defineConfig({
   fullyParallel: true,
   retries: process.env.CI ? 1 : 0,
   workers: process.env.CI ? 1 : undefined,
-  reporter: process.env.CI ? "list" : "html",
+  // CI writes the HTML report too: ci.yml uploads playwright-report/ on every run, and with
+  // "list" alone that step found nothing and uploaded nothing.
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "html",
   use: {
     baseURL,
     trace: "on-first-retry",

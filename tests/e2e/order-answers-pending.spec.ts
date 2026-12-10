@@ -1,5 +1,5 @@
 import { expect, request as playwrightRequest, test } from "@playwright/test";
-import { db, disconnect, hasDatabase, identity, purge, seedOrg } from "./helpers";
+import { db, disconnect, expectStreamed, hasDatabase, identity, purge, seedOrg } from "./helpers";
 
 /**
  * Registration answers on an order that has not been verified yet.
@@ -194,7 +194,7 @@ test("an unverified UPI order shows the order-level answer and every attendee's 
   await page.setExtraHTTPHeaders(identity(org.clerkUserId));
   await page.goto(`/dashboard/orders/${orderId}`);
 
-  await expect(page.getByText("Registration answers")).toBeVisible();
+  await expectStreamed(page, "Registration answers");
   await expect(page.getByText("How did you hear about this event?")).toBeVisible();
   await expect(page.getByText("Instagram")).toBeVisible();
 

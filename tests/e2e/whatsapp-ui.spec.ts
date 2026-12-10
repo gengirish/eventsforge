@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
-import { db, disconnect, hasDatabase, identity, purge, seedOrg } from "./helpers";
+import { db, disconnect, expectStreamed, hasDatabase, identity, purge, seedOrg } from "./helpers";
 
 /**
  * Phase 5 WhatsApp UI — every state the organiser and the buyer can see, walked in a browser and
@@ -305,14 +305,12 @@ test.describe("organiser", () => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1280, height: 1000 });
     await page.goto(`/dashboard/orders/${orders.failed}`);
-    await expect(page.getByText(/Asked for at checkout, \d\d\/\d\d\/\d{4}, \d\d:\d\d [AP]M IST/)).toBeVisible({
-      timeout: 60_000,
-    });
+    await expectStreamed(page, /Asked for at checkout, \d\d\/\d\d\/\d{4}, \d\d:\d\d [AP]M IST/);
     await expect(page.getByText("PROVIDER_ERROR: 1013 Recipient is not a valid WhatsApp user")).toBeVisible();
     await shot(page, "02-order-page-failed");
 
     await page.goto(`/dashboard/orders/${orders.noconsent}`);
-    await expect(page.getByText("Not asked for on this booking")).toBeVisible({ timeout: 60_000 });
+    await expectStreamed(page, "Not asked for on this booking");
     await expect(page.getByRole("button", { name: /Resend the ticket on WhatsApp/ })).toHaveCount(0);
     await shot(page, "03-order-page-no-consent");
   });
@@ -389,9 +387,7 @@ test.describe("organiser", () => {
     const ctx = await browser.newContext({ extraHTTPHeaders: identity(`${TAG}-scanner`, `scanner@${TAG}.test`) });
     const page = await ctx.newPage();
     await page.goto("/dashboard/notifications");
-    await expect(page.getByText("WhatsApp messages are visible to managers and owners.")).toBeVisible({
-      timeout: 60_000,
-    });
+    await expectStreamed(page, "WhatsApp messages are visible to managers and owners.");
     await expect(page.getByRole("table")).toHaveCount(0);
     await ctx.close();
   });
@@ -400,9 +396,9 @@ test.describe("organiser", () => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1280, height: 1000 });
     await page.goto("/dashboard/settings");
+    await expectStreamed(page, /This number replied STOP on 05\/12\/2026, 06:42 PM IST/);
     const box = page.getByLabel("Your WhatsApp number");
-    await expect(box).toHaveValue("+919000000999", { timeout: 60_000 });
-    await expect(page.getByText(/This number replied STOP on 05\/12\/2026, 06:42 PM IST/)).toBeVisible();
+    await expect(box).toHaveValue("+919000000999");
     await box.scrollIntoViewIfNeeded();
     await shot(page, "09-settings-paused");
 
@@ -485,7 +481,7 @@ test.describe("organiser, after the checkout", () => {
     test.skip(!orders.checkout, "the checkout test did not run");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/dashboard/orders/${orders.checkout}`);
-    await expect(page.getByText(/Asked for at checkout/)).toBeVisible({ timeout: 60_000 });
+    await expectStreamed(page, /Asked for at checkout/);
     await shot(page, "14-order-page-from-checkout-mobile");
     if (sendingOn) {
       await expect

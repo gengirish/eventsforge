@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { expect, request as playwrightRequest, test } from "@playwright/test";
-import { db, disconnect, hasDatabase, identity, purge, seedAdmin, seedOrg } from "./helpers";
+import { db, disconnect, expectStreamed, hasDatabase, identity, purge, seedAdmin, seedOrg } from "./helpers";
 
 /**
  * Registration `FILE` answers, over the transport.
@@ -940,10 +940,10 @@ test("the order page links an attachment through the signed route and never prin
   await page.setExtraHTTPHeaders({ ...identity(managerId), "x-forwarded-for": BUCKET_IP });
   await page.goto(`/dashboard/orders/${answered.orderId}`);
 
-  // `getByText`, not `getByRole("heading")`: every card on this page titles itself with
-  // `CardTitle`, which renders a `<div>` — so a role-based locator here asserts a fact about
-  // shadcn's markup rather than about the card being on the page.
-  await expect(page.getByText("Registration answers")).toBeVisible();
+  // Text, not `getByRole("heading")`: every card on this page titles itself with `CardTitle`,
+  // which renders a `<div>` — so a role-based locator here asserts a fact about shadcn's markup
+  // rather than about the card being on the page.
+  await expectStreamed(page, "Registration answers");
 
   // The order-level attachment: a link the organizer can click, named with the attendee's own
   // filename rather than an opaque id.

@@ -247,7 +247,9 @@ function countLine(page: Page) {
 
 /** References visible in the rendered table, in document order. */
 async function referencesOn(page: Page): Promise<string[]> {
-  const text = await page.locator("table").innerText();
+  // Scoped to <main>: right after a navigation the streamed table briefly exists twice, a hidden
+  // staging copy outside <main> and the revealed one inside (see expectStreamed in helpers.ts).
+  const text = await page.getByRole("main").locator("table").innerText();
   return text
     .split(/\s+/)
     .filter((word) => word.startsWith(TAG.toUpperCase()));

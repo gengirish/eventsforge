@@ -1,5 +1,5 @@
 import { expect, test, request as playwrightRequest, type APIRequestContext, type Page } from "@playwright/test";
-import { db, disconnect, hasDatabase, identity, purge, seedOrg } from "./helpers";
+import { db, disconnect, expectStreamed, hasDatabase, identity, purge, seedOrg } from "./helpers";
 
 /**
  * The order detail screen after a mutation (QA P1-3 and P2-4).
@@ -163,9 +163,7 @@ async function delayRefreshes(page: Page, ms: number): Promise<{ count: () => nu
 async function openOrder(page: Page, orderId: string): Promise<void> {
   await page.setExtraHTTPHeaders(identity(ownerId));
   await page.goto(`/dashboard/orders/${orderId}`);
-  await expect(page.getByText("UPI payment verification", { exact: true })).toBeVisible({
-    timeout: 60_000,
-  });
+  await expectStreamed(page, "UPI payment verification", { exact: true });
 }
 
 test("verify with a note updates the whole screen with no reload, even while the refresh is slow", async ({
@@ -214,6 +212,7 @@ test("verify with a note updates the whole screen with no reload, even while the
 
   // Persisted: a reload shows the same line, from the table.
   await page.reload();
+  await expectStreamed(page, "UPI payment verification", { exact: true, timeout: 30_000 });
   await expect(page.getByTestId("upi-verification-entry")).toHaveCount(1);
   await expect(page.getByTestId("upi-verification-entry")).toContainText("Matched HDFC statement 06/12");
 
@@ -250,9 +249,7 @@ test("reject with a note shows a Rejected line, and the history survives a reloa
 
   // After a reload `upiUtr` is NULL — the panel used to vanish with the history inside it.
   await page.reload();
-  await expect(page.getByText("UPI payment verification", { exact: true })).toBeVisible({
-    timeout: 30_000,
-  });
+  await expectStreamed(page, "UPI payment verification", { exact: true, timeout: 30_000 });
   await expect(page.getByTestId("upi-verification-entry")).toHaveCount(1);
   await expect(page.getByTestId("upi-verification-entry")).toContainText("Amount did not match");
   await expect(page.getByTestId("upi-verify")).toHaveCount(0);
@@ -263,7 +260,8 @@ test("setting a door PIN clears 'No PIN set' without a reload, even while the re
 }) => {
   await page.setExtraHTTPHeaders(identity(ownerId));
   await page.goto(`/dashboard/events/${eventId}`);
-  await expect(page.getByTestId("pin-state")).toContainText("No PIN set", { timeout: 60_000 });
+  await expectStreamed(page, { testId: "pin-state" });
+  await expect(page.getByTestId("pin-state")).toContainText("No PIN set");
 
   const refreshes = await delayRefreshes(page, REFRESH_DELAY_MS);
   await page.getByLabel("Set a PIN").fill("482913");

@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /**
  * Shared e2e fixtures.
@@ -454,4 +455,37 @@ export function signQr(ticketId: string, secret = ticketSigningSecret()): string
 
 export function ticketSigningSecret(): string {
   return process.env.TICKET_SIGNING_SECRET || "e2e_ticket_signing_secret";
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Server-streamed pages
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Wait for a server-streamed dashboard page to have exactly one rendering of `text`, inside
+ * `<main>`.
+ *
+ * Right after `page.goto()` / `page.reload()` of a page behind a `loading.tsx` boundary, the
+ * streamed content briefly exists twice: a hidden copy outside `<main>` while React stages it,
+ * and the revealed copy inside. `getByRole` ignores the hidden one; `getByText`, `getByTestId`
+ * and `getByLabel` do not, so a bare `page.getByText(...)` assertion polled during that window
+ * fails with "strict mode violation: resolved to 2 elements" — and passes on retry. CI on
+ * 2026-12-10 lost six order-page specs to exactly that.
+ *
+ * Call this once after navigating, with text (or a test id) the page is known to render. Waiting for the count
+ * to settle at one (not just for visibility) is what makes every later page-wide locator safe,
+ * including ones that never mention `main`.
+ */
+export async function expectStreamed(
+  page: Page,
+  target: string | RegExp | { testId: string },
+  opts: { exact?: boolean; timeout?: number } = {}
+): Promise<void> {
+  const { exact, timeout = 60_000 } = opts;
+  const find = (root: Page | Locator): Locator =>
+    typeof target === "object" && "testId" in target
+      ? root.getByTestId(target.testId)
+      : root.getByText(target, { exact });
+  await expect(find(page.getByRole("main"))).toBeVisible({ timeout });
+  await expect(find(page)).toHaveCount(1, { timeout });
 }
