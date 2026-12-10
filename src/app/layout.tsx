@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { JetBrains_Mono, Plus_Jakarta_Sans, Source_Sans_3 } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import { PwaRegister } from "@/components/pwa-register";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -22,27 +22,87 @@ import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE } from "@/lib/constants";
  *
  * `display: "swap"` on all three: a blocked first paint is a worse failure than a font swap on
  * the mid-range Android most of this traffic arrives on.
+ *
+ * **Self-hosted, not `next/font/google`** (2026-12-07). The files are Google's own `latin` and
+ * `latin-ext` subsets, committed under `./fonts/` (README there). Fetching them at build time
+ * made every build and every `next dev` depend on fonts.googleapis.com, and on 2026-12-07 that
+ * response changed shape: Turbopack 16.1 failed to resolve the new `fonts.gstatic.com/l/font?kit=`
+ * URLs ("next/font/google queries have exactly one entry"), every page 500'd under `next dev`,
+ * and both CI e2e jobs went red on a commit that had passed the day before.
+ *
+ * **Each family is two faces, and the second one is what carries `₹`.** Neither Jakarta's nor
+ * Source Sans's `latin` subset has U+20B9; their `latin-ext` subset does. So each family is a
+ * `latin` face plus a `latin-ext` face, each restricted by `unicode-range` exactly as Google's
+ * stylesheet restricted them — the browser downloads the second only when a page contains one
+ * of its characters. globals.css lists them in that order. Two rules hold the order together:
+ *
+ * - The `latin` face sets `adjustFontFallback: false`. The metric-adjusted Arial fallback is a
+ *   `local()` face with no `unicode-range`, and in a plain Chromium page a stack of
+ *   latin → fallback → latin-ext draws `₹` in that Arial, not in `latin-ext`. (In this app the
+ *   same misordering happened to still render the right glyph on 2026-12-07; nobody worked out
+ *   why, so do not rely on it.) The fallback rides on the `latin-ext` face instead, last in the
+ *   list, where it still does its job of holding layout steady while the real font loads.
+ * - Only `latin` is preloaded — the same as `subsets: ["latin"]` did.
+ *
+ * Cyrillic, Greek and Vietnamese subsets are not vendored; those scripts render in the system
+ * font, as `₹` already does in JetBrains Mono (which has no glyph for it upstream).
  */
-const jakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["700", "800"],
+// next/font/local options must be written as literals (the compiler reads them before any code
+// runs), hence the repeated unicode ranges. They are copied from Google's css2 response.
+const jakarta = localFont({
+  src: "./fonts/PlusJakartaSans-latin.woff2",
+  weight: "700 800",
   variable: "--font-jakarta",
   display: "swap",
+  adjustFontFallback: false,
+  declarations: [{ prop: "unicode-range", value: "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD" }],
+});
+const jakartaExt = localFont({
+  src: "./fonts/PlusJakartaSans-latin-ext.woff2",
+  weight: "700 800",
+  variable: "--font-jakarta-ext",
+  display: "swap",
+  preload: false,
+  declarations: [{ prop: "unicode-range", value: "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF" }],
 });
 
-const sourceSans = Source_Sans_3({
-  subsets: ["latin"],
-  weight: ["400", "600", "700"],
+const sourceSans = localFont({
+  src: "./fonts/SourceSans3-latin.woff2",
+  weight: "400 700",
   variable: "--font-source-sans",
   display: "swap",
+  adjustFontFallback: false,
+  declarations: [{ prop: "unicode-range", value: "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD" }],
+});
+const sourceSansExt = localFont({
+  src: "./fonts/SourceSans3-latin-ext.woff2",
+  weight: "400 700",
+  variable: "--font-source-sans-ext",
+  display: "swap",
+  preload: false,
+  declarations: [{ prop: "unicode-range", value: "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF" }],
 });
 
-const jetbrains = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["500", "700"],
+const jetbrains = localFont({
+  src: "./fonts/JetBrainsMono-latin.woff2",
+  weight: "500 700",
   variable: "--font-jetbrains",
   display: "swap",
+  adjustFontFallback: false,
+  declarations: [{ prop: "unicode-range", value: "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD" }],
 });
+const jetbrainsExt = localFont({
+  src: "./fonts/JetBrainsMono-latin-ext.woff2",
+  weight: "500 700",
+  variable: "--font-jetbrains-ext",
+  display: "swap",
+  preload: false,
+  declarations: [{ prop: "unicode-range", value: "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF" }],
+});
+
+const FONT_VARIABLES = [jakarta, jakartaExt, sourceSans, sourceSansExt, jetbrains, jetbrainsExt]
+  .map((font) => font.variable)
+  .join(" ");
 
 /**
  * `themeColor` and `viewportFit` belong in the viewport export, not metadata — Next warns and
@@ -111,7 +171,7 @@ export default function RootLayout({
     // only, one level deep — mismatches anywhere below are still reported.
     <html
       lang="en"
-      className={`${jakarta.variable} ${sourceSans.variable} ${jetbrains.variable}`}
+      className={FONT_VARIABLES}
       suppressHydrationWarning
     >
       <body>
