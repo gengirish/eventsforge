@@ -56,7 +56,7 @@ under `src/`:
 | Public + dashboard UI | `/`, `/e/[slug]`, `/o/[orgSlug]`, `/dashboard/*` |
 | Event composer | `/dashboard/events/new`, `event-composer.tsx`, `composer-parts.tsx`, `use-map-pin.ts` |
 | Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
-| Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
+| Discovery metadata | `src/app/sitemap.ts` + `src/lib/sitemap-entries.ts` (listed `/e/*` and `/o/*` from the DB, hourly, falls back to static on an outage), `src/app/robots.ts`, `/llms.txt` (`src/lib/llms-txt.ts`, generated from the help registry — help-content rules apply), JSON-LD in `src/components/public/jsonld.ts` (`Event`, `TechArticle`, `BreadcrumbList`, site `Organization`/`WebSite` on `/`, organizer `Organization` on `/o/[orgSlug]` — never invent `sameAs` or a `SearchAction`) |
 | Organization plans | `Organization.plan` (`OrgPlan`), `Organization.planOverrides`, `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/{plan,limits}`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
 | Unlisted events | `Event.hiddenFromPublic` — off `/` and `/o/[orgSlug]`, `noindex` on `/e/[slug]`, **still sells by link**; `listing-toggle.tsx` |
 | Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |

@@ -45,7 +45,7 @@ export function buildLlmsTxt(siteUrl: string): string {
   lines.push(
     "## Key pages",
     "",
-    link("EventsForge home", `${base}/`, "Browse upcoming public events and see what the platform offers."),
+    link("EventsForge home", `${base}/`, "What EventsForge does for organizers, and any public events currently on sale."),
     link("Help centre", `${base}${HELP_ROOT}`, "Guides for organizers, attendees and door staff."),
     ""
   );
