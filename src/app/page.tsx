@@ -18,10 +18,10 @@ import { helpSectionHref } from "@/lib/help/links";
  * **Organizer-first (2026-12 redesign).** The buyer of this product is an organizer, so the page
  * sells to one. It no longer advertises a consumer marketplace — the city list and its promise
  * of city/category browsing are gone until `/[city]` exists. Events on sale appear only when
- * there are some.
+ * there are some, and when there are, they come first (2026-12-09).
  *
- * **Minimal (2026-12-08).** Five blocks and nothing else: hero (with the product shown and the
- * price in one line), what it does, trust, events on sale, closing CTA. One section layout
+ * **Minimal (2026-12-08).** Five blocks and nothing else: events on sale (when any), hero (with
+ * the product shown and the price in one line), what it does, trust, closing CTA. One section layout
  * (`SplitSection`), no cards, no glows; whitespace separates sections and hairlines separate
  * rows. The event-type band and the three-step box were cut: the hero names the event types
  * and the closing CTA states the steps.
@@ -60,6 +60,24 @@ export default async function Home() {
   return (
     <PublicShell quietCta>
       <div className="space-y-16 sm:space-y-24">
+        {/*
+          Live events first (2026-12-09): what is on sale now is the first thing on the page,
+          above the organizer pitch.
+
+          Rendered only when something is actually on sale. An empty marketplace grid, or a
+          "0 on sale now" counter, tells a first-time organizer nobody uses this. With nothing
+          on sale the hero is the top of the page again. The empty state still lives in
+          `EventFeed` for the surfaces that need it; the homepage simply never reaches it.
+        */}
+        {events.length > 0 ? (
+          <section aria-labelledby="upcoming" className="space-y-6">
+            <h2 id="upcoming" className="text-[clamp(1.5rem,3vw,1.875rem)] leading-tight tracking-[-0.02em]">
+              On sale now
+            </h2>
+            <EventFeed events={events} />
+          </section>
+        ) : null}
+
         {/*
           The hero is asymmetric on purpose. A centred headline over two side-by-side CTAs is
           the single most recognisable "an AI made this" layout. The measure is capped at ~14ch
@@ -110,21 +128,6 @@ export default async function Home() {
         <Outcomes />
 
         <Trust />
-
-        {/*
-          Rendered only when something is actually on sale. An empty marketplace grid, or a
-          "0 on sale now" counter, tells a first-time organizer nobody uses this. The empty
-          state still lives in `EventFeed` for the surfaces that need it; the homepage simply
-          never reaches it.
-        */}
-        {events.length > 0 ? (
-          <section aria-labelledby="upcoming" className="space-y-6">
-            <h2 id="upcoming" className="text-[clamp(1.5rem,3vw,1.875rem)] leading-tight tracking-[-0.02em]">
-              On sale now
-            </h2>
-            <EventFeed events={events} />
-          </section>
-        ) : null}
 
         {/* Closing CTA. One job: convert an organizer who read to the bottom. A hairline and
             whitespace, not a lit card: the primary button is the page's lit surface. */}
