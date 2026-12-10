@@ -432,7 +432,16 @@ export const HOME_PRICING = {
  * honest because the Free plan exists and charges nothing (HOME_PRICING states its limits).
  * Always `/sign-up`: the person clicking has no account yet.
  */
-export const PRIMARY_CTA = { label: "Create your event, free", href: "/sign-up" } as const;
+/**
+ * `shortLabel` is the phone header's form only (below `sm`): the header also carries the
+ * wordmark, "Sign in" and the theme toggle, and the full label wraps it onto two lines at
+ * 360-390px. Every other placement uses `label`.
+ */
+export const PRIMARY_CTA = {
+  label: "Create your event, free",
+  shortLabel: "Create event",
+  href: "/sign-up",
+} as const;
 
 /**
  * Event-type cards. Every field is a real builder field: `type` is a Prisma `FieldType`, and a
