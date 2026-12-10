@@ -211,6 +211,9 @@ function eventRow(over: { startsAt: Date; endsAt: Date; paymentMode: "UPI_VPA" |
       platformFeeBps: 0,
       platformFeeFlatPaise: 0,
       feeBearer: "BUYER",
+      // Stated, so pricing never reaches for a PlatformSetting row this mock does not have.
+      ticketGstBps: 0,
+      feeGstBps: 0,
       collectionVpa: "organizer@okhdfcbank",
     },
     ticketTypes: [{ id: "tt_general", name: "General", pricePaise: 50_000, archivedAt: null }],

@@ -4,9 +4,6 @@ import { Prisma, type EventStatus, type PaymentMode } from "@prisma/client";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
-  GATEWAY_RETIRED_CODE,
-  GATEWAY_RETIRED_MESSAGE,
-  GATEWAY_RETIRED_PUBLISH_MESSAGE,
   UNPUBLISH_HAS_TICKETS_CODE,
   unpublishHasTicketsMessage,
   eventUpdateSchema,
@@ -18,7 +15,7 @@ import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
 import { planLimitResponse } from "@/app/api/_plan";
-import { checkPublish, loadOrgPlan, paymentModeRefusal } from "@/lib/plans";
+import { checkPublish, loadOrgLimits, paymentModeRefusal } from "@/lib/plans";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
 import { describeScheduleEdit } from "@/lib/notification-templates";
 import {
@@ -124,28 +121,6 @@ export const PATCH = withApiErrors(
     // being changed, since a caller can flip `paymentMode` and `status` in the same request.
     const nextPaymentMode: PaymentMode = input.paymentMode ?? current.paymentMode;
 
-    // GATEWAY is retired for new choices (2026-12-04). A straggler still on it sends
-    // `paymentMode: "GATEWAY"` unchanged with every edit, which is accepted; switching ONTO it is
-    // refused. An already-PUBLISHED straggler stays published and keeps selling.
-    if (input.paymentMode === "GATEWAY" && current.paymentMode !== "GATEWAY") {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
-        { status: 409 }
-      );
-    }
-    // Publishing (not already published) onto the retired rail is refused; the organizer must
-    // choose a live rail first. Checked before the tier/VPA checks so the message is the real cause.
-    if (
-      nextStatus === "PUBLISHED" &&
-      current.status !== "PUBLISHED" &&
-      nextPaymentMode === "GATEWAY"
-    ) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_PUBLISH_MESSAGE },
-        { status: 409 }
-      );
-    }
-
     // Unpublishing removes /e/[slug] (the public loader serves only PUBLISHED/COMPLETED) while
     // every ticket stays valid, so an event with holders needs an explicit acknowledgement.
     // The count is a read before the write and can race a concurrent sale; the loss is an
@@ -187,7 +162,7 @@ export const PATCH = withApiErrors(
     // it echoes the value back unchanged with every edit, and that stays accepted. Publishing
     // checks every limit at once, since it is the moment a draft becomes reachable by buyers.
     if (input.paymentMode !== undefined && input.paymentMode !== current.paymentMode) {
-      const refusal = paymentModeRefusal(await loadOrgPlan(session.orgId), input.paymentMode);
+      const refusal = paymentModeRefusal(await loadOrgLimits(session.orgId), input.paymentMode);
       if (refusal) return planLimitResponse(refusal);
     }
     if (nextStatus === "PUBLISHED" && current.status !== "PUBLISHED") {
@@ -209,9 +184,9 @@ export const PATCH = withApiErrors(
     // CHECK short of a trigger, and a DRAFT event is allowed to have no VPA yet.
     //
     // Checked whenever the event WILL BE live on UPI after this PATCH: publishing one, or moving
-    // an already-PUBLISHED one onto UPI. The second case used to be unchecked, and it is exactly
-    // what a gateway straggler's organizer is told to do (2026-12-04, GATEWAY_RETIRED) — so a
-    // live page could be switched onto a rail that refuses every paid cart.
+    // an already-PUBLISHED one onto UPI. The second case used to be unchecked (found while the
+    // gateway was retired, 2026-12-04 to 2026-12-06), so a live page could be switched onto a
+    // rail that refuses every paid cart.
     const enteringUpiRail =
       nextPaymentMode === "UPI_VPA" &&
       (nextStatus ?? current.status) === "PUBLISHED" &&

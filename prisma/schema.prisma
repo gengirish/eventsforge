@@ -304,6 +304,23 @@ model Organization {
   /// column is handed straight to a provider as a recipient.
   notificationPhone String?
 
+  /// The organizer's own WhatsApp switch: does this organization send WhatsApp messages at all
+  /// (attendee tickets, reminders, event changes, and its own new-booking alerts). Set by an OWNER
+  /// through `PUT /api/org`. **Off by default** — WhatsApp is opt-in per organization (owner's
+  /// decision, 2026-12-09), including for every org that existed when the switch shipped.
+  ///
+  /// One of four gates, all of which must be open (`resolveWhatsAppSwitch()` in
+  /// src/lib/whatsapp-switch.ts is the one definition): the deployment's
+  /// `WHATSAPP_NOTIFICATIONS_ENABLED`, `PlatformSetting.whatsappEnabled`, this column, and
+  /// `whatsappBlocked` below.
+  whatsappEnabled Boolean @default(false)
+
+  /// The platform operator's block on this organization's WhatsApp, set through
+  /// `POST /api/admin/whatsapp` and logged in `OperatorAction`. **A separate column from
+  /// `whatsappEnabled`, never the same one with two writers**: if the operator wrote the owner's
+  /// switch, the owner could simply turn it back on. `PUT /api/org` refuses this field outright.
+  whatsappBlocked Boolean @default(false)
+
   /// The organizer's accent colour, as `#rrggbb`. Rendered on the public event page, the org page,
   /// the wallet page and the ticket email.
   ///
@@ -319,11 +336,16 @@ model Organization {
   /// bearing for readability and user input must not be able to undo them.
   brandColor String?
 
-  // Take rate. Snapshotted onto each Order so historical fees stay reproducible
-  // even after these change.
+  // Take rate on the GATEWAY rail — the only rail that collects one (`computeOrderMoney()`).
+  // Snapshotted onto each Order so historical fees stay reproducible even after these change.
   //
-  // 300 bps + 300 paise = 3% + ₹3 per paid ticket. This is what the fee arithmetic in
-  // src/lib/checkout.ts and its unit tests were written against.
+  // **An org-level OVERRIDE of `PlatformSetting`, set by the platform operator only.** NULL
+  // (the default, and every org that sat on the old 300/300 default when migration
+  // 20261207120000_platform_fee_settings ran) means "use the platform rate".
+  // `resolveGatewayFee()` in src/lib/platform-fees.ts is the one definition of the effective
+  // rate. Both columns are set or cleared together (CHECK Organization_fee_override_complete),
+  // and neither is writable through `PUT /api/org`: an OWNER setting their own take rate is a
+  // self-granted discount. The operator uses `POST /api/admin/fees`.
   //
   // The launch promotion (2026-08-03 → 2026-08-27) set both to 0; migration
   // 20260827090000_restore_platform_fee ended it. It was restored a week ahead of the
@@ -335,9 +357,18 @@ model Organization {
   // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md is explicit that a
   // historical fee is never recomputed from current settings — an organizer disputing an
   // old invoice must get the number they were actually charged.
-  platformFeeBps       Int       @default(300) // 3.00%
-  platformFeeFlatPaise Int       @default(300) // ₹3 per paid ticket
+  platformFeeBps       Int? // NULL = PlatformSetting.gatewayFeeBps
+  platformFeeFlatPaise Int? // NULL = PlatformSetting.gatewayFeeFlatPaise
   feeBearer            FeeBearer @default(BUYER)
+
+  // GST OVERRIDES of `PlatformSetting.ticketGstBps` / `feeGstBps`, set by the platform operator
+  // only (`POST /api/admin/gst`). Each column is independent: NULL inherits that one platform
+  // rate, so an org exempt from ticket GST (not GST-registered) still follows any later change to
+  // the platform's GST on the fee. `resolveGstRates()` in src/lib/platform-gst.ts is the one
+  // definition of the effective rates. Bounded 0..4000 bps in SQL and Zod. Not writable through
+  // `PUT /api/org` (403 `GST_OPERATOR_ONLY`). New orders only; every order snapshots its rates.
+  ticketGstBps Int? // NULL = PlatformSetting.ticketGstBps
+  feeGstBps    Int? // NULL = PlatformSetting.feeGstBps
 
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.
   //
@@ -399,6 +430,16 @@ model Organization {
   plan          OrgPlan   @default(FREE)
   /// When the operator last changed `plan`. NULL means never changed since creation.
   planUpdatedAt DateTime? @db.Timestamptz(3)
+  /// Per-organization OVERRIDES of the plan's limits, set by the platform operator only
+  /// (`POST /api/admin/orgs/limits`, behind ADMIN_SECRET — never OWNER, which would be a
+  /// self-granted upgrade). A sparse JSON object, `Partial<PlanLimits>`: an absent key inherits
+  /// the plan, a present key wins, and `null` on a numeric limit means unlimited. NULL column =
+  /// no overrides. `resolveOrgLimits()` in src/lib/plan-limits.ts is the one reader; it ignores a
+  /// value that does not parse rather than widening access. CHECK
+  /// Organization_plan_overrides_object keeps it an object.
+  planOverrides          Json?
+  /// When the operator last changed `planOverrides`. NULL means never.
+  planOverridesUpdatedAt DateTime? @db.Timestamptz(3)
 
   verified  Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
@@ -424,7 +465,69 @@ model Organization {
   /// Slugs this org used to have. `/o/<old>` answers a permanent redirect to the current slug.
   slugHistory OrgSlugHistory[]
 
+  /// What the platform operator changed about this org (plan, limits, fee, settlements).
+  operatorActions OperatorAction[]
+
   @@index([slug])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Operator change log
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Who changed something only the platform operator may change.
+enum OperatorActorKind {
+  /// A signed-in Clerk user on the `OPERATOR_CLERK_USER_IDS` allowlist — the /admin console.
+  CLERK
+  /// A caller holding the shared `ADMIN_SECRET` (curl). Anonymous by construction.
+  ADMIN_SECRET
+}
+
+enum OperatorActionKind {
+  PLAN_SET
+  LIMITS_SET
+  ORG_FEE_SET
+  PLATFORM_FEE_SET
+  SETTLEMENT_CUT
+  SETTLEMENT_PAID
+  WHATSAPP_PLATFORM_SET
+  WHATSAPP_ORG_BLOCK_SET
+  PLATFORM_GST_SET
+  ORG_GST_SET
+}
+
+/// Append-only record of every operator write: who, when, what it was before and after, and why.
+/// Written by `recordOperatorAction()` (src/lib/operators.ts) — in the same transaction as the
+/// change for plan, limits and fees; just after the commit for settlements, whose transactions are
+/// load-bearing and are not widened for a log row. A write that changed nothing writes no row.
+///
+/// Not tenant data: no organizer reads it. `orgId` is SET NULL on org deletion and `orgSlug` is a
+/// snapshot, so the history of a deleted org still says which org it was. Platform-scope actions
+/// (`PLATFORM_FEE_SET`) have no org.
+model OperatorAction {
+  id   String             @id @default(cuid())
+  kind OperatorActionKind
+
+  actorKind  OperatorActorKind
+  /// The Clerk user id for CLERK; NULL for ADMIN_SECRET (CHECK OperatorAction_actor_complete).
+  actorId    String?
+  /// The operator's email when the change was made, for display. Never used to authorize.
+  actorLabel String?
+
+  orgId   String?
+  org     Organization? @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  orgSlug String?
+
+  /// Required from the console; optional over curl, which predates it.
+  reason String?
+  before Json?
+  after  Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([orgId, createdAt(sort: Desc)])
+  @@index([kind, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
 }
 
 /// A slug an organization has retired, so links to `/o/<old>` keep working after a rename
@@ -846,6 +949,22 @@ model Order {
   // Fee settings as they were at order time — never recompute from current org config.
   feeBearerSnapshot      FeeBearer @default(BUYER)
   platformFeeBpsSnapshot Int       @default(0)
+
+  /// GST, added on top of the price (owner's decision, 2026-12-09). Two separate taxes:
+  ///
+  ///   ticketGstPaise  GST on the ticket value (subtotal - discount). The ORGANIZER's tax: always
+  ///                   inside `totalPaise`, on every rail, passed through to the organizer in
+  ///                   settlement and refunded pro rata with each ticket.
+  ///   feeGstPaise     GST on `platformFeePaise`. IntelliForge's tax: follows the fee bearer
+  ///                   exactly like the fee (inside `totalPaise` under BUYER, deducted from the
+  ///                   organizer's net under ORGANIZER) and is returned with the fee on a refund.
+  ///
+  /// The bps snapshots mean "what this order was actually charged" (0 where nothing was), like
+  /// `platformFeeBpsSnapshot`. Default 0 is the backfill for orders written before GST existed.
+  ticketGstPaise       Int @default(0)
+  ticketGstBpsSnapshot Int @default(0)
+  feeGstPaise          Int @default(0)
+  feeGstBpsSnapshot    Int @default(0)
 
   /// The rail this order was placed on, snapshotted from `Event.paymentMode` at order
   /// creation — the same discipline as `feeBearerSnapshot`, and for the same reason: an
@@ -1305,6 +1424,10 @@ model Settlement {
   grossPaise       Int
   platformFeePaise Int
   gatewayFeePaise  Int
+  /// GST on the platform fees of the claimed orders: deducted from the organizer's net beside
+  /// `platformFeePaise` (it is IntelliForge's tax). GST on tickets is not a column here — it is the
+  /// organizer's and is paid out to them inside `grossPaise`.
+  feeGstPaise      Int @default(0)
   refundedPaise    Int
 
   /// What was actually transferred, and **immutable once written** (PLAN-SETTLEMENT.md D3). A
@@ -1682,4 +1805,35 @@ model RazorpayConnection {
   lastIssueAt DateTime? @db.Timestamptz(3)
 
   @@index([accountId])
+}
+
+/// Platform-wide settings the operator controls. **Exactly one row, id = 'default'**
+/// (CHECK PlatformSetting_singleton), inserted by migration 20261207120000_platform_fee_settings.
+///
+/// `gatewayFee*` is the take rate on a GATEWAY order for every org whose own
+/// `Organization.platformFeeBps` / `platformFeeFlatPaise` are NULL. Written only through
+/// `POST /api/admin/fees` (`ADMIN_SECRET`), never by an organizer. A change affects new orders
+/// only: each order snapshots the rate it was priced at.
+///
+/// Bounds are CHECKed in SQL (0..2500 bps, 0..10000 paise), matching the Zod bounds, because the
+/// two columns multiply into every gateway order.
+model PlatformSetting {
+  id                  String   @id @default("default")
+  gatewayFeeBps       Int
+  gatewayFeeFlatPaise Int
+  /// The platform-wide WhatsApp switch, set by the operator from /admin (`POST /api/admin/whatsapp`
+  /// `{scope:"PLATFORM"}`), logged in `OperatorAction`. Off here stops every organization at the
+  /// next enqueue *and* the next dispatch, without a redeploy. The deployment's
+  /// `WHATSAPP_NOTIFICATIONS_ENABLED` is still the ceiling above it: this cannot turn on what the
+  /// environment has switched off. Migration default `true`, so shipping it changed nothing at the
+  /// platform level (production already had the env switch on).
+  whatsappEnabled     Boolean  @default(true)
+  /// Platform GST rates in basis points (1800 = 18%), set by the operator from /admin
+  /// (`POST /api/admin/gst`). `ticketGstBps` is charged on the ticket value of every order on
+  /// every rail; `feeGstBps` on the platform fee (so only where a fee exists). Organizations may
+  /// override either (`Organization.ticketGstBps` / `feeGstBps`). Migration default 0 for both, so
+  /// shipping GST moved no price: the operator turns it on. CHECK 0..4000.
+  ticketGstBps        Int      @default(0)
+  feeGstBps           Int      @default(0)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 }

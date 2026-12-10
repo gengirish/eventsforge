@@ -11,7 +11,7 @@ describe("splitPlatformFee", () => {
   it("re-derives the EF-2DNQ9S fee from the formula, then splits it", () => {
     const money = computeOrderMoney(
       [{ ticketTypeId: "t", unitPricePaise: 500, quantity: 5, tierNameSnapshot: "T" }],
-      { platformFeeBps: 200, platformFeeFlatPaise: 300, feeBearer: "BUYER", paymentMode: "GATEWAY" }
+      { platformFeeBps: 200, platformFeeFlatPaise: 300, feeBearer: "BUYER", paymentMode: "GATEWAY", ticketGstBps: 0, feeGstBps: 0 }
     );
     expect(money.platformFeePaise).toBe(1_550);
     expect(money.totalPaise).toBe(4_050);
@@ -31,7 +31,7 @@ describe("splitPlatformFee", () => {
         ] as const) {
           const money = computeOrderMoney(
             [{ ticketTypeId: "t", unitPricePaise: unit, quantity: qty, tierNameSnapshot: "T" }],
-            { platformFeeBps: bps, platformFeeFlatPaise: flat, feeBearer: "BUYER", paymentMode: "GATEWAY" },
+            { platformFeeBps: bps, platformFeeFlatPaise: flat, feeBearer: "BUYER", paymentMode: "GATEWAY", ticketGstBps: 0, feeGstBps: 0 },
             discount
           );
           const parts = splitPlatformFee({

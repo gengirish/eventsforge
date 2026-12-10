@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { UserButton } from "@clerk/nextjs";
 import { ClerkBoundary, clerkEnabled } from "@/components/clerk-boundary";
 import { loadDashboard } from "@/components/dashboard/data";
 import { DashboardNav } from "@/components/dashboard/nav";
 import { BootstrapForm } from "@/components/dashboard/bootstrap-form";
 import { ROLE_LABELS } from "@/components/dashboard/states";
+import { DashboardUnavailable } from "@/components/dashboard/dashboard-unavailable";
+import type { DashboardState } from "@/components/dashboard/data";
 import { Toaster } from "@/components/ui/sonner";
 
 /**
@@ -47,7 +49,22 @@ function Shell({ children }: { children: ReactNode }) {
 export default async function DashboardLayout({
   children,
 }: Readonly<{ children: ReactNode }>) {
-  const state = await loadDashboard();
+  let state: DashboardState;
+  try {
+    state = await loadDashboard();
+  } catch (err) {
+    // redirect() and notFound() are thrown signals; swallowing them would answer 200 on a page
+    // that was meant to bounce. Everything else is a failed read (database down, a deploy ahead
+    // of its migration): say so and offer a retry rather than failing the whole tree. The error
+    // is logged, never rendered — its message can carry the database host.
+    unstable_rethrow(err);
+    console.error("[dashboard] layout could not load the organization", err);
+    return (
+      <Shell>
+        <DashboardUnavailable />
+      </Shell>
+    );
+  }
 
   if (state.kind === "signed-out") {
     // A layout cannot see the requested pathname, so the round trip lands on /dashboard. The

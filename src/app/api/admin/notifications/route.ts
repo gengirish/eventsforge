@@ -1,12 +1,14 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiOk, requireAdminSecret, withApiErrors } from "@/lib/auth";
+import { apiError, apiOk, withApiErrors } from "@/lib/auth";
+import { requireOperator } from "@/lib/operators";
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { loadNotificationList, type NotificationListResult } from "@/lib/whatsapp-dashboard";
 import { notificationListQuerySchema } from "@/lib/validations";
 
 /**
  * GET /api/admin/notifications — WhatsApp notifications across every organization, for the
- * platform operator's triage. `ADMIN_SECRET`, JSON only; there is deliberately no UI.
+ * platform operator's triage. Operator only (`requireOperator`); the /admin console's WhatsApp tab
+ * reads it.
  *
  *   curl -H "Authorization: Bearer $ADMIN_SECRET" \
  *     'https://www.eventsforge.app/api/admin/notifications?state=FAILED&orgSlug=some-run-club'
@@ -24,7 +26,7 @@ import { notificationListQuerySchema } from "@/lib/validations";
  * select either.
  */
 export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  await requireOperator(req);
 
   if (!(await rateLimitAsync(`admin-notifications:${getClientIp(req)}`, 60, 60_000))) {
     return apiError("Too many requests", 429);

@@ -420,9 +420,10 @@ export function UpiVerifyPanel({
               <div className="space-y-3 text-[var(--ink)]">
                 <p>
                   This clears UTR <strong className="numeric">{order.upiUtr}</strong> from order{" "}
-                  {order.reference}. No ticket is issued and no money moves. The buyer will see
-                  that their reference was not accepted and can submit a corrected one from their
-                  checkout page.
+                  {order.reference}. No ticket is issued and no money moves. The buyer is not
+                  notified automatically; after rejecting, use &ldquo;Tell them it didn&apos;t
+                  match&rdquo; to message them on WhatsApp. They can then submit a corrected
+                  reference from their checkout page.
                 </p>
               </div>
             </DialogDescription>

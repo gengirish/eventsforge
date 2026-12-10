@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { ErrorPanel } from "@/components/dashboard/states";
 
@@ -32,9 +33,15 @@ export default function DashboardError({
             : "Try again in a moment."
         }
       />
-      <Button type="button" onClick={reset}>
-        Try again
-      </Button>
+      <div className="flex flex-wrap gap-3">
+        <Button type="button" onClick={reset}>
+          Retry
+        </Button>
+        {/* Leaves the dashboard: if the dashboard is what is failing, a link back into it is a loop. */}
+        <Button asChild variant="outline">
+          <Link href="/">Go to the home page</Link>
+        </Button>
+      </div>
     </div>
   );
 }

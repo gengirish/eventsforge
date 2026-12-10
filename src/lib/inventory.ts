@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { HOLD_TTL_MINUTES } from "@/lib/constants";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
+import { seatsAvailable } from "@/lib/seats";
 
 /**
  * Inventory. The only module in this codebase that writes `TicketType.quantityHeld` or
@@ -361,6 +362,12 @@ export type TierAvailability = {
   salesStartAt: Date | null;
   salesEndAt: Date | null;
   archivedAt: Date | null;
+  /**
+   * Whether the public event page lists this tier — not `hidden`, not `inviteOnly`, not archived,
+   * the same predicate as `src/components/public/data.ts`. A public surface must filter on this:
+   * a hidden tier is buyable by anyone holding its id, so publishing the id publishes the tier.
+   */
+  listed: boolean;
   /** Whether a hold could be taken on this tier right now. */
   onSale: boolean;
 };
@@ -679,7 +686,7 @@ export async function reapExpiredHolds(scope: ReapScope = {}): Promise<ReapResul
  * attempt and availability read on its event into a permanent 500 — for buyers of *other*
  * tiers, over data they never touched.
  */
-async function reapInline(scope: ReapScope): Promise<ReapResult> {
+export async function reapInline(scope: ReapScope): Promise<ReapResult> {
   try {
     return await reapExpiredHolds(scope);
   } catch (err) {
@@ -768,14 +775,12 @@ function toTierAvailability(
     salesEndAt: Date | null;
     archivedAt: Date | null;
     inviteOnly: boolean;
+    hidden: boolean;
   },
   now: Date,
   eventOpen: boolean
 ): TierAvailability {
-  const quantityAvailable = Math.max(
-    0,
-    tier.quantityTotal - tier.quantityHeld - tier.quantitySold
-  );
+  const quantityAvailable = seatsAvailable(tier);
   return {
     ticketTypeId: tier.id,
     eventId: tier.eventId,
@@ -790,6 +795,7 @@ function toTierAvailability(
     salesStartAt: tier.salesStartAt,
     salesEndAt: tier.salesEndAt,
     archivedAt: tier.archivedAt,
+    listed: !tier.hidden && !tier.inviteOnly && tier.archivedAt === null,
     onSale:
       eventOpen &&
       // `onSale` answers "may somebody buy this", and nobody may buy an invite tier — the
@@ -817,6 +823,7 @@ const TIER_FIELDS = {
   salesEndAt: true,
   archivedAt: true,
   inviteOnly: true,
+  hidden: true,
 } satisfies Prisma.TicketTypeSelect;
 
 /**
@@ -1098,6 +1105,10 @@ export async function takeHold(input: TakeHoldInput): Promise<TakeHoldResult> {
 
       for (const item of items) {
         // THE conditional UPDATE. BLUEPRINT.md §4.1, CLAUDE.md "Inventory".
+        //
+        // The counter predicate below is `seatsAvailable()` (`src/lib/seats.ts`) restated in SQL —
+        // it must stay SQL, because Postgres re-evaluating it against the committed row is the
+        // whole concurrency guard. `tests/unit/seats.test.ts` pins the two together.
         //
         // The counter predicate is the concurrency guard; the rest are the same policy rules
         // validated above, restated so no edit can slip between the read and this write. All

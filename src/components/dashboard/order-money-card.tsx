@@ -1,5 +1,6 @@
 import { PAYMENT_ESCALATION_PREFIX, organizerNetPaise, splitPlatformFee } from "@/lib/checkout";
 import { formatPaise } from "@/components/format";
+import { gstPercentText } from "@/lib/gst-rules";
 import type { OrderDetail } from "@/components/dashboard/data";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -106,10 +107,13 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
   const net = organizerNetPaise({
     totalPaise: order.totalPaise,
     platformFeePaise: order.platformFeePaise,
+    feeGstPaise: order.feeGstPaise,
     gatewayFeePaise: order.gatewayFeePaise,
     refundedPaise: order.refundedPaise,
     feeBearerSnapshot: order.feeBearerSnapshot,
   });
+  const ticketGstLabel = `GST on tickets (${gstPercentText(order.ticketGstBpsSnapshot)})`;
+  const feeGstLabel = `GST on platform fee (${gstPercentText(order.feeGstBpsSnapshot)})`;
 
   const ratePart = `${(order.platformFeeBpsSnapshot / 100).toFixed(2)}%`;
   /*
@@ -154,6 +158,13 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
               ) : (
                 <Line label={`Platform fee (${ratePart})`} paise={order.platformFeePaise} sign="+" />
               )
+            ) : null}
+            {buyerBears && order.feeGstPaise > 0 ? (
+              <Line label={feeGstLabel} paise={order.feeGstPaise} sign="+" />
+            ) : null}
+            {/* Ticket GST is always the buyer's, whoever bears the platform fee. */}
+            {order.ticketGstPaise > 0 ? (
+              <Line label={ticketGstLabel} paise={order.ticketGstPaise} sign="+" />
             ) : null}
             <Line
               label={received ? "Buyer paid" : order.status === "PENDING" ? "Buyer owes" : "Order total"}
@@ -226,6 +237,9 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
               {order.platformFeePaise > 0 ? (
                 <Line label="Platform fee" paise={order.platformFeePaise} sign="−" />
               ) : null}
+              {order.feeGstPaise > 0 ? (
+                <Line label="GST on platform fee" paise={order.feeGstPaise} sign="−" />
+              ) : null}
               {order.gatewayFeePaise > 0 ? (
                 <Line label="Razorpay fee" paise={order.gatewayFeePaise} sign="−" />
               ) : (
@@ -243,6 +257,13 @@ export function OrderMoneyCard({ order }: { order: OrderDetail }) {
                 <Line label="Refunded" paise={order.refundedPaise} sign="−" />
               ) : null}
               <Line label="Your net" paise={net} strong />
+              {order.ticketGstPaise > 0 ? (
+                /* Paid out with the ticket money, not deducted: remitting it is the organizer's. */
+                <p className="pt-2 text-xs text-[var(--ink-muted)]">
+                  Includes {formatPaise(order.ticketGstPaise)} GST collected on your tickets, which
+                  is yours to remit.
+                </p>
+              ) : null}
             </dl>
           )}
         </div>

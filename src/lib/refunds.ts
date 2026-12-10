@@ -7,6 +7,7 @@ import {
   type RefundStatus,
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { revalidateEventPageForOrder } from "@/lib/revalidate-event";
 import {
   releaseSoldSeats,
   VOID_BATCH_LIMIT,
@@ -642,6 +643,8 @@ type OrderRow = {
   totalPaise: number;
   refundedPaise: number;
   platformFeePaise: number;
+  /** GST on the platform fee. Travels with the fee: inside the total under BUYER, returned with it. */
+  feeGstPaise: number;
   feeBearerSnapshot: FeeBearer;
   razorpayPaymentId: string | null;
   /** The rail. Decides which credentials, if any, can return the money. */
@@ -671,8 +674,8 @@ type OrderSnapshot = {
 
 const ORDER_COLUMNS = Prisma.sql`
   "id", "orgId", "eventId", "reference", "status", "totalPaise", "refundedPaise",
-  "platformFeePaise", "feeBearerSnapshot", "razorpayPaymentId", "paymentModeSnapshot",
-  "razorpayAccountId"
+  "platformFeePaise", "feeGstPaise", "feeBearerSnapshot", "razorpayPaymentId",
+  "paymentModeSnapshot", "razorpayAccountId"
 `;
 
 /**
@@ -918,8 +921,13 @@ function buildQuote(snapshot: OrderSnapshot, request: RefundRequest): QuoteRefun
   // `total = net + platformFee` under BUYER bearing, `= net` under ORGANIZER). So the money
   // attributable to tickets is `totalPaise` minus whatever fee component is in it, and it is
   // derived from the stored columns — never recomputed from current `Organization` settings.
-  const feeInTotalPaise =
-    order.feeBearerSnapshot === "BUYER" ? Math.max(0, order.platformFeePaise) : 0;
+  //
+  // "The fee" here is the platform fee **plus its GST** (2026-12-09): the GST was charged because
+  // the fee was, so it comes back whenever the fee does, and `feePortionPaise` carries both. GST
+  // on *tickets* is not part of it — it stays in `ticketBasePaise` and is allocated across the
+  // tickets pro rata, so a refunded ticket returns its own share of the ticket GST.
+  const platformChargePaise = Math.max(0, order.platformFeePaise) + Math.max(0, order.feeGstPaise);
+  const feeInTotalPaise = order.feeBearerSnapshot === "BUYER" ? platformChargePaise : 0;
   const ticketBasePaise = Math.max(0, order.totalPaise - feeInTotalPaise);
   const allocation = allocateAcrossTickets(tickets, tiers, ticketBasePaise);
 
@@ -1039,13 +1047,13 @@ function buildQuote(snapshot: OrderSnapshot, request: RefundRequest): QuoteRefun
       resultingOrderStatus,
       isFullRefund: resultingOrderStatus === "REFUNDED",
       fee: {
-        chargedPaise: order.platformFeePaise,
+        chargedPaise: platformChargePaise,
         bearer: order.feeBearerSnapshot,
         alreadyReturnedPaise: Math.max(0, snapshot.feeAlreadyReturnedPaise),
         returningPaise: feePortionPaise,
         retainedAfterPaise: Math.max(
           0,
-          order.platformFeePaise -
+          platformChargePaise -
             Math.max(0, snapshot.feeAlreadyReturnedPaise) -
             feePortionPaise
         ),
@@ -1154,7 +1162,7 @@ export async function voidAndQueueRefund(
   const liveAccountId = await liveConnectedAccountId(input.orgId);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    const queued = await prisma.$transaction(async (tx) => {
       // 1 + 2. Locked read. Everything the decision needs, before any lock that a buyer waits on.
       const snapshot = await loadSnapshot(tx, input.orderId, input.orgId, true);
       if (!snapshot) throw new RefundRollback("ORDER_NOT_FOUND");
@@ -1274,6 +1282,12 @@ export async function voidAndQueueRefund(
         order: { refundedPaise: bumped[0].refundedPaise, status: bumped[0].status },
       };
     }, REFUND_TX_OPTIONS);
+    // Committed. A void returns seats to sale, so the public page may be showing them as taken.
+    // After the transaction, never inside the tier lock; never throws.
+    if (queued.voided && queued.voided.voidedTicketIds.length > 0) {
+      await revalidateEventPageForOrder(input.orderId, { seatsReturned: true });
+    }
+    return queued;
   } catch (err) {
     const rolledBack = err instanceof RefundRollback;
     if (!rolledBack && !isRequestKeyConflict(err)) throw err;
@@ -2011,10 +2025,13 @@ export async function getOrderRefundSummary(
       totalPaise: true,
       refundedPaise: true,
       platformFeePaise: true,
+      feeGstPaise: true,
       feeBearerSnapshot: true,
     },
   });
   if (!order) return null;
+  // The fee and its GST, as one charge — the same definition `voidAndQueueRefund()` returns against.
+  const chargedPaise = order.platformFeePaise + order.feeGstPaise;
 
   const refunds = await prisma.refund.findMany({
     where: { orderId },
@@ -2030,11 +2047,11 @@ export async function getOrderRefundSummary(
     refundedPaise: order.refundedPaise,
     remainingPaise: Math.max(0, order.totalPaise - order.refundedPaise),
     fee: {
-      chargedPaise: order.platformFeePaise,
+      chargedPaise,
       bearer: order.feeBearerSnapshot,
       alreadyReturnedPaise,
       returningPaise: 0,
-      retainedAfterPaise: Math.max(0, order.platformFeePaise - alreadyReturnedPaise),
+      retainedAfterPaise: Math.max(0, chargedPaise - alreadyReturnedPaise),
     },
     refunds: refunds.map(toQueuedRefund),
   };

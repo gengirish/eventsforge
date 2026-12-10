@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import {
   db,
@@ -9,6 +10,7 @@ import {
   seedOrg,
   seedTicket,
   signQr,
+  ticketSigningSecret,
   type SeededTicket,
 } from "./helpers";
 
@@ -62,7 +64,8 @@ test.use({ extraHTTPHeaders: { "x-forwarded-for": "203.0.113.90" } });
  */
 let sharedToken = "";
 
-test.beforeAll(async ({ request }) => {
+test.beforeAll(async ({ request }, testInfo) => {
+  testInfo.setTimeout(180_000);
   loadEnvLocal();
   test.skip(!hasDatabase, "needs DATABASE_URL");
 
@@ -114,6 +117,21 @@ test.beforeAll(async ({ request }) => {
   expect(res.status(), "seeding the door PIN").toBe(200);
 
   sharedToken = await pinToken(request);
+
+  // Under `next dev` an uncompiled route answers Next's own HTML 404, which a status assertion
+  // reads as the handler's answer (CLAUDE.md, "A cold route answers 404 in HTML"). The delta
+  // check-in test reaches the check-in route before any other test here does, so warm it — and
+  // the delta — sequentially until each answers JSON.
+  for (const send of [
+    () => request.post(`/api/tickets/warm-up/checkin`, { data: {} }),
+    () => request.get(`/api/events/warm-up/manifest/delta?since=2026-01-01T00:00:00.000Z`),
+  ]) {
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const res = await send().catch(() => null);
+      if ((res?.headers()["content-type"] ?? "").includes("application/json")) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
 });
 
 test.afterAll(async () => {
@@ -130,9 +148,28 @@ async function pinToken(request: APIRequestContext, pin = PIN, event = eventId):
 
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
+/** The signing key's secret, resolved the way `getSigningKeys()` resolves its first entry. */
+function signingSecret(): string {
+  const value = ticketSigningSecret();
+  const first = value.includes(":") ? value.split(",")[0] : `v1:${value}`;
+  return first.slice(first.indexOf(":") + 1);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // PIN exchange
 // ─────────────────────────────────────────────────────────────────────────────
+
+test("a correct PIN returns the event's name, so the door can show which event it is on", async ({
+  request,
+}) => {
+  // docs/scanner/PROPOSAL-progress.md §B. A volunteer who typed the wrong event id must see the
+  // wrong name before admitting anybody.
+  const res = await request.post(`/api/scan/${eventId}/auth`, { data: { pin: PIN } });
+  expect(res.status()).toBe(200);
+  const data = (await res.json()).data;
+  expect(data.eventTitle).toBe("Door Event");
+  expect(Object.keys(data).sort()).toEqual(["eventTitle", "expiresAt", "token"]);
+});
 
 test("a wrong PIN is refused and mints no token", async ({ request }) => {
   const res = await request.post(`/api/scan/${eventId}/auth`, { data: { pin: "999999" } });
@@ -180,8 +217,60 @@ test("the manifest lists ISSUED tickets only, and its HMAC is a TRUNCATION of th
   expect(full.startsWith(entry.hmac), "manifest digest must prefix the QR digest").toBe(true);
   expect(entry.hmac).not.toBe(full);
 
-  // No PII beyond what a door needs.
-  expect(Object.keys(entry).sort()).toEqual(["code", "hmac", "id", "name", "tierName"]);
+  // No PII beyond what a door needs. `checkedInAt`/`checkedInBy` are admission state, and the
+  // attribution is the staff label the 409 already shows (PROPOSAL-progress §A).
+  expect(Object.keys(entry).sort()).toEqual(["checkedInAt", "checkedInBy", "code", "hmac", "id", "name", "tierName"]);
+  expect(entry).toMatchObject({ checkedInAt: null, checkedInBy: null });
+});
+
+test("the manifest carries check-in state, attributed exactly as the 409 attributes it", async ({ request }) => {
+  const res = await request.get(`/api/events/${eventId}/manifest`, { headers: bearer(sharedToken) });
+  const manifest = (await res.json()).data;
+  const entry = manifest.tickets.find((t: { id: string }) => t.id === alreadyIn.ticketId);
+  expect(entry).toMatchObject({ checkedInAt: "2026-08-08T14:12:00.000Z", checkedInBy: "gate-2" });
+
+  // The signature covers the new fields: recomputed over the body it matches, and a forged
+  // check-in time breaks it. Same key and same stable-order JSON as the route.
+  const { signature, ...unsigned } = manifest;
+  const sign = (body: unknown) =>
+    createHmac("sha256", signingSecret()).update(JSON.stringify(body), "utf8").digest("base64url");
+  expect(sign(unsigned)).toBe(signature);
+  const forged = structuredClone(unsigned);
+  forged.tickets.find((t: { id: string }) => t.id === alreadyIn.ticketId).checkedInAt = null;
+  expect(sign(forged)).not.toBe(signature);
+});
+
+test("the delta reports a check-in made on another scanner after the manifest was issued", async ({ request }) => {
+  const since = new Date(Date.now() - 1000).toISOString();
+  const latecomer = await seedTicket({
+    tag: TAG,
+    orgId,
+    eventId,
+    ticketTypeId: (await db().ticketType.findFirstOrThrow({ where: { eventId }, select: { id: true } })).id,
+    attendeeName: "Gita Latecomer",
+    suffix: "late-in",
+  });
+  // Through the real endpoint, so the label is the one the PIN token carries.
+  const otherGate = await request.post(`/api/scan/${eventId}/auth`, { data: { pin: PIN, label: "Gate 9" } });
+  const otherToken = (await otherGate.json()).data.token as string;
+  const checkin = await request.post(`/api/tickets/${latecomer.ticketId}/checkin`, {
+    headers: bearer(otherToken),
+    data: { eventId, qr: signQr(latecomer.ticketId) },
+  });
+  expect(checkin.status()).toBe(200);
+
+  const res = await request.get(`/api/events/${eventId}/manifest/delta?since=${encodeURIComponent(since)}`, {
+    headers: bearer(sharedToken),
+  });
+  expect(res.status()).toBe(200);
+  const delta = (await res.json()).data;
+  const row = delta.checkedIn.find((c: { ticketId: string }) => c.ticketId === latecomer.ticketId);
+  expect(row).toMatchObject({ by: "Gate 9" });
+  expect(Date.parse(row.checkedInAt)).toBeGreaterThan(Date.parse(since));
+  // An older check-in (before `since`) is not repeated.
+  expect(delta.checkedIn.map((c: { ticketId: string }) => c.ticketId)).not.toContain(alreadyIn.ticketId);
+  // And the latecomer arrives in `added` already carrying its state.
+  expect(delta.added.find((t: { id: string }) => t.id === latecomer.ticketId)).toMatchObject({ checkedInBy: "Gate 9" });
 });
 
 test("the delta reports a ticket refunded after the manifest was issued", async ({ request }) => {

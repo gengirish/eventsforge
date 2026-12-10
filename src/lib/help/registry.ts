@@ -156,9 +156,9 @@ export const HELP_ARTICLES = [
     id: "organizers/getting-paid-through-razorpay",
     section: "organizers",
     slug: "getting-paid-through-razorpay",
-    title: "The retired Razorpay gateway",
+    title: "Getting paid through IntelliForge Razorpay",
     description:
-      "How the retired IntelliForge Razorpay gateway worked, for events that sold through it before 04/12/2026.",
+      "How IntelliForge Razorpay works: automatic tickets, the platform fee, and how the money reaches you.",
     order: 6,
     updatedAt: "2026-12-04",
   },
@@ -374,17 +374,17 @@ export const HELP_ARTICLES = [
     description:
       "Pull the attendee list while you have signal. After that the scanner works with no connection and syncs when it returns.",
     order: 2,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-09",
   },
   {
     id: "door/entry-vs-food-mode",
     section: "door",
     slug: "entry-vs-food-mode",
-    title: "ENTRY mode and FOOD mode",
+    title: "Entry and Food coupon modes",
     description:
       "One scanner, two jobs: checking people in at a door, and collecting meal coupons at a counter. Never both at once.",
     order: 3,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-09",
   },
   {
     id: "door/what-each-verdict-means",
@@ -394,7 +394,7 @@ export const HELP_ARTICLES = [
     description:
       "Green, amber and red on the scanner, what each refusal is actually telling you, and how to check someone in by hand.",
     order: 4,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-09",
   },
 ] as const satisfies readonly HelpArticleEntry[];
 

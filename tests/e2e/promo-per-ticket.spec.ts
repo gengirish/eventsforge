@@ -260,11 +260,12 @@ test("on the public page, 4 × ₹1 is refused with the minimum named, and no or
   await page.getByRole("button", { name: "Get tickets" }).click();
 
   const form = page.getByRole("form", { name: "Checkout" });
-  await expect(page.getByText(/4\s*×\s*Toddler/)).toBeVisible();
+  // The count carried into checkout, on the form's own add/remove stepper.
+  await expect(form.getByLabel("Number of Toddler tickets")).toHaveValue("4");
   await form.getByLabel("Full name", { exact: false }).fill("Four Toddlers");
   await form.getByLabel("Email", { exact: false }).fill(email);
   await form.getByLabel("Promo code", { exact: false }).fill("family5");
-  await form.getByRole("button", { name: /confirm and pay/i }).click();
+  await form.getByRole("button", { name: /review order/i }).click();
 
   await expect(form.getByRole("alert")).toContainText(
     "This code needs at least 5 tickets on paid ticket types",

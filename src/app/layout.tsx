@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 import { PwaRegister } from "@/components/pwa-register";
+import { ThemeProvider } from "@/components/theme-provider";
 import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE } from "@/lib/constants";
 
 // ClerkProvider is still deliberately NOT mounted here. Phase 1 mounts it around the
@@ -109,8 +110,11 @@ const FONT_VARIABLES = [jakarta, jakartaExt, sourceSans, sourceSansExt, jetbrain
  * stops the scanner's controls sitting under a notch or a home indicator.
  */
 export const viewport: Viewport = {
+  // The dark canvas: right for first paint under the default theme. `ThemeColorSync` in
+  // theme-provider.tsx corrects it after hydration for a visitor on Light.
   themeColor: "#0a0b1e",
-  colorScheme: "dark",
+  // Both supported; the active one is the `color-scheme` next-themes sets on <html>.
+  colorScheme: "dark light",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
@@ -162,13 +166,19 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
+    // suppressHydrationWarning: next-themes sets `data-theme` and `style="color-scheme"` on this
+    // element from an inline script before React hydrates. It applies to <html>'s own attributes
+    // only, one level deep — mismatches anywhere below are still reported.
     <html
       lang="en"
       className={FONT_VARIABLES}
+      suppressHydrationWarning
     >
       <body>
-        {children}
-        <PwaRegister />
+        <ThemeProvider>
+          {children}
+          <PwaRegister />
+        </ThemeProvider>
       </body>
     </html>
   );

@@ -78,6 +78,17 @@ export type QueueState = {
   /** Meals this device has recorded. Shown as "served from this phone", never as "remaining". */
   mealsServed: number;
   /**
+   * Check-ins this device has recorded (not failed). Shown as "N … on this phone", never as an
+   * event-wide total: another door's admissions are invisible to it.
+   */
+  checkedInHere: number;
+  /**
+   * Every entry this phone holds for the event, newest last. The progress bar unions these with
+   * the server's check-ins from the manifest, so a scan made here counts the moment it is
+   * recorded rather than after the next delta.
+   */
+  entries: QueuedCheckin[];
+  /**
    * Why the last drain left entries pending, in words that fit "Couldn't sync N — <this>." Null
    * once a drain completes with nothing left behind for a transient reason.
    */
@@ -125,6 +136,8 @@ export function useCheckinQueue(session: ScannerSession | null) {
     online: true,
     rejections: [],
     mealsServed: 0,
+    checkedInHere: 0,
+    entries: [],
     lastError: null,
     lastSyncAt: null,
     failedAttempts: 0,
@@ -132,6 +145,8 @@ export function useCheckinQueue(session: ScannerSession | null) {
   // Guards against two drains overlapping — the online listener, the retry timer and the
   // interval can fire together, and a double drain doubles the requests for no benefit.
   const draining = useRef(false);
+  /** Entries a live `recordThenSend()` owns; the drain skips them (see `SyncDeps.inFlight`). */
+  const inFlight = useRef(new Set<string>());
   // Sync health, held outside state too so the drain computing the next backoff reads the
   // current value rather than a render's snapshot. State mirrors it for the header.
   const status = useRef<SyncStatus>({ lastError: null, lastSyncAt: null, failedAttempts: 0 });
@@ -143,12 +158,14 @@ export function useCheckinQueue(session: ScannerSession | null) {
 
   const refresh = useCallback(async () => {
     if (!session) return;
-    const [pending, rejections, mealsServed] = await Promise.all([
+    const [pending, rejections, mealsServed, checkedInHere, entries] = await Promise.all([
       pendingCount(session.eventId),
       listRejections(session.eventId),
       countLocal(session.eventId, "meal"),
+      countLocal(session.eventId, "checkin"),
+      listQueue(session.eventId),
     ]);
-    setState((s) => ({ ...s, pending, rejections, mealsServed }));
+    setState((s) => ({ ...s, pending, rejections, mealsServed, checkedInHere, entries }));
   }, [session]);
 
   const cancelRetry = useCallback(() => {
@@ -197,6 +214,7 @@ export function useCheckinQueue(session: ScannerSession | null) {
         eventId: session.eventId,
         timeoutMs: DRAIN_REQUEST_TIMEOUT_MS,
         isOnline,
+        inFlight: inFlight.current,
       });
     } catch {
       storeError = "this phone could not read its own queue";
@@ -246,7 +264,7 @@ export function useCheckinQueue(session: ScannerSession | null) {
       if (!session) return { verdict: { kind: "queued" }, answered: false };
 
       const { verdict, answered } = await recordThenSend(
-        { store: STORE, fetch: browserFetch, headers: authHeaders(session), isOnline },
+        { store: STORE, fetch: browserFetch, headers: authHeaders(session), isOnline, inFlight: inFlight.current },
         async () => {
           const entry = await write(session.eventId);
           void refresh();

@@ -190,7 +190,9 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
     consentLib = await import("@/lib/whatsapp-consent");
     await prisma.$queryRaw`SELECT 1`;
     const org = await prisma.organization.create({
-      data: { name: TAG, slug: TAG, plan: "PRO", notificationPhone: newPhone() },
+      // `whatsappEnabled` is stated: it defaults to false (WhatsApp is opt-in per organization), and an
+      // unstated switch would skip every row one step before whatever each test means to reach.
+      data: { name: TAG, slug: TAG, plan: "PRO", notificationPhone: newPhone(), whatsappEnabled: true },
       select: { id: true },
     });
     orgId = org.id;
@@ -341,6 +343,113 @@ describe.skipIf(!RAW_DATABASE_URL)("WhatsApp outbox (real Postgres, Omnly mocked
     // The reminder is not due yet, so it is not decided yet: it stays QUEUED for its own time.
     const [reminder] = await rows({ orderId: order.orderId, type: "EVENT_REMINDER_24H" });
     expect(reminder.status).toBe("QUEUED");
+  });
+
+  // ── The platform and organization switches (src/lib/whatsapp-switch.ts) ─────────────────────
+  //
+  // The org gates flip this file's own org and always restore it. The platform gate is driven
+  // through the per-run cache, never by writing `PlatformSetting`: that row is shared by every
+  // DB-gated file running in parallel, and pausing it would silence their sends mid-run.
+
+  async function withOrg(data: { whatsappEnabled?: boolean; whatsappBlocked?: boolean }, fn: () => Promise<void>) {
+    await prisma.organization.update({ where: { id: orgId }, data });
+    try {
+      await fn();
+    } finally {
+      await prisma.organization.update({ where: { id: orgId }, data: { whatsappEnabled: true, whatsappBlocked: false } });
+    }
+  }
+
+  it("an organization whose owner has not switched WhatsApp on queues nothing, and says why", async () => {
+    const { WHATSAPP_OFF_REASON } = await import("@/lib/whatsapp-switch-rules");
+    const phone = newPhone();
+    await consent(phone);
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const order = await makePaidOrder({ eventId, tierId, phone });
+    const fetchImpl = omnlyOk([]);
+
+    await withOrg({ whatsappEnabled: false }, async () => {
+      await outbox.enqueueOrderWhatsApp(order.orderId, deps(ENV_ON, fetchImpl));
+      const attendee = await rows({ orderId: order.orderId, recipientRole: "ATTENDEE" });
+      expect(attendee.length).toBeGreaterThan(0);
+      for (const r of attendee) {
+        expect(r.status).toBe("SKIPPED_DISABLED");
+        expect(r.error).toBe(WHATSAPP_OFF_REASON.ORGANIZER);
+      }
+      // The organizer's own alert obeys the same switch.
+      const [alert] = await rows({ orderId: order.orderId, recipientRole: "ORGANIZER" });
+      expect(alert?.status).toBe("SKIPPED_DISABLED");
+      expect(await outbox.resendOrderTicketsWhatsApp({ orderId: order.orderId, orgId }, deps(ENV_ON, fetchImpl))).toMatchObject({
+        ok: false,
+        reason: "SWITCHED_OFF",
+        message: `${WHATSAPP_OFF_REASON.ORGANIZER}.`,
+      });
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("an operator block wins over the owner's switch, and is named as the reason", async () => {
+    const { WHATSAPP_OFF_REASON } = await import("@/lib/whatsapp-switch-rules");
+    const phone = newPhone();
+    await consent(phone);
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const order = await makePaidOrder({ eventId, tierId, phone });
+
+    await withOrg({ whatsappEnabled: true, whatsappBlocked: true }, async () => {
+      await outbox.enqueueOrderWhatsApp(order.orderId, deps(ENV_ON, omnlyOk([])));
+      const [ticket] = await rows({ orderId: order.orderId, type: "TICKET_ISSUED" });
+      expect(ticket.status).toBe("SKIPPED_DISABLED");
+      expect(ticket.error).toBe(WHATSAPP_OFF_REASON.BLOCKED);
+    });
+  });
+
+  it("the owner switching WhatsApp off after enqueue: due rows are skipped at dispatch, not sent", async () => {
+    const phone = newPhone();
+    await consent(phone);
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const order = await makePaidOrder({ eventId, tierId, phone });
+    const fetchImpl = omnlyOk([]);
+    await outbox.enqueueOrderWhatsApp(order.orderId, deps(ENV_ON, fetchImpl));
+    const [queued] = await rows({ orderId: order.orderId, type: "TICKET_ISSUED" });
+    expect(queued.status).toBe("QUEUED");
+
+    await withOrg({ whatsappEnabled: false }, async () => {
+      const summary = await outbox.dispatchDueNotifications(deps(ENV_ON, fetchImpl));
+      // Not the platform-wide short circuit: other orgs' rows would still have gone out.
+      expect(summary.disabled).toBe(false);
+      const [ticket] = await rows({ orderId: order.orderId, type: "TICKET_ISSUED" });
+      expect(ticket.status).toBe("SKIPPED_DISABLED");
+      expect(ticket.error).toMatch(/switched off in this organization's settings when this was due/);
+    });
+    expect(fetchImpl.mock.calls.filter(([, init]) => String(init?.body).includes(phone.slice(3)))).toHaveLength(0);
+  });
+
+  it("the platform paused: nothing is queued, due rows are skipped, and a resend is refused", async () => {
+    const { WHATSAPP_OFF_REASON } = await import("@/lib/whatsapp-switch-rules");
+    const phone = newPhone();
+    await consent(phone);
+    const { eventId, tierId } = await makeEvent(new Date(Date.now() + 10 * DAY));
+    const queuedOrder = await makePaidOrder({ eventId, tierId, phone });
+    const pausedOrder = await makePaidOrder({ eventId, tierId, phone });
+    const fetchImpl = omnlyOk([]);
+    await outbox.enqueueOrderWhatsApp(queuedOrder.orderId, deps(ENV_ON, fetchImpl));
+
+    const paused = () => ({ ...deps(ENV_ON, fetchImpl), switches: { platform: false, orgs: new Map() } });
+    await outbox.enqueueOrderWhatsApp(pausedOrder.orderId, paused());
+    const [skipped] = await rows({ orderId: pausedOrder.orderId, type: "TICKET_ISSUED" });
+    expect(skipped.status).toBe("SKIPPED_DISABLED");
+    expect(skipped.error).toBe(WHATSAPP_OFF_REASON.PLATFORM);
+
+    expect(await outbox.resendOrderTicketsWhatsApp({ orderId: queuedOrder.orderId, orgId }, paused())).toMatchObject({
+      ok: false,
+      reason: "SWITCHED_OFF",
+    });
+
+    const summary = await outbox.dispatchDueNotifications(paused());
+    expect(summary.disabled).toBe(true);
+    const [ticket] = await rows({ orderId: queuedOrder.orderId, type: "TICKET_ISSUED" });
+    expect(ticket.status).toBe("SKIPPED_DISABLED");
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   // ── Reminders ───────────────────────────────────────────────────────────────────────────────

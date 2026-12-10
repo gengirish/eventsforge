@@ -1,15 +1,14 @@
-{/* Sources: src/lib/checkout.ts, src/app/api/webhooks/razorpay/route.ts, src/app/api/checkout/confirm/route.ts, src/components/dashboard/org-form.tsx, src/app/dashboard/billing/page.tsx, src/components/dashboard/order-money-card.tsx */}
+{/* Sources: src/lib/checkout.ts, src/lib/platform-fees.ts, src/app/api/webhooks/razorpay/route.ts, src/app/api/checkout/confirm/route.ts, src/components/dashboard/org-form.tsx, src/app/dashboard/billing/page.tsx, src/components/dashboard/order-money-card.tsx */}
 
-<Callout tone="note" title="This is the retired IntelliForge gateway">
-The IntelliForge Razorpay gateway, where buyers paid into our Razorpay account, was retired on
-04/12/2026. This page explains how it worked, for events that sold through it before then and
-for reading their payouts. For new events, choose **Direct UPI** or **Your Razorpay account** —
-see <HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" /> and
-<HelpLink to="organizers/connect-razorpay" label="Connect your Razorpay account" />.
+On **IntelliForge Razorpay** the buyer pays Razorpay into our account, Razorpay tells us, and the
+ticket is issued and emailed without anyone touching it. You choose it per event under **How
+buyers pay**; it needs no setup on your side. To compare it with the other two rails, see
+<HelpLink to="organizers/choosing-how-buyers-pay" label="Choosing how buyers pay" />.
+
+<Callout tone="note" title="Paused, then reopened">
+New events could not choose this rail between 04/12/2026 and 06/12/2026. It is open to every plan
+again, and nothing about older orders, refunds or payouts changed in between.
 </Callout>
-
-On the gateway rail the buyer paid Razorpay, Razorpay told us, and the ticket was issued and
-emailed without anyone touching it.
 
 ## What happens when someone pays
 
@@ -41,7 +40,7 @@ everywhere downstream, including at the door.
 
 ## The two fees
 
-There are two, they are taken by different people, and only one of them is yours to set.
+There are two, they are taken by different people, and neither is set by you.
 
 <Card>
 <CardHeader>
@@ -49,18 +48,19 @@ There are two, they are taken by different people, and only one of them is yours
 </CardHeader>
 <CardContent>
 
-- **The platform fee** was ours, and was recorded on each order as it was placed. It had a
-  percentage part and a flat part charged per paid ticket, and an order's page shows the two as
-  separate lines — on a cart of cheap tickets the flat part is most of the fee. No platform fee is
-  charged on any current rail.
+- **The platform fee** is ours. It has a percentage part and a flat part charged per paid ticket,
+  and it is charged only on this rail. An order's page shows the two as separate lines — on a cart
+  of cheap tickets the flat part is most of the fee. IntelliForge sets the rate — either a standard
+  rate or one agreed for your organization — and your **Billing** page shows the one that applies
+  to you.
 - **The gateway fee** is Razorpay's, taken on their side, and recorded against each order so your
   reconciliation stays honest.
 
 </CardContent>
 </Card>
 
-**Who paid the platform fee was recorded per order.** If it was *the buyer*, it was added on top
-of the ticket price. If it was *us*, it came out of what you received.
+**Who pays the platform fee is shown on your Billing page, and recorded on each order.** If it is
+*the buyer*, it is added on top of the ticket price. If it is *you*, it comes out of your payout.
 
 Two consequences of how it is calculated, both of which surprise people:
 
@@ -70,8 +70,8 @@ Two consequences of how it is calculated, both of which surprise people:
   ticket.
 
 <Callout tone="note" title="Past orders keep the fee they were charged">
-Fee settings were recorded onto each order when it was placed. What you see on a past order is
-what was actually charged.
+The fee is recorded onto each order when it is placed, so a later change to your rate never
+touches an order that already exists. What you see on a past order is what was actually charged.
 </Callout>
 
 ## Where the money goes

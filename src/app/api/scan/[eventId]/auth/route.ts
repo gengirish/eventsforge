@@ -20,7 +20,11 @@ import { firstIssueMessage, scannerPinExchangeSchema } from "@/lib/validations";
 
 type Ctx = { params: Promise<{ eventId: string }> };
 
-export type ScannerAuthDto = { token: string; expiresAt: string };
+/**
+ * `eventTitle` (2026-12-09, docs/scanner/PROPOSAL-progress.md §B) lets the scanner's top bar name
+ * the event. It is returned only on a correct PIN, so it tells an unauthenticated caller nothing.
+ */
+export type ScannerAuthDto = { token: string; expiresAt: string; eventTitle: string };
 
 const IP_RATE_LIMIT = 10;
 const IP_RATE_WINDOW_MS = 60_000;
@@ -58,5 +62,9 @@ export const POST = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Re
     return apiError("Incorrect PIN", 401);
   }
 
-  return apiOk<ScannerAuthDto>({ token: result.token, expiresAt: result.expiresAt });
+  return apiOk<ScannerAuthDto>({
+    token: result.token,
+    expiresAt: result.expiresAt,
+    eventTitle: result.eventTitle,
+  });
 });

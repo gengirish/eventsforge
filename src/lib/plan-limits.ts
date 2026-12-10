@@ -1,4 +1,5 @@
 import type { FieldType, OrgPlan, PaymentMode } from "@prisma/client";
+import { z } from "zod";
 
 /**
  * Organization plans — the pure half: the limits and the rules, no database. Client-safe, so the
@@ -11,7 +12,8 @@ import type { FieldType, OrgPlan, PaymentMode } from "@prisma/client";
  * where a buyer checks out.** `takeHold()`, `createPendingOrder()` and every checkout route are
  * untouched. A capacity limit is enforced when a tier is sized, so inventory simply sells out
  * at the plan's ceiling; a live-event limit is enforced at publish. That is the same posture the
- * GATEWAY retirement took (`GATEWAY_RETIRED` at the write boundary, `/hold` untouched): a plan
+ * GATEWAY retirement took while it lasted (2026-12-04 to 2026-12-06: refused at the write
+ * boundary, `/hold` untouched): a plan
  * change must never refuse a cart on a page that is already live, because the buyer did nothing
  * wrong and cannot fix it.
  *
@@ -22,7 +24,9 @@ import type { FieldType, OrgPlan, PaymentMode } from "@prisma/client";
  *
  * The plan is changed only by the platform operator (`POST /api/admin/orgs/plan`, behind
  * `requireAdminSecret()`), never by the organizer — `OWNER` is the organizer's role, and an
- * OWNER-editable plan is a self-granted upgrade.
+ * OWNER-editable plan is a self-granted upgrade. The same operator may override any single limit
+ * for one organization (`POST /api/admin/orgs/limits`); `resolveOrgLimits()` below combines the
+ * two, and every rule in this file takes its result rather than a bare plan.
  *
  * **The checks are reads followed by a write, and they race.** Two tiers created in the same
  * instant can together pass a seat cap; two publishes can together pass the live-event cap. That
@@ -66,8 +70,97 @@ export type PlanLimitKind = "LIVE_EVENTS" | "SEATS" | "FILE_QUESTIONS" | "RAZORP
 
 export type PlanRefusal = { kind: PlanLimitKind; message: string };
 
-export function planLimits(plan: OrgPlan): PlanLimits {
-  return PLAN_LIMITS[plan];
+// ─────────────────────────────────────────────────────────────────────────────
+// Per-organization overrides (2026-12-09)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The four limits, in a fixed order — what an override may name. */
+export const PLAN_LIMIT_KEYS = [
+  "maxLiveEvents",
+  "maxSeatsPerEvent",
+  "fileQuestions",
+  "razorpayConnect",
+] as const satisfies readonly (keyof PlanLimits)[];
+export type PlanLimitKey = (typeof PLAN_LIMIT_KEYS)[number];
+
+/** Bounds on an override, shared by the admin route's Zod and the stored-shape parse below. */
+export const MAX_LIVE_EVENTS_OVERRIDE = 1000;
+export const MAX_SEATS_PER_EVENT_OVERRIDE = 10_000_000;
+
+/**
+ * `Organization.planOverrides` — a sparse map, set by the platform operator only
+ * (`POST /api/admin/orgs/limits`). **A key that is absent inherits the plan; a key that is
+ * present wins, and for the two numeric limits `null` means unlimited** — the same meaning
+ * `null` has in `PlanLimits`, so an override is literally `Partial<PlanLimits>`.
+ *
+ * That three-state shape (inherit / a number / unlimited) is why this is a JSON column and not
+ * nullable `Int` columns: a nullable column has one NULL, and it cannot mean both "use the plan"
+ * and "unlimited". `RegistrationField.optionLimits` is the precedent for a sparse JSON map.
+ *
+ * An override may also be *tighter* than the plan (a PRO org held to 3 live events). Nothing here
+ * assumes it only widens.
+ */
+export const planOverridesSchema = z
+  .object({
+    maxLiveEvents: z.number().int().min(1).max(MAX_LIVE_EVENTS_OVERRIDE).nullable(),
+    maxSeatsPerEvent: z.number().int().min(1).max(MAX_SEATS_PER_EVENT_OVERRIDE).nullable(),
+    fileQuestions: z.boolean(),
+    razorpayConnect: z.boolean(),
+  })
+  .partial()
+  .strict();
+
+export type PlanOverrides = z.infer<typeof planOverridesSchema>;
+
+/**
+ * What an organization may actually do: its plan's limits with its overrides applied.
+ * `overridden` lists the keys that came from the override rather than the plan, so a surface
+ * (Billing, a refusal message) can say "agreed for your organization" instead of naming a plan
+ * whose published limits no longer describe this org.
+ */
+export type OrgLimits = PlanLimits & {
+  plan: OrgPlan;
+  overridden: PlanLimitKey[];
+};
+
+/**
+ * **The one definition of an organization's effective limits.** Every check in this file and in
+ * `src/lib/plans.ts`, and every surface that displays a limit, takes the result of this — never
+ * `PLAN_LIMITS[plan]` directly. The refusal functions take `OrgLimits` rather than an `OrgPlan`
+ * precisely so a call site cannot skip it: an `org.plan` passed where limits are expected is a
+ * type error, not a silently ignored override. (The pricing strip on `/` reads `PLAN_LIMITS.FREE`
+ * on purpose — it advertises the plan, not any org.)
+ *
+ * `raw` is the stored column, unparsed. A value that does not parse is **ignored, not partially
+ * applied**, and logged: the plan's own limits are the answer, because a limit check must never be
+ * the thing that widens access. A corrupt override therefore narrows an org back to its plan
+ * rather than granting something nobody wrote.
+ */
+export function resolveOrgLimits(plan: OrgPlan, raw: unknown): OrgLimits {
+  const base = PLAN_LIMITS[plan];
+  const overrides = parsePlanOverrides(raw);
+  const overridden = PLAN_LIMIT_KEYS.filter((k) => k in overrides);
+  return { ...base, ...overrides, plan, overridden };
+}
+
+/** The stored column as a typed map; `{}` for NULL or anything that does not parse. */
+export function parsePlanOverrides(raw: unknown): PlanOverrides {
+  if (raw === null || raw === undefined) return {};
+  const parsed = planOverridesSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  console.error("[plan-limits] ignoring an Organization.planOverrides value that does not parse", {
+    issues: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`),
+  });
+  return {};
+}
+
+/** A limit's subject in a refusal: the plan's name, or this org's own agreement with us. */
+function limitSubject(limits: OrgLimits, key: PlanLimitKey): string {
+  return limits.overridden.includes(key) ? "Your organization's custom plan" : `The ${PLAN_LABELS[limits.plan]} plan`;
+}
+
+function upgradeHint(limits: OrgLimits, key: PlanLimitKey): string {
+  return limits.overridden.includes(key) ? "Ask IntelliForge to change it." : UPGRADE_HINT;
 }
 
 /**
@@ -77,8 +170,7 @@ export function planLimits(plan: OrgPlan): PlanLimits {
  */
 export type RazorpayConnectAvailability = "AVAILABLE" | "COMING_SOON" | "NOT_IN_PLAN";
 
-export type PlanEntitlements = PlanLimits & {
-  plan: OrgPlan;
+export type PlanEntitlements = OrgLimits & {
   razorpayConnectAvailability: RazorpayConnectAvailability;
 };
 
@@ -88,20 +180,19 @@ export type PlanEntitlements = PlanLimits & {
  * Settings and the new-event screen said "not available yet" from the deployment's Connect
  * configuration — two true facts, read separately, adding up to a contradiction.
  *
- * The numbers are `PLAN_LIMITS` unchanged, which is also what every server-side rule in this file
- * (`seatRefusal`, `liveEventRefusal`, `fieldTypeRefusal`, `paymentModeRefusal`) reads — so a
- * display built from this and a refusal from the server can never disagree about a limit. What
- * this adds is the feature switch that `PLAN_LIMITS` cannot know: `razorpayConnectConfigured` is
- * `RazorpayConnectDto.configured`, the same flag Settings reads.
+ * The numbers are the org's `OrgLimits` unchanged (`resolveOrgLimits()`), which is also what every
+ * server-side rule in this file (`seatRefusal`, `liveEventRefusal`, `fieldTypeRefusal`,
+ * `paymentModeRefusal`) reads — so a display built from this and a refusal from the server can
+ * never disagree about a limit, overrides included. What this adds is the feature switch that the
+ * limits cannot know: `razorpayConnectConfigured` is `RazorpayConnectDto.configured`, the same
+ * flag Settings reads.
  */
 export function getPlanEntitlements(
-  plan: OrgPlan,
+  limits: OrgLimits,
   deployment: { razorpayConnectConfigured: boolean }
 ): PlanEntitlements {
-  const limits = PLAN_LIMITS[plan];
   return {
     ...limits,
-    plan,
     razorpayConnectAvailability: !limits.razorpayConnect
       ? "NOT_IN_PLAN"
       : deployment.razorpayConnectConfigured
@@ -138,21 +229,24 @@ export function committedSeats(tiers: readonly SeatTier[]): number {
  * The second condition is what lets an org that was already over the limit when it landed on
  * FREE (every org did, on 2026-12-04) still shrink, rename or edit its tiers.
  */
-export function seatRefusal(plan: OrgPlan, before: number, after: number): PlanRefusal | null {
-  const cap = PLAN_LIMITS[plan].maxSeatsPerEvent;
+export function seatRefusal(limits: OrgLimits, before: number, after: number): PlanRefusal | null {
+  const cap = limits.maxSeatsPerEvent;
   if (cap === null || after <= cap || after <= before) return null;
+  const subject = limitSubject(limits, "maxSeatsPerEvent");
   return {
     kind: "SEATS",
-    message: `The ${PLAN_LABELS[plan]} plan allows up to ${cap} seats per event, across all its ticket types; this would make it ${after}. ${UPGRADE_HINT}`,
+    message: `${subject} allows up to ${cap} seats per event, across all its ticket types; this would make it ${after}. ${upgradeHint(limits, "maxSeatsPerEvent")}`,
   };
 }
 
 /** `FILE` questions only. Existing FILE questions keep working; only adding one is refused. */
-export function fieldTypeRefusal(plan: OrgPlan, type: FieldType): PlanRefusal | null {
-  if (type !== "FILE" || PLAN_LIMITS[plan].fileQuestions) return null;
+export function fieldTypeRefusal(limits: OrgLimits, type: FieldType): PlanRefusal | null {
+  if (type !== "FILE" || limits.fileQuestions) return null;
   return {
     kind: "FILE_QUESTIONS",
-    message: `File-upload questions are not included in the ${PLAN_LABELS[plan]} plan. ${UPGRADE_HINT}`,
+    message: limits.overridden.includes("fileQuestions")
+      ? `File-upload questions are not enabled for your organization. ${upgradeHint(limits, "fileQuestions")}`
+      : `File-upload questions are not included in the ${PLAN_LABELS[limits.plan]} plan. ${UPGRADE_HINT}`,
   };
 }
 
@@ -161,19 +255,23 @@ export function fieldTypeRefusal(plan: OrgPlan, type: FieldType): PlanRefusal | 
  * only to a *change*: an event already on the rail echoes it back unchanged with every edit, and
  * that must be accepted or a downgraded org could not edit its own live event.
  */
-export function paymentModeRefusal(plan: OrgPlan, mode: PaymentMode): PlanRefusal | null {
-  if (mode !== "RAZORPAY_CONNECT" || PLAN_LIMITS[plan].razorpayConnect) return null;
+export function paymentModeRefusal(limits: OrgLimits, mode: PaymentMode): PlanRefusal | null {
+  if (mode !== "RAZORPAY_CONNECT" || limits.razorpayConnect) return null;
+  const hint = upgradeHint(limits, "razorpayConnect");
   return {
     kind: "RAZORPAY_CONNECT",
-    message: `Selling through your own Razorpay account is not included in the ${PLAN_LABELS[plan]} plan. Use Direct UPI, or ${UPGRADE_HINT.charAt(0).toLowerCase()}${UPGRADE_HINT.slice(1)}`,
+    message: limits.overridden.includes("razorpayConnect")
+      ? `Selling through your own Razorpay account is not enabled for your organization. Use Direct UPI, or ${hint.charAt(0).toLowerCase()}${hint.slice(1)}`
+      : `Selling through your own Razorpay account is not included in the ${PLAN_LABELS[limits.plan]} plan. Use Direct UPI, or ${hint.charAt(0).toLowerCase()}${hint.slice(1)}`,
   };
 }
 
-export function liveEventRefusal(plan: OrgPlan, otherLiveEvents: number): PlanRefusal | null {
-  const cap = PLAN_LIMITS[plan].maxLiveEvents;
+export function liveEventRefusal(limits: OrgLimits, otherLiveEvents: number): PlanRefusal | null {
+  const cap = limits.maxLiveEvents;
   if (cap === null || otherLiveEvents < cap) return null;
+  const subject = limitSubject(limits, "maxLiveEvents");
   return {
     kind: "LIVE_EVENTS",
-    message: `The ${PLAN_LABELS[plan]} plan allows ${cap} published event${cap === 1 ? "" : "s"} at a time, and you already have ${otherLiveEvents} that ${otherLiveEvents === 1 ? "has" : "have"} not ended. Unpublish one, or wait for it to end. ${UPGRADE_HINT}`,
+    message: `${subject} allows ${cap} published event${cap === 1 ? "" : "s"} at a time, and you already have ${otherLiveEvents} that ${otherLiveEvents === 1 ? "has" : "have"} not ended. Unpublish one, or wait for it to end. ${upgradeHint(limits, "maxLiveEvents")}`,
   };
 }

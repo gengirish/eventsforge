@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ImageUploadField } from "@/components/dashboard/image-upload-field";
 import type { OrgWithCollection } from "@/components/dashboard/data";
 import type { OrganiserWhatsAppStatus } from "@/lib/whatsapp-dashboard";
+import type { WhatsAppSwitchView } from "@/lib/whatsapp-switch-rules";
 import { formatDateTime12 } from "@/components/format";
 import {
   SAME_VPA_CODE,
@@ -29,7 +30,12 @@ import {
 } from "@/lib/validations";
 import { Checkbox } from "@/components/ui/checkbox";
 import { isValidVpa } from "@/lib/upi";
-import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
+import { GATEWAY_LABELS, RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
+import {
+  gatewayFeeBearerText,
+  gatewayFeeRateText,
+  gatewayFeeSourceText,
+} from "@/components/dashboard/gateway-fee-text";
 
 /**
  * Organization profile and payout settings. `PUT /api/org`, OWNER only.
@@ -38,15 +44,10 @@ import { RAZORPAY_CONNECT_LABELS } from "@/lib/constants";
  * (QA D10), which records the old slug so every shared link keeps redirecting. A slug change must
  * never ride along with this form's whole-field-set save.
  *
- * The fee rates **are** editable now. Two things to understand before using them:
- *
- *   1. **They apply to new orders only.** Every Order snapshots `platformFeeBpsSnapshot` and
- *      `feeBearerSnapshot` at creation, and CLAUDE.md forbids recomputing a historical fee from
- *      current settings — an organizer disputing an old invoice must get the number they were
- *      actually charged.
- *   2. **`feeBearer` decides who feels it.** BUYER adds the fee on top of the ticket price;
- *      ORGANIZER absorbs it out of the payout. Changing the rate with ORGANIZER selected
- *      quietly changes what the organizer nets per ticket.
+ * The fee rate is **shown, never edited, here.** It applies only to IntelliForge Razorpay
+ * (GATEWAY) events and is set by the platform operator, at platform or organization level
+ * (`POST /api/admin/fees`, src/lib/platform-fees.ts); `PUT /api/org` refuses the fields. An
+ * organizer setting their own take rate would be a self-granted discount.
  *
  * **Collection is not payout, and the two sections below are deliberately separate cards.**
  * `payoutVpa` (in "Fees and payouts") is where WE send the organizer their settlement — read by
@@ -124,6 +125,7 @@ type Draft = {
   supportEmail: string;
   supportPhone: string;
   notificationPhone: string;
+  whatsappEnabled: boolean;
   payoutAccountName: string;
   payoutAccountLast4: string;
   payoutIfsc: string;
@@ -153,14 +155,14 @@ export function OrgForm({
     supportEmail: org.supportEmail ?? "",
     supportPhone: org.supportPhone ?? "",
     notificationPhone: org.notifications?.notificationPhone ?? "",
+    whatsappEnabled: org.notifications?.whatsapp?.orgEnabled ?? false,
     payoutAccountName: org.finance?.payoutAccountName ?? "",
     payoutAccountLast4: org.finance?.payoutAccountLast4 ?? "",
     payoutIfsc: org.finance?.payoutIfsc ?? "",
     payoutVpa: org.finance?.payoutVpa ?? "",
     collectionVpa: org.collectionVpa ?? "",
     collectionVpaName: org.collectionVpaName ?? "",
-    // GATEWAY is retired for new choices; a leftover default shows as Direct UPI.
-    defaultPaymentMode: org.defaultPaymentMode === "GATEWAY" ? "UPI_VPA" : org.defaultPaymentMode,
+    defaultPaymentMode: org.defaultPaymentMode,
     brandColor: org.brandColor ?? "",
   }));
   const [pending, setPending] = useState(false);
@@ -231,7 +233,14 @@ export function OrgForm({
       supportEmail: draft.supportEmail.trim(),
       supportPhone: draft.supportPhone.trim(),
       // Only an OWNER is shown the field; anyone else leaves the column untouched (undefined).
-      ...(org.notifications ? { notificationPhone: draft.notificationPhone.trim() } : {}),
+      ...(org.notifications
+        ? {
+            notificationPhone: draft.notificationPhone.trim(),
+            // Sent only when the server told us the stored value, so a stale page can never
+            // switch WhatsApp off by defaulting the box to unticked.
+            ...(org.notifications.whatsapp ? { whatsappEnabled: draft.whatsappEnabled } : {}),
+          }
+        : {}),
       payoutAccountName: draft.payoutAccountName.trim(),
       payoutAccountLast4: draft.payoutAccountLast4.trim(),
       payoutIfsc: draft.payoutIfsc.trim(),
@@ -484,13 +493,21 @@ export function OrgForm({
         <CardHeader>
           <CardTitle>Fees and payouts</CardTitle>
           <CardDescription>
-            Platform fee status, and where settlements for older events are sent.
+            The platform fee on IntelliForge Razorpay events, and where their payouts are sent.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {org.finance?.gatewayFee ? (
+            <p className="text-sm">
+              IntelliForge Razorpay events:{" "}
+              <span className="numeric font-medium">{gatewayFeeRateText(org.finance.gatewayFee)}</span>,{" "}
+              {gatewayFeeBearerText(org.finance.feeBearer)}. This is{" "}
+              {gatewayFeeSourceText(org.finance.gatewayFee.source)}, set by IntelliForge.
+            </p>
+          ) : null}
           <p className="text-sm text-[var(--ink-muted)]">
-            No platform fee is charged on Direct UPI or Your Razorpay account events, so there is
-            nothing to configure here. Rates already applied to older orders are unchanged.
+            Direct UPI and Your Razorpay account events carry no platform fee. A rate change applies
+            to new orders only; orders already placed keep the fee they were charged.
           </p>
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -614,8 +631,8 @@ export function OrgForm({
 
             <Field
               id="org-form-collection-vpa-name"
-              label="Payee name shown to buyers"
-              hint="Advisory only — the buyer's UPI app shows the name their bank has on file for this id, not this one."
+              label="UPI account holder name"
+              hint="Shown to buyers under your organization's name as the name their UPI app may show. Their app displays whatever their bank has on file."
               error={fieldErrors.collectionVpaName}
             >
               <Input
@@ -681,6 +698,7 @@ export function OrgForm({
               disabled={pending}
             >
               <option value="UPI_VPA">Direct UPI — you confirm each payment by hand</option>
+              <option value="GATEWAY">{GATEWAY_LABELS.long}</option>
               <option
                 value="RAZORPAY_CONNECT"
                 disabled={
@@ -704,17 +722,26 @@ export function OrgForm({
       {org.notifications ? (
         <Card>
           <CardHeader>
-            <CardTitle>WhatsApp alerts</CardTitle>
+            <CardTitle>WhatsApp</CardTitle>
             <CardDescription>
-              A WhatsApp message to you for every new booking. This number is private — it is
-              never shown to buyers, unlike the support phone above.
+              Tickets, event reminders and changes on WhatsApp for buyers who ask for them at
+              checkout, and an alert to you for every new booking.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            {org.notifications.whatsapp ? (
+              <WhatsAppSwitchRow
+                view={org.notifications.whatsapp}
+                checked={draft.whatsappEnabled}
+                onChange={(v) => set("whatsappEnabled", v)}
+                disabled={pending}
+              />
+            ) : null}
+
             <Field
               id="org-form-notification-phone"
               label="Your WhatsApp number"
-              hint="An Indian mobile, e.g. +91 98765 43210. Leave blank for no WhatsApp alerts. Reply STOP to any alert to pause them."
+              hint="Private — never shown to buyers, unlike the support phone above. An Indian mobile, e.g. +91 98765 43210. Leave blank for no new-booking alerts. Reply STOP to any alert to pause them."
               error={fieldErrors.notificationPhone}
             >
               <Input
@@ -755,5 +782,61 @@ export function OrgForm({
 
       <SubmitButton pending={pending || uploading}>Save organization</SubmitButton>
     </form>
+  );
+}
+
+/**
+ * The owner's own WhatsApp switch, and — when something above it is closed — why ticking it is not
+ * enough on its own. The notice reads the *saved* state (`view`), so it describes what is true now,
+ * not what the unsaved box would make true.
+ */
+function WhatsAppSwitchRow({
+  view,
+  checked,
+  onChange,
+  disabled,
+}: {
+  view: WhatsAppSwitchView;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  disabled: boolean;
+}) {
+  const platformOff = !view.deploymentEnabled || !view.platformEnabled;
+  const notice = platformOff
+    ? "WhatsApp is paused across EventsForge at the moment, so nothing is sent even with this switched on. Your choice is kept for when it resumes."
+    : view.orgBlocked
+      ? "IntelliForge has turned WhatsApp off for your organization, so nothing is sent even with this switched on. Contact support to have it reviewed."
+      : null;
+  return (
+    <div className="space-y-3">
+      <div className="flex items-start gap-3">
+        <Checkbox
+          id="org-form-whatsapp-enabled"
+          checked={checked}
+          onCheckedChange={(v) => onChange(v === true)}
+          aria-describedby="org-form-whatsapp-enabled-hint"
+          disabled={disabled}
+          className="mt-0.5"
+        />
+        <div>
+          <label htmlFor="org-form-whatsapp-enabled" className="text-sm font-medium">
+            Send WhatsApp messages for this organization
+          </label>
+          <p id="org-form-whatsapp-enabled-hint" className="text-xs text-[var(--ink-muted)]">
+            Off by default. Buyers still choose for themselves at checkout; nobody gets a WhatsApp
+            they did not ask for. Email is sent either way.
+          </p>
+        </div>
+      </div>
+      {notice ? (
+        <div
+          role="status"
+          className="flex gap-3 rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-4 py-3 text-sm"
+        >
+          <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" />
+          <p>{notice}</p>
+        </div>
+      ) : null}
+    </div>
   );
 }

@@ -1,13 +1,15 @@
 import type { NextRequest } from "next/server";
 import type { OrgPlan } from "@prisma/client";
-import { apiError, apiOk, requireAdminSecret, withApiErrors } from "@/lib/auth";
+import { apiError, apiOk, withApiErrors } from "@/lib/auth";
+import { reasonRefusal, requireOperator } from "@/lib/operators";
 import { prisma } from "@/lib/prisma";
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { setOrgPlan } from "@/lib/plans";
 import { firstIssueMessage, orgPlanSetSchema } from "@/lib/validations";
 
 /**
- * POST /api/admin/orgs/plan — move an organization onto a plan. `ADMIN_SECRET`.
+ * POST /api/admin/orgs/plan — move an organization onto a plan. Operator only (`requireOperator`:
+ * the /admin console, or `ADMIN_SECRET` over curl). Logged in `OperatorAction`.
  *
  *   curl -X POST https://www.eventsforge.app/api/admin/orgs/plan \
  *     -H "Authorization: Bearer $ADMIN_SECRET" -H 'content-type: application/json' \
@@ -29,7 +31,7 @@ export type OrgPlanSetDto = {
 };
 
 export const POST = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  const operator = await requireOperator(req);
 
   if (!(await rateLimitAsync(`admin-org-plan:${getClientIp(req)}`, 30, 60_000))) {
     return apiError("Too many requests", 429);
@@ -39,6 +41,8 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   const parsed = orgPlanSetSchema.safeParse(raw);
   if (!parsed.success) return apiError(firstIssueMessage(parsed.error), 400);
   const input = parsed.data;
+  const noReason = reasonRefusal(operator, input.reason);
+  if (noReason) return apiError(noReason, 400);
 
   const org = await prisma.organization.findUnique({
     where: input.orgId ? { id: input.orgId } : { slug: input.orgSlug },
@@ -46,7 +50,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   });
   if (!org) return apiError("Organization not found", 404);
 
-  const result = await setOrgPlan(org.id, input.plan);
+  const result = await setOrgPlan(org.id, input.plan, { operator, reason: input.reason });
   if (!result) return apiError("Organization not found", 404);
 
   return apiOk<OrgPlanSetDto>(result);

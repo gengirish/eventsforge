@@ -32,6 +32,7 @@ import {
   CATEGORIES,
   CITIES,
   DEFAULT_TIMEZONE,
+  GATEWAY_LABELS,
   RAZORPAY_CONNECT_LABELS,
   UNLIMITED_CAPACITY,
 } from "@/lib/constants";
@@ -204,7 +205,13 @@ export function EventComposer({
    *  way, and a refusal on call 2 or 3 strands a half-created event. `liveEventsFull` is computed
    *  on the server, because counting live events needs the clock and the database. Omitted means
    *  unlimited. */
-  plan?: { maxSeatsPerEvent: number | null; liveEventsFull: boolean; razorpayConnect: boolean };
+  plan?: {
+    maxSeatsPerEvent: number | null;
+    liveEventsFull: boolean;
+    /** Only for the sentence that explains `liveEventsFull`; an override can make it more than 1. */
+    maxLiveEvents?: number | null;
+    razorpayConnect: boolean;
+  };
   /** The prefilled window, as ISO instants computed on the server — see `splitInstant`. Two
    *  empty date boxes are a worse first impression than a sensible guess, and the guess costs
    *  nothing to overwrite. */
@@ -231,8 +238,7 @@ export function EventComposer({
       endDate: end.date,
       endTime: end.time,
       paymentMode:
-        orgDefaultPaymentMode === "GATEWAY" ||
-        (orgDefaultPaymentMode === "RAZORPAY_CONNECT" && !plan.razorpayConnect)
+        orgDefaultPaymentMode === "RAZORPAY_CONNECT" && !plan.razorpayConnect
           ? "UPI_VPA"
           : orgDefaultPaymentMode,
       priceRupees: "",
@@ -551,7 +557,9 @@ export function EventComposer({
             {publishBlocked ? (
               <p id="event-visibility-hint" className="text-xs text-[var(--warning)]">
                 {planBlocked
-                  ? "Your plan allows one published event at a time, and you already have one that has not ended."
+                  ? plan.maxLiveEvents === 1 || plan.maxLiveEvents == null
+                    ? "Your plan allows one published event at a time, and you already have one that has not ended."
+                    : `Your plan allows ${plan.maxLiveEvents} published events at a time, and you already have ${plan.maxLiveEvents} that have not ended.`
                   : connectBlocked
                     ? RAZORPAY_CONNECT_LABELS.notConnected
                     : "Add a collection UPI id in Settings to publish on the direct-UPI rail."}
@@ -892,7 +900,7 @@ export function EventComposer({
                 ? "Money goes straight to your UPI id. You confirm each payment by hand."
                 : draft.paymentMode === "RAZORPAY_CONNECT"
                   ? RAZORPAY_CONNECT_LABELS.hint
-                  : "Money goes straight to your UPI id. You confirm each payment by hand."
+                  : GATEWAY_LABELS.hint
             }
             error={fieldErrors.paymentMode}
           >
@@ -903,6 +911,7 @@ export function EventComposer({
               disabled={pending}
             >
               <option value="UPI_VPA">Direct UPI</option>
+              <option value="GATEWAY">{GATEWAY_LABELS.short}</option>
               <option
                 value="RAZORPAY_CONNECT"
                 disabled={

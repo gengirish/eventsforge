@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx, src/lib/plan-limits.ts, src/lib/plans.ts, src/app/dashboard/billing/page.tsx */}
+{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/seats.ts, src/lib/revalidate-event.ts, src/components/public/data.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx, src/lib/plan-limits.ts, src/lib/plans.ts, src/app/dashboard/billing/page.tsx */}
 
 A ticket type is a thing someone can buy: a price, a capacity, and the rules around both.
 
@@ -25,7 +25,7 @@ A ticket type is a thing someone can buy: a price, a capacity, and the rules aro
   **Registration closes** on the event instead — one date rather than one per type.
 - **Minimum age** — optional, in whole years. See below.
 - **Includes a meal** — mints a separate meal coupon alongside each ticket, collected at a food
-  counter in the scanner's FOOD mode.
+  counter in the scanner's Food coupon mode.
 - **Invitation only** — nobody can buy this type, even with a direct link. You issue seats on it
   yourself, from **Invite someone**. See below.
 
@@ -123,6 +123,8 @@ change it rather than give up.
 When someone starts a checkout, their seats are **held** — counted against capacity but not yet
 sold. If they do not pay, the hold expires and the seats come back automatically. You do not
 have to do anything, and you will sometimes see availability move without a sale.
+The public event page counts held seats as taken straight away, so the number a visitor sees is
+what is genuinely left, and it goes back up as soon as a hold lapses or an order is cancelled.
 
 <Callout tone="note" title="Holds last longer on the direct-UPI rail">
 A Razorpay checkout holds seats for <Num>10</Num> minutes, which is plenty for a card. A direct
@@ -141,6 +143,10 @@ selling and stays editable. **Billing** lists any such event under **Seats per e
 one-way step on the Free plan: it can only be published again once its capacity is within the
 limit. To raise the limit, ask
 IntelliForge to move you to a larger plan.
+
+IntelliForge can also set a different limit for your organization alone, higher or lower than your
+plan's. When it has, **Billing** marks that row **set for your organization**, and that number is the
+one every check uses.
 
 ## What "unlimited" really means
 

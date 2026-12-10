@@ -43,7 +43,13 @@ export function HeaderAccount({ quietCta }: { quietCta: boolean }) {
         size="sm"
         className={`${quietCta ? "hidden sm:inline-flex " : ""}h-11 px-3 text-[13px] sm:px-4 sm:text-sm`}
       >
-        <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
+        {/* The short label below `sm`, so the phone header fits on one line beside the theme
+            toggle. Only one span is ever displayed, so the link's accessible name is exactly
+            the visible text: display:none text is left out of the name. */}
+        <Link href={PRIMARY_CTA.href}>
+          <span className="sm:hidden">{PRIMARY_CTA.shortLabel}</span>
+          <span className="hidden sm:inline">{PRIMARY_CTA.label}</span>
+        </Link>
       </Button>
     </>
   );

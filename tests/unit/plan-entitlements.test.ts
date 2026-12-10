@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PLAN_LIMITS, getPlanEntitlements } from "@/lib/plan-limits";
+import { PLAN_LIMITS, getPlanEntitlements, resolveOrgLimits } from "@/lib/plan-limits";
 
 /**
  * QA D3 (05/12/2026): Billing contradicted the rest of the dashboard and itself —
@@ -14,7 +14,7 @@ import { PLAN_LIMITS, getPlanEntitlements } from "@/lib/plan-limits";
 describe("getPlanEntitlements", () => {
   it("carries PLAN_LIMITS' numbers unchanged, so display and server refusals cannot disagree", () => {
     for (const plan of ["FREE", "PARTNER", "PRO"] as const) {
-      const e = getPlanEntitlements(plan, { razorpayConnectConfigured: true });
+      const e = getPlanEntitlements(resolveOrgLimits(plan, null), { razorpayConnectConfigured: true });
       expect(e.plan).toBe(plan);
       expect(e.maxLiveEvents).toBe(PLAN_LIMITS[plan].maxLiveEvents);
       expect(e.maxSeatsPerEvent).toBe(PLAN_LIMITS[plan].maxSeatsPerEvent);
@@ -25,10 +25,10 @@ describe("getPlanEntitlements", () => {
 
   it("a plan that includes Connect on a deployment without it is COMING_SOON, not 'Included'", () => {
     // Production today: Connect is open to every plan, and the partner app is not configured.
-    expect(getPlanEntitlements("FREE", { razorpayConnectConfigured: false }).razorpayConnectAvailability).toBe(
+    expect(getPlanEntitlements(resolveOrgLimits("FREE", null), { razorpayConnectConfigured: false }).razorpayConnectAvailability).toBe(
       "COMING_SOON"
     );
-    expect(getPlanEntitlements("PRO", { razorpayConnectConfigured: true }).razorpayConnectAvailability).toBe(
+    expect(getPlanEntitlements(resolveOrgLimits("PRO", null), { razorpayConnectConfigured: true }).razorpayConnectAvailability).toBe(
       "AVAILABLE"
     );
   });
@@ -37,10 +37,10 @@ describe("getPlanEntitlements", () => {
     const original = PLAN_LIMITS.FREE.razorpayConnect;
     PLAN_LIMITS.FREE.razorpayConnect = false;
     try {
-      expect(getPlanEntitlements("FREE", { razorpayConnectConfigured: true }).razorpayConnectAvailability).toBe(
+      expect(getPlanEntitlements(resolveOrgLimits("FREE", null), { razorpayConnectConfigured: true }).razorpayConnectAvailability).toBe(
         "NOT_IN_PLAN"
       );
-      expect(getPlanEntitlements("FREE", { razorpayConnectConfigured: false }).razorpayConnectAvailability).toBe(
+      expect(getPlanEntitlements(resolveOrgLimits("FREE", null), { razorpayConnectConfigured: false }).razorpayConnectAvailability).toBe(
         "NOT_IN_PLAN"
       );
     } finally {
@@ -128,6 +128,56 @@ describe.skipIf(!hasDatabase)("loadPlanUsage (real Postgres)", () => {
     const u = await loadPlanUsage(freeOrg);
     expect(u.grandfatheredEvents).toEqual([{ id: bigLive, title: `${TAG}-big`, seats: 1_000_000 }]);
     expect(u.largestLiveEventSeats).toBe(1_000_000);
+  });
+
+  it("an override moves the limits, the grandfathering and the round trip through Postgres", async () => {
+    const { setOrgPlanOverrides, loadOrgLimits } = await import("@/lib/plans");
+    // Raise the cap past the 1,000,000-seat event: nothing is grandfathered any more.
+    const audit = {
+      operator: { kind: "CLERK" as const, clerkUserId: "user_operator", label: "ops@example.test" },
+      reason: "Agreed on a call",
+    };
+    const set = await setOrgPlanOverrides(
+      freeOrg,
+      { patch: { maxSeatsPerEvent: 2_000_000, maxLiveEvents: null } },
+      audit
+    );
+    expect(set?.changed).toBe(true);
+    let u = await loadPlanUsage(freeOrg);
+    expect(u.limits).toMatchObject({ plan: "FREE", maxSeatsPerEvent: 2_000_000, maxLiveEvents: null });
+    expect(u.limits.overridden).toEqual(["maxLiveEvents", "maxSeatsPerEvent"]);
+    expect(u.grandfatheredEvents).toEqual([]);
+
+    // null survives JSONB as "unlimited", not as an absent key.
+    const row = await prisma.organization.findUnique({ where: { id: freeOrg }, select: { planOverrides: true } });
+    expect(row?.planOverrides).toEqual({ maxSeatsPerEvent: 2_000_000, maxLiveEvents: null });
+
+    // Clearing every override writes SQL NULL and puts the plan back.
+    await setOrgPlanOverrides(freeOrg, { clearAll: true }, audit);
+    // A repeat clear is a no-op and logs nothing.
+    expect((await setOrgPlanOverrides(freeOrg, { clearAll: true }, audit))?.changed).toBe(false);
+    const cleared = await prisma.organization.findUnique({ where: { id: freeOrg }, select: { planOverrides: true } });
+    expect(cleared?.planOverrides).toBeNull();
+    u = await loadPlanUsage(freeOrg);
+    expect(u.limits.overridden).toEqual([]);
+    expect((await loadOrgLimits(freeOrg)).maxSeatsPerEvent).toBe(100);
+    expect(u.grandfatheredEvents.map((e) => e.id)).toEqual([bigLive]);
+
+    // Both changes were logged in their own transactions, with who, why, before and after.
+    const log = await prisma.operatorAction.findMany({
+      where: { orgId: freeOrg },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(log.map((a) => a.kind)).toEqual(["LIMITS_SET", "LIMITS_SET"]);
+    expect(log[0]).toMatchObject({
+      actorKind: "CLERK",
+      actorId: "user_operator",
+      actorLabel: "ops@example.test",
+      reason: "Agreed on a call",
+      before: {},
+      after: { maxSeatsPerEvent: 2_000_000, maxLiveEvents: null },
+    });
+    expect(log[1]).toMatchObject({ before: { maxSeatsPerEvent: 2_000_000, maxLiveEvents: null }, after: {} });
   });
 
   it("an unlimited plan grandfathers nothing", async () => {

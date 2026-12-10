@@ -66,28 +66,51 @@ export function saveScanMode(eventId: string, mode: ScanMode): void {
 
 /** Vocabulary for one mode, in one place, so no two surfaces can describe the same mode differently. */
 export type ScanModeCopy = {
-  /** The word on the mode bar. Short, upper case, readable across a counter. */
+  /** The word on the segmented control. */
   label: string;
+  /**
+   * The one line under the control. Phrased as a *consequence* ("no meal coupon is used"), not a
+   * state ("entry mode"): the mistake being prevented is someone's belief about what the scan did,
+   * and a state label does not contradict a belief.
+   */
+  explain: string;
+  /** Who this phone is being, in the top bar: "Door · Ravi". */
+  role: string;
   /** The green verdict's headline. Never the same words in both modes. */
   admit: string;
-  /** What the manual-entry box is asking for. */
+  /** The manual-entry field's accessible name and visible prompt. */
   codeLabel: string;
+  codePrompt: string;
+  /** Shown after the fixed `EF-` prefix. */
   codePlaceholder: string;
+  submit: string;
+  /** Under the aiming frame. */
+  aimHint: string;
 };
 
 export const SCAN_MODE_COPY: Record<ScanMode, ScanModeCopy> = {
   entry: {
-    label: "ENTRY",
+    label: "Entry",
+    explain: "Scans admit people. No meal coupon is used.",
+    role: "Door",
     admit: "Let them in",
     codeLabel: "Ticket code",
-    codePlaceholder: "EF-XXXXXX-01",
+    codePrompt: "No QR? Type the ticket code",
+    codePlaceholder: "7QFYQQ-01",
+    submit: "Check in",
+    aimHint: "Hold the ticket QR inside the frame",
   },
   food: {
-    label: "FOOD",
+    label: "Food coupon",
+    explain: "Scans use meal coupons. Nobody is checked in.",
+    role: "Food counter",
     // Deliberately not "Let them in" — the two headlines must not be confusable at a glance,
     // because the headline is the only part of the verdict anyone reads at arm's length.
     admit: "Give the meal",
     codeLabel: "Coupon code",
-    codePlaceholder: "Coupon code",
+    codePrompt: "No QR? Type the coupon code",
+    codePlaceholder: "7QFYQQ-01-M",
+    submit: "Redeem",
+    aimHint: "Hold the meal coupon QR inside the frame",
   },
 };

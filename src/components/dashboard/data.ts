@@ -40,6 +40,8 @@ import {
 } from "@/app/api/_dto";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
+import { loadGatewayFee } from "@/lib/platform-fees";
+import { loadWhatsAppSwitchView } from "@/lib/whatsapp-switch";
 
 /**
  * Server-side reads for the dashboard.
@@ -109,17 +111,21 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
     return { kind: "needs-bootstrap" };
   }
 
+  const isOwner = session.role === "OWNER";
+  // Concurrent: this loader runs on every dashboard page, and each is a round trip to the database.
+  const [razorpayConnect, gatewayFee, whatsapp] = await Promise.all([
+    loadRazorpayConnectDto(session.orgId, isOwner),
+    isOwner ? loadGatewayFee(session.orgId) : null,
+    isOwner ? loadWhatsAppSwitchView(org) : null,
+  ]);
+
   return {
     kind: "ready",
     session,
     // `finance` is present only for OWNER — the same allowlist GET /api/org applies. The nav
     // reads `org.finance !== null` rather than comparing a role string it assembled itself.
     org: {
-      ...toOrgDto(
-        org,
-        session.role === "OWNER",
-        await loadRazorpayConnectDto(session.orgId, session.role === "OWNER")
-      ),
+      ...toOrgDto(org, isOwner, razorpayConnect, gatewayFee, whatsapp),
       collectionVpa: org.collectionVpa,
       collectionVpaName: org.collectionVpaName,
       defaultPaymentMode: org.defaultPaymentMode,
@@ -612,6 +618,12 @@ export type OrderDetail = {
   platformFeeBpsSnapshot: number;
   /** Who absorbed the fee on this order. Decides whether it sits *inside* `totalPaise`. */
   feeBearerSnapshot: FeeBearer;
+  /** GST on the ticket value — always inside `totalPaise`, the organizer's tax. */
+  ticketGstPaise: number;
+  ticketGstBpsSnapshot: number;
+  /** GST on the platform fee — travels with the fee (inside the total only under BUYER). */
+  feeGstPaise: number;
+  feeGstBpsSnapshot: number;
   totalPaise: number;
   refundedPaise: number;
   paidAt: string | null;
@@ -896,6 +908,10 @@ export async function loadOrder(
     gatewayFeePaise: order.gatewayFeePaise,
     platformFeeBpsSnapshot: order.platformFeeBpsSnapshot,
     feeBearerSnapshot: order.feeBearerSnapshot,
+    ticketGstPaise: order.ticketGstPaise,
+    ticketGstBpsSnapshot: order.ticketGstBpsSnapshot,
+    feeGstPaise: order.feeGstPaise,
+    feeGstBpsSnapshot: order.feeGstBpsSnapshot,
     totalPaise: order.totalPaise,
     refundedPaise: order.refundedPaise,
     paidAt: order.paidAt ? order.paidAt.toISOString() : null,

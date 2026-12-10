@@ -47,7 +47,7 @@ import type { ForwardTarget, MessageKind } from "@/lib/whatsapp-forward";
 
 const KIND_LABEL: Record<MessageKind, string> = {
   ticket: "Forward myself",
-  "payment-received": "Tell them we got it",
+  "payment-received": "WhatsApp: claim received",
   "claim-rejected": "Tell them it didn't match",
 };
 

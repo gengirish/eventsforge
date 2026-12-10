@@ -4,8 +4,6 @@ import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import type { ApiResponse } from "@/lib/api-response";
 import {
-  GATEWAY_RETIRED_CODE,
-  GATEWAY_RETIRED_MESSAGE,
   SAME_VPA_CODE,
   SAME_VPA_MESSAGE,
   firstIssueMessage,
@@ -16,7 +14,9 @@ import {
 import { toOrgDto, type OrgDto } from "@/app/api/_dto";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
 import { planLimitResponse } from "@/app/api/_plan";
-import { paymentModeRefusal } from "@/lib/plans";
+import { paymentModeRefusal, resolveOrgLimits } from "@/lib/plans";
+import { loadGatewayFee } from "@/lib/platform-fees";
+import { loadWhatsAppSwitchView } from "@/lib/whatsapp-switch";
 
 /**
  * GET  /api/org — the caller's organization. Any admin; finance fields OWNER-only.
@@ -34,19 +34,54 @@ export const GET = withApiErrors(async (): Promise<Response> => {
   });
   if (!org) return apiError("Organization not found", 404);
 
-  return apiOk<OrgDto>(
-    toOrgDto(
-      org,
-      session.role === "OWNER",
-      await loadRazorpayConnectDto(session.orgId, session.role === "OWNER")
-    )
-  );
+  const isOwner = session.role === "OWNER";
+  const [razorpayConnect, gatewayFee, whatsapp] = await Promise.all([
+    loadRazorpayConnectDto(session.orgId, isOwner),
+    isOwner ? loadGatewayFee(session.orgId) : null,
+    isOwner ? loadWhatsAppSwitchView(org) : null,
+  ]);
+  return apiOk<OrgDto>(toOrgDto(org, isOwner, razorpayConnect, gatewayFee, whatsapp));
 });
 
 export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => {
   const session = await requireRole("OWNER");
 
   const raw = await req.json().catch(() => null);
+
+  // The take rate is the platform operator's, not the organizer's (2026-12-06): an OWNER setting
+  // their own rate is a self-granted discount. Refused out loud rather than stripped by the
+  // schema, so a stale client or script learns the field no longer does anything here instead
+  // of reading a 200 as "saved". The operator uses POST /api/admin/fees.
+  if (raw && typeof raw === "object" && ("platformFeeBps" in raw || "platformFeeFlatPaise" in raw)) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, code: "FEE_OPERATOR_ONLY", error: "Platform fees are set by IntelliForge, not from organization settings." },
+      { status: 403 }
+    );
+  }
+
+  // GST rates are the operator's too (2026-12-09): an organizer zeroing their own GST is a tax
+  // decision made by the interested party. Refused out loud, like the fee fields. The operator
+  // uses POST /api/admin/gst.
+  if (raw && typeof raw === "object" && ("ticketGstBps" in raw || "feeGstBps" in raw)) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, code: "GST_OPERATOR_ONLY", error: "GST rates are set by IntelliForge, not from organization settings." },
+      { status: 403 }
+    );
+  }
+
+  // The operator's block on this org's WhatsApp is not the organizer's to lift — refused out loud
+  // for the same reason as the fee fields above. The owner's own switch is `whatsappEnabled`.
+  if (raw && typeof raw === "object" && "whatsappBlocked" in raw) {
+    return NextResponse.json<ApiResponse<never>>(
+      {
+        success: false,
+        code: "WHATSAPP_OPERATOR_ONLY",
+        error: "A block on WhatsApp is set by IntelliForge, not from organization settings.",
+      },
+      { status: 403 }
+    );
+  }
+
   const parsed = orgUpdateSchema.safeParse(raw);
   if (!parsed.success) {
     // The same-VPA refusal is a confirmation the client can give, not a malformed body, so it
@@ -72,14 +107,8 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     if (sameVpa(payout, collection)) return sameVpaResponse();
   }
 
-  // GATEWAY (IntelliForge's own Razorpay account) was retired for new choices on 2026-12-04. The
-  // data migration moved every org default off it, so there is no "unchanged" value to tolerate.
-  if (input.defaultPaymentMode === "GATEWAY") {
-    return NextResponse.json<ApiResponse<never>>(
-      { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
-      { status: 409 }
-    );
-  }
+  // GATEWAY (IntelliForge's own Razorpay account) is a live choice again since 2026-12-06, so a
+  // default on it is accepted like any other. It is in every plan; no check here.
 
   // Plan limit: choosing Razorpay Connect as the default rail. Only a *change* is checked — the
   // settings form sends its whole field set, so an org downgraded while defaulting to Connect
@@ -87,10 +116,10 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
   if (input.defaultPaymentMode === "RAZORPAY_CONNECT") {
     const current = await prisma.organization.findUnique({
       where: { id: session.orgId },
-      select: { plan: true, defaultPaymentMode: true },
+      select: { plan: true, planOverrides: true, defaultPaymentMode: true },
     });
     if (current && current.defaultPaymentMode !== "RAZORPAY_CONNECT") {
-      const refusal = paymentModeRefusal(current.plan, "RAZORPAY_CONNECT");
+      const refusal = paymentModeRefusal(resolveOrgLimits(current.plan, current.planOverrides), "RAZORPAY_CONNECT");
       if (refusal) return planLimitResponse(refusal);
     }
   }
@@ -117,12 +146,11 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
       supportPhone: nullable(input.supportPhone),
       // The organizer's private WhatsApp number; its own column, never `supportPhone` (public).
       notificationPhone: nullable(input.notificationPhone),
+      // The owner's own WhatsApp switch. Never `whatsappBlocked` — that is refused above.
+      whatsappEnabled: input.whatsappEnabled,
+      // Who bears the platform fee stays the organizer's call. The *rate* is not written here at
+      // all — see the FEE_OPERATOR_ONLY refusal above and src/lib/platform-fees.ts.
       feeBearer: input.feeBearer,
-      // The take rate. Changing it affects **new orders only** — every existing Order carries
-      // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md forbids recomputing a
-      // historical fee from current settings.
-      platformFeeBps: input.platformFeeBps,
-      platformFeeFlatPaise: input.platformFeeFlatPaise,
       payoutAccountName: nullable(input.payoutAccountName),
       payoutAccountLast4: nullable(input.payoutAccountLast4),
       payoutIfsc: nullable(input.payoutIfsc),
@@ -140,7 +168,12 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     },
   });
 
-  return apiOk<OrgDto>(toOrgDto(org, true, await loadRazorpayConnectDto(session.orgId, true)));
+  const [razorpayConnect, gatewayFee, whatsapp] = await Promise.all([
+    loadRazorpayConnectDto(session.orgId, true),
+    loadGatewayFee(session.orgId),
+    loadWhatsAppSwitchView(org),
+  ]);
+  return apiOk<OrgDto>(toOrgDto(org, true, razorpayConnect, gatewayFee, whatsapp));
 });
 
 function sameVpaResponse(): Response {

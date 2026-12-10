@@ -79,6 +79,10 @@ const FEES_BUYER: FeeSettings = {
   // is how a UPI order silently acquired a fee it cannot collect — and a fixture that omits the
   // rail is the same class of bug as the one `SeedEvent.paymentMode` records in the e2e helpers.
   paymentMode: "GATEWAY",
+  // Stated for the same reason: no GST here, so every pre-GST assertion keeps its numbers. The
+  // GST cases below set their own rates.
+  ticketGstBps: 0,
+  feeGstBps: 0,
 };
 const FEES_ORGANIZER: FeeSettings = { ...FEES_BUYER, feeBearer: "ORGANIZER" };
 /** The direct-UPI rail, where no platform fee can be collected at all. */
@@ -379,6 +383,7 @@ describe("fee arithmetic (BLUEPRINT §4.6)", () => {
       organizerNetPaise({
         totalPaise: money.totalPaise,
         platformFeePaise: money.platformFeePaise,
+        feeGstPaise: money.feeGstPaise,
         gatewayFeePaise: 4_000,
         refundedPaise: 0,
       })
@@ -1504,6 +1509,7 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
       organizerNetPaise({
         totalPaise: created.order.money.totalPaise,
         platformFeePaise: created.order.money.platformFeePaise,
+        feeGstPaise: created.order.money.feeGstPaise,
         gatewayFeePaise: 0,
       })
     ).toBe(193_400);
@@ -2202,6 +2208,91 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
     },
     240_000
   );
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // GST (2026-12-09) — the quote and the hold price identically, the order snapshots both taxes,
+  // and a full refund returns all of it.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it("GST: the live quote equals the hold, and the order snapshots both taxes", async () => {
+    const { eventId, tierIds, orgId: gstOrgId } = await makeEventTracked([{ quantityTotal: 10 }]);
+    await prisma.organization.update({
+      where: { id: gstOrgId },
+      data: { ticketGstBps: 1800, feeGstBps: 1800 },
+    });
+    const items = [{ ticketTypeId: tierIds[0], quantity: 2 }];
+
+    const quoted = await checkout.quoteOrder({ eventId, items });
+    expect(quoted.ok).toBe(true);
+    if (!quoted.ok) return;
+
+    const created = await checkout.createPendingOrder({ eventId, buyer: BUYER, items });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    // One function priced both, so the preview is the charge to the paisa.
+    expect(quoted.quote.money).toEqual(created.order.money);
+    // 2 × ₹1,000; fee = 3% + ₹3 × 2 = ₹66; fee GST 18% = ₹11.88; ticket GST 18% = ₹360.
+    expect(created.order.money.ticketGstPaise).toBe(36_000);
+    expect(created.order.money.feeGstPaise).toBe(1_188);
+    expect(created.order.money.totalPaise).toBe(200_000 + 6_600 + 1_188 + 36_000);
+
+    const stored = await prisma.order.findUniqueOrThrow({
+      where: { id: created.order.id },
+      select: { totalPaise: true, ticketGstPaise: true, ticketGstBpsSnapshot: true, feeGstPaise: true, feeGstBpsSnapshot: true },
+    });
+    expect(stored).toEqual({
+      totalPaise: 243_788,
+      ticketGstPaise: 36_000,
+      ticketGstBpsSnapshot: 1800,
+      feeGstPaise: 1_188,
+      feeGstBpsSnapshot: 1800,
+    });
+
+    // A rate change after the order was written does not touch it.
+    await prisma.organization.update({ where: { id: gstOrgId }, data: { ticketGstBps: 500 } });
+    const after = await prisma.order.findUniqueOrThrow({ where: { id: created.order.id }, select: { ticketGstPaise: true } });
+    expect(after.ticketGstPaise).toBe(36_000);
+  });
+
+  it("GST: a full refund returns the tickets, both taxes and the fee", async () => {
+    const refunds = await import("@/lib/refunds");
+    const { eventId, tierIds, orgId: gstOrgId } = await makeEventTracked([{ quantityTotal: 10 }]);
+    await prisma.organization.update({
+      where: { id: gstOrgId },
+      data: { ticketGstBps: 1800, feeGstBps: 1800 },
+    });
+    const created = await checkout.createPendingOrder({
+      eventId,
+      buyer: BUYER,
+      items: [{ ticketTypeId: tierIds[0], quantity: 2 }],
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const paid = await checkout.markOrderPaid({
+      orderId: created.order.id,
+      reason: "WEBHOOK",
+      payment: { razorpayPaymentId: `pay_GST_${TAG}`, amountPaise: created.order.money.totalPaise },
+      fulfill: false,
+    });
+    expect(paid.ok).toBe(true);
+
+    const result = await refunds.voidAndQueueRefund({
+      orgId: gstOrgId,
+      orderId: created.order.id,
+      requestKey: `gst-full-${TAG}`,
+      reason: "GST full refund",
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.quote) return;
+    expect(result.quote.amountPaise).toBe(created.order.money.totalPaise);
+    // "The fee" returned is the fee plus its GST; ticket GST rode back with the tickets.
+    expect(result.quote.feePortionPaise).toBe(6_600 + 1_188);
+    expect(result.quote.ticketPortionPaise).toBe(200_000 + 36_000);
+    expect(result.quote.isFullRefund).toBe(true);
+    expect(result.quote.fee.chargedPaise).toBe(6_600 + 1_188);
+    expect(result.quote.fee.retainedAfterPaise).toBe(0);
+  });
 });
 
 /** Field ids in the order `sortOrder` puts them, which is the order the fixtures create them. */

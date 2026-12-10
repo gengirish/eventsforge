@@ -326,7 +326,7 @@ test.describe("organiser", () => {
     await resend.click();
 
     if (!sendingOn) {
-      await expect(page.getByText("WhatsApp sending is switched off for this site.")).toBeVisible({ timeout: 90_000 });
+      await expect(page.getByText("WhatsApp is switched off for the whole site.")).toBeVisible({ timeout: 90_000 });
       await shot(page, "04-resend-switched-off");
       return;
     }

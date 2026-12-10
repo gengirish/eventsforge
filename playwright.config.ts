@@ -83,6 +83,13 @@ if (hasLiveKeys) {
 export const E2E_WEBHOOK_SECRET = "e2e_webhook_secret";
 
 /**
+ * The one Clerk id the e2e dev server treats as a platform operator (`OPERATOR_CLERK_USER_IDS`),
+ * shared with `admin-console.spec.ts`. Never an id any fixture org's admin carries, so every other
+ * spec's identities stay non-operators — which `admin-console.spec.ts` also asserts.
+ */
+export const E2E_OPERATOR_CLERK_ID = "e2e-platform-operator";
+
+/**
  * Withhold AgentMail for the same reason, and it matters more here than for Razorpay.
  *
  * The checkout spec confirms a free order, which runs `fulfillOrder()` → `notify()` → a real
@@ -249,6 +256,7 @@ export default defineConfig({
       // Fixed, never the real one: the specs sign payloads with this exact value.
       RAZORPAY_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET,
       TICKET_SIGNING_SECRET: E2E_TICKET_SIGNING_SECRET,
+      OPERATOR_CLERK_USER_IDS: E2E_OPERATOR_CLERK_ID,
     },
   },
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],

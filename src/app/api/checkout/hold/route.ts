@@ -86,6 +86,7 @@ type HoldDto = {
     intentUri: string;
     vpa: string;
     payeeName: string;
+    organizerName: string;
     amountPaise: number;
     reference: string;
   } | null;
@@ -259,6 +260,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
         intentUri: instruction.instruction.intentUri,
         vpa: instruction.instruction.vpa,
         payeeName: instruction.instruction.payeeName,
+        organizerName: instruction.instruction.organizerName,
         amountPaise: instruction.instruction.amountPaise,
         reference: instruction.instruction.reference,
       };

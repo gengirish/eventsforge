@@ -226,7 +226,8 @@ test("a paid cart refuses cleanly when the gateway is unreachable", async ({ pag
   const form = page.getByRole("form", { name: "Checkout" });
   await form.getByLabel("Full name", { exact: false }).fill("Would Be Buyer");
   await form.getByLabel("Email", { exact: false }).fill(`paid@${TAG}.test`);
-  await form.getByRole("button", { name: /confirm and pay/i }).click();
+  // A paid Razorpay cart goes to the order review first; the hold is what fails here.
+  await form.getByRole("button", { name: /review order/i }).click();
 
   // An error the buyer can read, and emphatically not a confirmation.
   //

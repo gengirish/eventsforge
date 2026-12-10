@@ -189,6 +189,7 @@ type HoldData = {
     intentUri: string;
     vpa: string;
     payeeName: string;
+    organizerName: string;
     amountPaise: number;
     reference: string;
   } | null;
@@ -269,6 +270,8 @@ test("a UPI hold returns a payable intent, never a gateway handoff", async ({ re
   const upi = hold.upi!;
   expect(upi.vpa).toBe(COLLECTION_VPA);
   expect(upi.payeeName).toBe(COLLECTION_NAME);
+  // U8: the page headline is the organization the buyer bought from, not the account holder.
+  expect(upi.organizerName).toBe(`UPI Org ${TAG}`);
   expect(upi.amountPaise).toBe(PRICE);
   expect(upi.amountPaise).toBe(hold.money.totalPaise);
   expect(upi.reference).toBe(hold.reference);

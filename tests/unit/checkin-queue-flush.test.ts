@@ -575,3 +575,65 @@ describe("the local duplicate card", () => {
     expect(localDuplicateEvidence(seen, "").by).toBe("this scanner");
   });
 });
+
+describe("a live send owns its entry — the drain leaves it alone (review 2026-12-09)", () => {
+  it("a drain skips an entry recordThenSend is still waiting on", async () => {
+    // The shape that went wrong: a typed lookup waits up to 8 s with its entry `pending`. A drain
+    // firing in that window sent it too — checking the person in behind a card about to say
+    // "Couldn't check", and then the retry came back amber naming this very phone.
+    const store = fakeStore();
+    const inFlight = new Set<string>();
+    const lookup = entry({ mode: "code", code: "EF-NEWNEW-01", ticketId: "EF-NEWNEW-01", qr: undefined });
+    const live = fakeFetch(["hang"]);
+
+    const sending = recordThenSend(
+      { store, fetch: live.fetch, headers: HEADERS, isOnline: () => true, inFlight },
+      async () => {
+        store.put(lookup);
+        return lookup;
+      },
+      { waitMs: 50, onUnanswered: "abandon" }
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(inFlight.has(lookup.id)).toBe(true);
+
+    const drainFetch = fakeFetch([[200, { success: true, data: {} }]]);
+    const drained = await drainQueue({
+      store,
+      fetch: drainFetch.fetch,
+      headers: HEADERS,
+      eventId: EVENT,
+      timeoutMs: 1_000,
+      isOnline: () => true,
+      inFlight,
+    });
+    expect(drainFetch.calls).toHaveLength(0);
+    expect(drained.attempted).toBe(0);
+
+    const { answered } = await sending;
+    expect(answered).toBe(false);
+    // Abandoned, and only then released — a drain after this still has nothing to send.
+    expect(store.get(lookup.id)?.status).toBe("failed");
+    expect(inFlight.size).toBe(0);
+    expect(live.calls).toHaveLength(1);
+  });
+
+  it("an admit the screen showed green is released to the drain once its wait is over", async () => {
+    const store = fakeStore();
+    const inFlight = new Set<string>();
+    const e = entry();
+    await recordThenSend(
+      { store, fetch: fakeFetch(["hang"]).fetch, headers: HEADERS, isOnline: () => true, inFlight },
+      async () => {
+        store.put(e);
+        return e;
+      },
+      { waitMs: 20, onUnanswered: "admit" }
+    );
+    expect(inFlight.size).toBe(0);
+    const drainFetch = fakeFetch([[200, { success: true, data: {} }]]);
+    await drainQueue({ store, fetch: drainFetch.fetch, headers: HEADERS, eventId: EVENT, timeoutMs: 1_000, inFlight });
+    expect(drainFetch.calls).toHaveLength(1);
+    expect(store.get(e.id)?.status).toBe("sent");
+  });
+});

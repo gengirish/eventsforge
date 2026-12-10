@@ -165,7 +165,27 @@ export async function checkInTicket(input: CheckinInput): Promise<CheckinResult>
  * PLAN-REFUNDS-SCANNER.md §S2 forbids.
  */
 function resolveCheckedInBy(ticket: TicketRow): string {
-  if (ticket.checkedInBy) return ticket.checkedInBy.name || ticket.checkedInBy.email;
+  return checkedInByLabel(ticket);
+}
+
+/**
+ * The one definition of that rule, exported because the manifest and its delta now carry it for
+ * every admitted ticket (docs/scanner/PROPOSAL-progress.md §A). A second copy is how a phone
+ * offline at the door would say "by Gate 3" while the 409 the same ticket earns online says
+ * "by a door scanner" — two answers to one question, at the one place it gets asked.
+ */
+/** Longest "Scanned by" label the server sends; the scanner's delta parser allows 200. */
+export const CHECKED_IN_BY_MAX = 60;
+
+export function checkedInByLabel(ticket: {
+  checkedInBy: { name: string | null; email: string } | null;
+  checkInSource: string | null;
+}): string {
+  // Never the email. This label now ships in every PIN volunteer's manifest and sits in their
+  // phone's IndexedDB, and `Admin.name` is "" for a Clerk user with no profile name — so the
+  // old `name || email` fallback copied an organizer's address to every door phone. Capped so a
+  // long Clerk name cannot exceed what the scanner's parser accepts and drop the row.
+  if (ticket.checkedInBy) return (ticket.checkedInBy.name ?? "").trim().slice(0, CHECKED_IN_BY_MAX) || "an organizer";
   if (ticket.checkInSource?.startsWith("pin:")) {
     return ticket.checkInSource.slice("pin:".length) || "a door scanner";
   }

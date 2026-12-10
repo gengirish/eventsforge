@@ -64,6 +64,13 @@ export type SyncDeps = {
   fetch: SyncFetch;
   /** Auth headers for the scanner session. */
   headers: Record<string, string>;
+  /**
+   * Entries `recordThenSend()` is still sending (or still deciding the fate of). A drain skips
+   * them: it used to pick up a just-written entry and send it a second time — a first scan then
+   * came back amber "Already in" against the drain's own commit, and a typed lookup still waiting
+   * for its answer was checked in behind a card about to say "Couldn't check" (review 2026-12-09).
+   */
+  inFlight?: Set<string>;
 };
 
 /** How long one drain request may take before it counts as "no answer". */
@@ -285,6 +292,8 @@ export async function drainQueue(
     .sort((a, b) => a.scannedAt.localeCompare(b.scannedAt) || a.id.localeCompare(b.id));
 
   for (const entry of queue) {
+    // Asked per entry, not once at listing time: a live send can start while this loop runs.
+    if (deps.inFlight?.has(entry.id)) continue;
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -416,7 +425,21 @@ export async function recordThenSend(
   opts: { waitMs: number; onUnanswered: "admit" | "abandon" }
 ): Promise<{ entry: QueuedCheckin; verdict: ServerVerdict; answered: boolean }> {
   const entry = await write();
+  // Claimed before the first await after the write, so no drain can list it in between.
+  deps.inFlight?.add(entry.id);
+  try {
+    return await sendOnce(deps, entry, opts);
+  } finally {
+    // Released only once the entry's fate is written (queued for the drain, or abandoned).
+    deps.inFlight?.delete(entry.id);
+  }
+}
 
+async function sendOnce(
+  deps: SyncDeps & { isOnline?: () => boolean },
+  entry: QueuedCheckin,
+  opts: { waitMs: number; onUnanswered: "admit" | "abandon" }
+): Promise<{ entry: QueuedCheckin; verdict: ServerVerdict; answered: boolean }> {
   const unanswered = async (error?: string) => {
     if (opts.onUnanswered === "admit") {
       await deps.store.markQueued(entry.id, { admittedLocally: true });

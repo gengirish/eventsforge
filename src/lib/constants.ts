@@ -284,6 +284,19 @@ export const RAZORPAY_CONNECT_LABELS = {
     "Connect your Razorpay account in Settings to publish on this rail (owners only).",
 } as const;
 
+/**
+ * The IntelliForge Razorpay gateway (`PaymentMode.GATEWAY`): buyers pay into IntelliForge's own
+ * merchant account and the organizer is paid out through the settlement ledger. Retired for new
+ * choices on 2026-12-04, re-opened on 2026-12-06. The only rail with a platform fee, so every
+ * label says so — never with a number, because the rate is per organization and set by the
+ * operator (src/lib/platform-fees.ts); the Billing page shows the real figure.
+ */
+export const GATEWAY_LABELS = {
+  short: "IntelliForge Razorpay",
+  long: "IntelliForge Razorpay — cards, UPI and netbanking; we pay you out, minus a platform fee",
+  hint: "Buyers pay through Razorpay into IntelliForge's account. We pay you out, minus a platform fee shown on your Billing page.",
+} as const;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Homepage copy — `src/app/page.tsx` and `src/components/public/home/*`
 // ─────────────────────────────────────────────────────────────────────────────
@@ -319,7 +332,7 @@ export const HOME_OUTCOMES: readonly HomeOutcome[] = [
     // getting-paid-to-your-upi-id.mdx + verifying-a-upi-payment.mdx (buyer → organizer VPA,
     // organizer approves); markOrderPaid reason FREE (₹0 skips payment).
     body: "Set up ticket types with their own price, capacity and sales window. Buyers pay by UPI straight to your own UPI ID, and you confirm each payment.",
-    points: ["Free tickets skip payment entirely", "Promo codes with usage caps", "Your money never passes through us"],
+    points: ["Free tickets skip payment entirely", "Promo codes with usage caps", "On Direct UPI, your money never passes through us"],
     help: "organizers/ticket-types-and-capacity",
     helpLabel: "Ticket types and capacity",
   },
@@ -407,7 +420,9 @@ export const HOME_PENDING: {
  */
 export const HOME_PRICING = {
   platformFee: "₹0",
-  platformFeeLabel: "platform fee per ticket",
+  // Qualified since 2026-12-06: the IntelliForge Razorpay gateway is a live rail again and is the
+  // one rail that carries a platform fee, so an unqualified "₹0" stopped being true.
+  platformFeeLabel: "platform fee on Direct UPI and your own Razorpay account",
   gateway: "No gateway charge on Direct UPI — buyers pay you directly",
   larger: "Bigger events: ask us to move you to a larger plan",
 } as const;
@@ -417,7 +432,16 @@ export const HOME_PRICING = {
  * honest because the Free plan exists and charges nothing (HOME_PRICING states its limits).
  * Always `/sign-up`: the person clicking has no account yet.
  */
-export const PRIMARY_CTA = { label: "Create your event, free", href: "/sign-up" } as const;
+/**
+ * `shortLabel` is the phone header's form only (below `sm`): the header also carries the
+ * wordmark, "Sign in" and the theme toggle, and the full label wraps it onto two lines at
+ * 360-390px. Every other placement uses `label`.
+ */
+export const PRIMARY_CTA = {
+  label: "Create your event, free",
+  shortLabel: "Create event",
+  href: "/sign-up",
+} as const;
 
 /**
  * Event-type cards. Every field is a real builder field: `type` is a Prisma `FieldType`, and a
@@ -479,3 +503,19 @@ export const HOME_SEGMENTS: readonly {
     ],
   },
 ];
+
+/**
+ * Most rows any one list in a manifest delta carries. The route caps each list here, and the
+ * door scanner treats a list that comes back exactly this long as truncated and downloads the
+ * whole manifest instead — otherwise the rows past the cap would never arrive. Client-safe on
+ * purpose: both sides must agree on the number.
+ */
+export const MANIFEST_DELTA_LIMIT = 10_000;
+
+/**
+ * How far before the last delta's cut the scanner asks from again. Covers a check-in stamped
+ * just before a cut but committed just after it, and clock skew between server instances. The
+ * overlap is harmless: every delta list merges idempotently (upsert by id, set union, earliest
+ * time wins).
+ */
+export const MANIFEST_DELTA_OVERLAP_MS = 60_000;
