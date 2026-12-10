@@ -7,10 +7,12 @@ import { Outcomes } from "@/components/public/home/outcomes";
 import { StickyCta } from "@/components/public/home/sticky-cta";
 import { Trust } from "@/components/public/home/trust";
 import { PricingStrip } from "@/components/public/home/pricing-strip";
+import { jsonLdScript, siteJsonLd } from "@/components/public/jsonld";
 import { PublicShell } from "@/components/public/site-chrome";
 import { Button } from "@/components/ui/button";
 import { OG_DEFAULT_ALT, OG_DEFAULT_IMAGE, PRIMARY_CTA } from "@/lib/constants";
 import { helpSectionHref } from "@/lib/help/links";
+import { siteUrl } from "@/lib/site-url";
 
 /**
  * `/` — the landing page.
@@ -59,6 +61,11 @@ export default async function Home() {
 
   return (
     <PublicShell quietCta>
+      {/* Entity data for crawlers and answer engines; escaped by `jsonLdScript()`. */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLdScript(siteJsonLd(siteUrl())) }}
+      />
       <div className="space-y-16 sm:space-y-24">
         {/*
           Live events first (2026-12-09): what is on sale now is the first thing on the page,

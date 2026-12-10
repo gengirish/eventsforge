@@ -291,3 +291,87 @@ export function helpArticleJsonLd(article: {
     },
   };
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Entities: the product and its organizers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Mirrors the `description` in `src/app/layout.tsx` metadata; keep the two in step. */
+const SITE_DESCRIPTION =
+  "Publish an event, sell tickets, collect custom registration details, and check attendees in at the door.";
+
+/**
+ * `Organization` + `WebSite` for the homepage, as one `@graph` so the two reference each other
+ * by `@id` instead of repeating the publisher inline.
+ *
+ * This lets a search or answer engine resolve "EventsForge" to one entity. It states only what
+ * the product can prove from its own repo: a name, a URL, a logo it serves, a description.
+ * **No `sameAs`, address, phone or founding date** — a fabricated profile link or date is a
+ * claim a crawler will act on and nobody can verify (same posture as the TechArticle builder's
+ * missing `datePublished`). **No `SearchAction`**: the site has no search URL, and a sitelinks
+ * search box pointing at nothing is a false claim.
+ */
+export function siteJsonLd(siteUrl: string): Record<string, unknown> {
+  const base = siteUrl.replace(/\/+$/, "");
+  const orgId = `${base}/#organization`;
+  return {
+    "@context": SCHEMA,
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": orgId,
+        name: "EventsForge",
+        url: base,
+        description: SITE_DESCRIPTION,
+        logo: {
+          "@type": "ImageObject",
+          url: `${base}/icons/icon-512.png`,
+          width: 512,
+          height: 512,
+        },
+      },
+      {
+        "@type": "WebSite",
+        "@id": `${base}/#website`,
+        name: "EventsForge",
+        url: base,
+        inLanguage: "en-IN",
+        publisher: { "@id": orgId },
+      },
+    ],
+  };
+}
+
+/**
+ * `Organization` for an organizer's `/o/[orgSlug]` profile.
+ *
+ * `canonicalUrl` is the absolute profile URL. `name` and `about` are organizer-typed, so the
+ * result must be rendered through `jsonLdScript()`. Optional fields are omitted, never emitted
+ * empty. `sameAs` is the organizer's own `website` only — never a guessed social profile — and
+ * `verified` and the brand colour are internal and deliberately not published.
+ */
+export function organizerJsonLd(
+  org: {
+    name: string;
+    about: string | null;
+    logoUrl: string | null;
+    website: string | null;
+  },
+  canonicalUrl: string
+): Record<string, unknown> {
+  const about = (org.about ?? "")
+    .replace(/[#*_>`\[\]]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const description = about.length > 300 ? `${about.slice(0, 297).trimEnd()}…` : about;
+  return {
+    "@context": SCHEMA,
+    "@type": "Organization",
+    "@id": `${canonicalUrl}#organization`,
+    name: org.name,
+    url: canonicalUrl,
+    ...(description ? { description } : {}),
+    ...(org.logoUrl ? { logo: org.logoUrl } : {}),
+    ...(org.website ? { sameAs: [org.website] } : {}),
+  };
+}
