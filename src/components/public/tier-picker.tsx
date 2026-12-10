@@ -374,10 +374,8 @@ export function TierPicker({
 
       {selected && range && checkingOut ? (
         <div className="space-y-4 border-t border-[var(--line)] pt-5">
-          <p className="text-sm text-[var(--ink-muted)]">
-            <span className="numeric font-bold text-[var(--ink)]">{quantity}</span> ×{" "}
-            <span className="font-semibold text-[var(--ink)]">{selected.name}</span>
-          </p>
+          {/* The count and tier are shown — and editable — inside the form, which can add or
+              remove tickets without leaving checkout. */}
           <CheckoutForm
             eventWhen={eventWhen}
             eventWhere={eventWhere}
@@ -388,6 +386,9 @@ export function TierPicker({
             ticketTypeId={selected.id}
             tierName={selected.name}
             quantity={quantity}
+            minQuantity={range.min}
+            maxQuantity={range.max}
+            onQuantityChange={setQuantity}
             fields={fields}
             fileFieldsUnavailable={fileFieldsUnavailable}
             timezone={timezone}

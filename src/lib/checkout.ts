@@ -40,7 +40,9 @@ import {
   classifyConnectedRefusal,
   createConnectedOrder,
   createRazorpayOrder,
+  fetchConnectedOrderPayments,
   fetchConnectedPayment,
+  fetchRazorpayOrderPayments,
   getRazorpayKeyId,
   isRazorpayConfigured,
   type RazorpayPayment,
@@ -3797,4 +3799,121 @@ export async function cancelPendingOrder(
     seatsReturned: released.seatsReturned,
     promoReleased,
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Buyer-initiated release — "change my order" on the review step
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ReleaseCheckoutResult =
+  | { ok: true; released: boolean; seatsReturned: number; promoReleased: boolean }
+  | {
+      ok: false;
+      reason: "NOT_FOUND" | "ALREADY_PAID" | "NOT_PENDING" | "PAYMENT_IN_PROGRESS";
+      message: string;
+    };
+
+/**
+ * The buyer, on the checkout review step, abandons the order they were about to pay for —
+ * because they changed the quantity, or went back to edit their details — and wants its seats and
+ * promo redemption back *now*, so the replacement hold can take them.
+ *
+ * Without this, every "add a ticket" on the review step would strand the previous hold for its
+ * full TTL, and its promo redemption until `releaseAbandonedPromos()` next runs — which is daily.
+ * On a single-use code that is a buyer locked out of their own discount by their own edit.
+ *
+ * **The binding is the pair `orderId` + `razorpayOrderId`, matched exactly.** Both arrive only in
+ * the `/hold` response to the browser that created the order, and the Razorpay id is gateway-random,
+ * so knowing an order's cuid alone (which appears in nothing public, but is not a secret either)
+ * cannot cancel somebody else's checkout. That also confines the route to the two Razorpay rails,
+ * which is its whole scope: a direct-UPI order can carry a claim from a buyer who has already paid
+ * a human, and cancelling that drops them out of the queue `auditUpiClaims()` watches.
+ *
+ * **It asks the gateway first.** A payment that is `authorized` or `captured` against the order
+ * means money is moving, and the release is refused. If the lookup itself fails the release goes
+ * ahead: a capture that later lands on the CANCELLED order is recorded and refunded by
+ * `escalateCapturedPaymentOnClosedOrder()` (every gateway caller passes `paymentCaptured: true`),
+ * so the worst case is a refund, never lost money — whereas refusing would leave the stale hold
+ * blocking the buyer's corrected cart.
+ *
+ * The write itself is `cancelPendingOrder()`, the one definition of "give this order's resources
+ * back"; its conditional flip makes a replay a no-op (`released: false`).
+ */
+export async function releaseCheckoutHold(input: {
+  orderId: string;
+  razorpayOrderId: string;
+}): Promise<ReleaseCheckoutResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: input.orderId },
+    select: {
+      id: true,
+      orgId: true,
+      status: true,
+      razorpayOrderId: true,
+      razorpayAccountId: true,
+      paymentModeSnapshot: true,
+    },
+  });
+
+  const rail = order?.paymentModeSnapshot;
+  if (
+    !order ||
+    !order.razorpayOrderId ||
+    order.razorpayOrderId !== input.razorpayOrderId ||
+    (rail !== "GATEWAY" && rail !== "RAZORPAY_CONNECT")
+  ) {
+    // One answer for "no such order" and "wrong pair": this route is anonymous, and telling the
+    // two apart is an oracle for which cuids are live orders.
+    return { ok: false, reason: "NOT_FOUND", message: "Order not found" };
+  }
+
+  if (order.status === "PAID") {
+    // The webhook beat the buyer's click. The client must collect the tickets (`/confirm` answers
+    // a PAID order with them) and must never take a second hold on top of a paid order.
+    return { ok: false, reason: "ALREADY_PAID", message: "This order has already been paid." };
+  }
+  if (order.status !== "PENDING") {
+    // FAILED or CANCELLED — `payment.failed` already gave the seats back. Nothing to release, and
+    // the client may go on to a fresh hold.
+    return { ok: false, reason: "NOT_PENDING", message: "This order is no longer open." };
+  }
+
+  const payments = await lookupOrderPayments(order.orgId, rail, order.razorpayOrderId, order.razorpayAccountId);
+  if (payments?.some((p) => p.status === "authorized" || p.status === "captured")) {
+    return {
+      ok: false,
+      reason: "PAYMENT_IN_PROGRESS",
+      message:
+        "A payment for this order is already being processed. Wait a moment — if it completes, your tickets will arrive by email.",
+    };
+  }
+
+  const result = await cancelPendingOrder(order.id, {
+    status: "CANCELLED",
+    reason: "Buyer changed their order before paying",
+  });
+  return {
+    ok: true,
+    released: result.cancelled,
+    seatsReturned: result.seatsReturned,
+    promoReleased: result.promoReleased,
+  };
+}
+
+/** Every payment Razorpay holds against the order, or `null` when it could not be asked. */
+async function lookupOrderPayments(
+  orgId: string,
+  rail: "GATEWAY" | "RAZORPAY_CONNECT",
+  razorpayOrderId: string,
+  razorpayAccountId: string | null
+): Promise<RazorpayPayment[] | null> {
+  if (rail === "GATEWAY") {
+    const lookup = await fetchRazorpayOrderPayments(razorpayOrderId);
+    return lookup.ok ? lookup.value : null;
+  }
+  const creds = await getConnectCreds(orgId);
+  // A reconnected, different account does not hold this order; asking it answers nothing.
+  if (!creds.ok || creds.accountId !== razorpayAccountId) return null;
+  const lookup = await fetchConnectedOrderPayments(creds, razorpayOrderId);
+  return lookup.ok ? lookup.value : null;
 }
