@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx, src/lib/plan-limits.ts, src/lib/plans.ts, src/app/dashboard/billing/page.tsx */}
+{/* Sources: src/components/dashboard/tier-editor.tsx, src/components/dashboard/event-composer.tsx, src/lib/inventory.ts, src/lib/seats.ts, src/lib/revalidate-event.ts, src/components/public/data.ts, src/lib/constants.ts, src/app/api/events/[id]/tiers/route.ts, src/components/public/tier-picker.tsx, src/components/dashboard/event-form.tsx, src/lib/invites.ts, src/components/dashboard/invite-panel.tsx, src/lib/plan-limits.ts, src/lib/plans.ts, src/app/dashboard/billing/page.tsx */}
 
 A ticket type is a thing someone can buy: a price, a capacity, and the rules around both.
 
@@ -123,6 +123,8 @@ change it rather than give up.
 When someone starts a checkout, their seats are **held** — counted against capacity but not yet
 sold. If they do not pay, the hold expires and the seats come back automatically. You do not
 have to do anything, and you will sometimes see availability move without a sale.
+The public event page counts held seats as taken straight away, so the number a visitor sees is
+what is genuinely left, and it goes back up as soon as a hold lapses or an order is cancelled.
 
 <Callout tone="note" title="Holds last longer on the direct-UPI rail">
 A Razorpay checkout holds seats for <Num>10</Num> minutes, which is plenty for a card. A direct

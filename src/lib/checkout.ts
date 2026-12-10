@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { Prisma, type FeeBearer, type OrderStatus, type PaymentMode } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import {
+  revalidateEventPageForEvent,
+  revalidateEventPageForOrder,
+} from "@/lib/revalidate-event";
 import { HOLD_TTL_MINUTES, VPA_HOLD_TTL_MINUTES } from "@/lib/constants";
 import { buildUpiIntentUri, isValidVpa, normalizeUtr } from "@/lib/upi";
 import { buildMealCouponRows } from "@/lib/meal-coupons";
@@ -1321,6 +1325,10 @@ export async function createPendingOrder(
     };
   }
 
+  // The seats are taken: tell the public page. Not inside takeHold() (that module knows nothing
+  // of routes) and not in a transaction — it never throws and is only a cache hint.
+  await revalidateEventPageForEvent(event.id);
+
   const buyerPhone = input.buyer.phone?.trim() ? normalizeE164(input.buyer.phone) : null;
   const attendees: AttendeeSnapshot[] = plan.map((_, index) => {
     const supplied = input.attendees?.[index];
@@ -1413,7 +1421,7 @@ export async function createPendingOrder(
     }, ORDER_TX_OPTIONS);
   } catch (err) {
     // 6. Compensate: the hold is the one resource taken outside the transaction.
-    await releaseHoldQuietly(held.hold.id);
+    await releaseHoldQuietly(held.hold.id, event.id);
     if (promoFailure) {
       const failure: { message: string; reason: PromoFailureReason } = promoFailure;
       return {
@@ -1474,9 +1482,12 @@ function isUniqueViolation(err: unknown, field: string): boolean {
   return typeof target === "string" ? target.includes(field) : true;
 }
 
-async function releaseHoldQuietly(holdId: string): Promise<void> {
+async function releaseHoldQuietly(holdId: string, eventId: string): Promise<void> {
   try {
-    await releaseHold(holdId);
+    const released = await releaseHold(holdId);
+    if (released.seatsReturned > 0) {
+      await revalidateEventPageForEvent(eventId, { seatsReturned: true });
+    }
   } catch (err) {
     // The hold expires on its own within the TTL and the reap returns the seats, so a failed
     // compensation costs availability for minutes, not correctness. Losing the original error
@@ -2506,6 +2517,10 @@ export async function markOrderPaid(input: MarkOrderPaidInput): Promise<MarkOrde
     ticketCount: ticketRows.length,
     totalPaise: order.totalPaise,
   };
+
+  // Seats moved held → sold. After the commit, never inside it: the payment transaction is a
+  // four-statement lock window. Never throws, so it cannot undo a mint.
+  await revalidateEventPageForEvent(order.eventId);
 
   if (input.fulfill === false) return result;
   return { ...result, delivery: await fulfillOrder(order.id) };
@@ -4117,6 +4132,9 @@ export async function cancelPendingOrder(
   }
 
   const released = await releaseHoldForOrder(orderId);
+  if (released.seatsReturned > 0) {
+    await revalidateEventPageForOrder(orderId, { seatsReturned: true });
+  }
 
   let promoReleased = false;
   if (claimed.count > 0 && order.promoCodeId) {
