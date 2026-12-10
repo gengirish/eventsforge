@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { CalendarDays, CircleHelp, MessageCircle, Receipt, ScanLine, Settings, Wallet } from "lucide-react";
+import { ThemeSwitcher } from "@/components/theme-switcher";
 import { cn } from "@/lib/utils";
 
 /**
@@ -116,7 +117,10 @@ export function DashboardNav({
           </ul>
         </nav>
 
-        {accountSlot ? <div className="ml-auto">{accountSlot}</div> : null}
+        <div className="ml-auto flex items-center gap-3">
+          <ThemeSwitcher />
+          {accountSlot}
+        </div>
       </div>
     </header>
   );

@@ -1,4 +1,4 @@
-{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts, src/app/api/checkout/quote/route.ts */}
+{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/components/public/order-summary.tsx, src/app/api/checkout/release/route.ts, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts, src/app/api/checkout/quote/route.ts */}
 
 Pick a ticket, fill in your details, pay. Your ticket arrives by email as a link.
 
@@ -11,6 +11,10 @@ If the button is not available, the page says why — *tickets are not on sale y
 is on sale right now*, or *sales closed*. None of those mean something is broken.
 
 ## Your details
+
+The number of tickets is at the top of the form, and you can still add or remove tickets there.
+If the event asks questions for each person, a section appears for every ticket you add, and
+whatever you already typed is kept.
 
 Name, email, and optionally a phone number.
 
@@ -36,12 +40,32 @@ way**.
 
 ## Paying
 
-Before you confirm, the checkout shows an **order summary**: each ticket and quantity, any
-discount, and the total you will pay. If you have a promo code, type it and press **Apply** — the
-summary updates, or the box tells you straight away if the code is not valid for this event.
+While you fill in the form, an **order summary** under it shows each ticket and quantity, any
+discount, and the total. If you have a promo code, type it and press **Apply** — the summary
+updates, or the box tells you straight away if the code is not valid for this event.
 
 Your seats are held while you pay, and the exact amount is shown again on the payment screen before
 any money moves.
+
+### Checking your order before you pay
+
+When an event takes card and UPI payments through Razorpay, there is one more step after the
+form: a **review** of the order as it is actually held, before the payment window opens. It lists
+every charge separately:
+
+- **Tickets** — how many, of which type, and the price each.
+- **Discount** — if you entered a promo code, the code and how much it took off.
+- **Booking fee** — only if this event adds one to your price. When it does, the summary shows how
+  it was worked out.
+- **Total to pay** — the amount the payment window will charge.
+
+You can still **add or remove tickets** here. Press **Update total** and the summary is priced
+again. If the event asks questions for each attendee, adding a ticket takes you back to the form
+so you can answer them for the new person. **Edit details** takes you back to the form too.
+
+Tick the box to confirm you have checked the summary and agree to pay the total. The **Pay**
+button stays off until you do. If the total changes, for example because you changed the number
+of tickets, the box is cleared and you confirm again.
 
 Two things can happen:
 

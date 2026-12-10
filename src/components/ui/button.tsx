@@ -32,7 +32,7 @@ const buttonVariants = cva(
           "grad-primary text-white shadow-[0_1px_2px_oklch(0_0_0/40%)] transition-[transform,box-shadow] duration-[var(--dur)] ease-[var(--ease)] hover:-translate-y-px hover:shadow-[var(--shadow-hover)] active:translate-y-0 active:scale-[0.98] disabled:bg-none disabled:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)] disabled:shadow-none",
         /** The amber signature. At most one on any screen. */
         signature:
-          "bg-[var(--forge)] text-[var(--canvas)] shadow-[0_1px_2px_oklch(0_0_0/40%)] transition-[transform,box-shadow,background-color] duration-[var(--dur)] ease-[var(--ease)] hover:-translate-y-px hover:shadow-[0_6px_20px_-6px_var(--forge)] active:translate-y-0 active:scale-[0.98] disabled:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)] disabled:shadow-none",
+          "bg-[var(--forge)] text-[var(--forge-ink)] shadow-[0_1px_2px_oklch(0_0_0/40%)] transition-[transform,box-shadow,background-color] duration-[var(--dur)] ease-[var(--ease)] hover:-translate-y-px hover:shadow-[0_6px_20px_-6px_var(--forge)] active:translate-y-0 active:scale-[0.98] disabled:bg-[var(--surface-sunk)] disabled:text-[var(--ink-faint)] disabled:shadow-none",
         outline:
           "border border-[var(--line-strong)] bg-transparent text-[var(--ink)] transition-[background-color,border-color,transform] duration-[var(--dur)] ease-[var(--ease)] hover:bg-[var(--surface-raised)] active:scale-[0.98] disabled:text-[var(--ink-faint)]",
         secondary:

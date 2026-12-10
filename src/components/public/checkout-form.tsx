@@ -11,7 +11,8 @@ import { FieldInput, Labelled } from "@/components/public/registration-fields";
 import { useErrorFocus } from "@/components/use-error-focus";
 import { hasPendingFiles, resolvePendingFiles } from "@/components/public/registration-file-upload";
 import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
-import { formatPaise } from "@/components/format";
+import { formatPaise, formatTime12, zoneLabel } from "@/components/format";
+import { OrderSummary, QuantityStepper, type HoldMoney } from "@/components/public/order-summary";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
 import type { QuoteDto } from "@/app/api/checkout/quote/route";
@@ -28,7 +29,7 @@ import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout
  * summary before submit, `/api/checkout/hold` for what is actually charged — because a total
  * assembled in a browser is a total that can disagree with the one the buyer is charged. The
  * quote is priced by the same functions as the hold and writes nothing; the hold is the
- * authority, and its amount is the one the payment step shows.
+ * authority, and its amount is the one the review step and the payment step show.
  *
  * It also never decides whether payment is required. `requiresPayment` comes back from the
  * server (`totalPaise === 0`), so a ₹0 order skipping the gateway is a server fact, not a
@@ -36,9 +37,21 @@ import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout
  *
  * ── The flow ─────────────────────────────────────────────────────────────────
  *
- *   details → POST /hold → (free)     → POST /confirm         → done
- *                        → (gateway)  → Razorpay → POST /confirm → done
+ *   details → POST /hold → (free)     → POST /confirm                              → done
+ *                        → (gateway)  → review → consent → Razorpay → POST /confirm → done
  *                        → (UPI)      → UpiCheckoutPanel (own claim flow)  → "recorded, not confirmed"
+ *
+ * **The review step is where the buyer sees what they are paying for, and agrees to it.** It
+ * renders the hold's own `money` — tickets, discount, booking fee, total — so the summary is the
+ * server's arithmetic, not ours, and Razorpay opens only after an unticked consent box has been
+ * ticked against *that* total. A re-priced order (quantity changed, hold expired, a failed payment)
+ * clears the consent whenever the total moves.
+ *
+ * **Changing the quantity after a hold is a new hold.** The review step releases the old order
+ * through `POST /api/checkout/release` first — giving back its seats and promo redemption — and
+ * then holds again, so the new total is again a server number. Adding a ticket on an event with
+ * per-attendee questions goes back to the details step instead, because the new attendee's
+ * answers are required before `/hold` will accept the cart.
  *
  * The hold is taken *before* payment, which is what makes the seats actually reserved while
  * the buyer is paying. On the gateway rail it expires in `HOLD_TTL_MINUTES`; on the direct-UPI
@@ -53,19 +66,11 @@ import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout
  * that.
  */
 
-type Money = {
-  subtotalPaise: number;
-  discountPaise: number;
-  platformFeePaise: number;
-  totalPaise: number;
-  ticketCount: number;
-};
-
 type HoldResponse = {
   orderId: string;
   reference: string;
   expiresAt: string;
-  money: Money;
+  money: HoldMoney;
   ticketCount: number;
   requiresPayment: boolean;
   promo: { code: string; discountPaise: number } | null;
@@ -78,7 +83,27 @@ type HoldResponse = {
   upi: UpiHold | null;
 };
 
-type Step = "details" | "working" | "done" | "upi";
+type Step = "details" | "review" | "done" | "upi";
+
+/** A Razorpay-rail hold awaiting the buyer's consent. `razorpay` is non-null by construction. */
+type Review = {
+  data: HoldResponse;
+  /** `data.razorpay`, narrowed: a review only exists for an order Checkout can open. */
+  razorpay: { orderId: string; amountPaise: number; keyId: string };
+  /** True once the order can no longer be paid as-is — a failed payment cancels it server-side. */
+  stale: boolean;
+};
+
+type Payment = { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature?: string };
+
+/** A hold this close to expiry is re-taken before Razorpay opens, not gambled on. */
+const HOLD_EXPIRY_MARGIN_MS = 30_000;
+
+/** Keep the answers already given; pad or trim to the new ticket count. */
+function resizeAnswers(prev: Record<string, unknown>[], n: number): Record<string, unknown>[] {
+  if (n <= prev.length) return prev.slice(0, n);
+  return [...prev, ...Array.from({ length: n - prev.length }, () => ({}))];
+}
 
 type QuoteFetch =
   | { ok: true; data: QuoteDto }
@@ -126,7 +151,10 @@ export function CheckoutForm({
   eventTitle,
   ticketTypeId,
   tierName,
-  quantity,
+  quantity: initialQuantity,
+  minQuantity,
+  maxQuantity,
+  onQuantityChange,
   fields,
   fileFieldsUnavailable,
   timezone,
@@ -140,7 +168,14 @@ export function CheckoutForm({
   eventTitle: string;
   ticketTypeId: string;
   tierName: string;
+  /** The count picked on the event page. The buyer may change it here; see `onQuantityChange`. */
   quantity: number;
+  /** The tier's own per-order bounds (`quantityRange()`), so the stepper here obeys the same rule
+   *  as the one on the event page. The server enforces them again at `/hold`. */
+  minQuantity: number;
+  maxQuantity: number;
+  /** Told about every change, so "Back" returns to the event page with the count the buyer chose. */
+  onQuantityChange?: (n: number) => void;
   fields: FormFieldDef[];
   /** True when the form asks for a FILE answer and this deployment has no `BLOB_READ_WRITE_TOKEN`
    *  — a configuration fact resolved server-side (`hasUnavailableFileField()`), not something
@@ -186,7 +221,24 @@ export function CheckoutForm({
     }
   }, [paymentMode, unitPricePaise]);
   const [step, setStep] = useState<Step>("details");
+  /** A request is in flight — the hold, the release, the gateway or the confirm. */
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Something the buyer should know that is not a failure, e.g. "the total changed". */
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [quantity, setQuantityState] = useState(initialQuantity);
+  const [review, setReview] = useState<Review | null>(null);
+  /** The count on the review step's stepper. Differs from the held count until "Update" is pressed. */
+  const [draftQuantity, setDraftQuantity] = useState(initialQuantity);
+  /**
+   * "I have checked the summary and agree to pay ₹X." Ships unticked and is cleared whenever the
+   * held total changes, so the consent given is always to the amount on screen.
+   */
+  const [consent, setConsent] = useState(false);
+  /** Payment went through Razorpay but `/confirm` could not settle it. Paying again would risk a
+   *  double charge, so the review step stops offering the button. */
+  const [unconfirmed, setUnconfirmed] = useState(false);
 
   /**
    * Announced *and* focused. This is the longest form on the public surface — per-ticket
@@ -243,14 +295,12 @@ export function CheckoutForm({
   const promoErrorRef = useRef<HTMLParagraphElement>(null);
   useErrorFocus(promoErrorRef, promoError);
   const [applying, setApplying] = useState(false);
-  /** Shown once at the top of the form after "Release seats and start over". */
-  const [notice, setNotice] = useState<string | null>(null);
 
   /**
-   * The order summary's numbers, from `/api/checkout/quote` — keyed on the cart they priced, so a
-   * stale answer is never shown against a changed quantity or code (it reads as "loading"
-   * instead). Re-fetched whenever the tier, quantity or applied code changes. The setState calls
-   * all happen after the `await`, never synchronously in the effect body.
+   * The details step's summary numbers, from `/api/checkout/quote` — keyed on the cart they
+   * priced, so a stale answer is never shown against a changed quantity or code (it reads as
+   * "loading" instead). Re-fetched whenever the tier, quantity or applied code changes. The
+   * setState calls all happen after the `await`, never synchronously in the effect body.
    */
   const quoteKey = `${ticketTypeId}|${quantity}|${appliedCode ?? ""}`;
   const [quoteResult, setQuoteResult] = useState<{
@@ -452,7 +502,6 @@ export function CheckoutForm({
     );
   }
 
-  const busy = step === "working";
 
   /**
    * The phone box, read once. `optionalPhoneSchema` is the shared definition, imported rather
@@ -479,6 +528,309 @@ export function CheckoutForm({
     const read = readPhone(buyer.phone);
     return read.ok ? read.phone : null;
   })();
+
+  /** The ticket count changed on the details step. Answers already typed are kept. */
+  function changeQuantity(n: number) {
+    setQuantityState(n);
+    setDraftQuantity(n);
+    setTicketAnswers((prev) => resizeAnswers(prev, n));
+    onQuantityChange?.(n);
+  }
+
+  /**
+   * Upload any chosen files and return the answers exactly as `/hold` will receive them.
+   *
+   * `createPendingOrder()` runs `validateSubmission()` BEFORE `takeHold()` — the answers are
+   * checked, and therefore must already be real `FileAnswer` objects, before a single seat is
+   * reserved. A `{ pending: File }` reaching `/hold` is not a real answer to Zod's `FILE` shape
+   * (`z.url()` on a value that is not even a string), so uploading here — ahead of the hold — is
+   * what turns "the buyer attached something" into something the server can accept at all.
+   * Uploading lazily inside `FieldInput` would mean firing on every pick rather than once per
+   * submit, which is exactly the load the upload route's 5/min budget is sized against.
+   *
+   * Local copies are returned, not read back from state — `setAnswers` is async and the hold body
+   * is built in the same tick, so the setters only keep already-uploaded files out of a retry.
+   */
+  async function resolveAnswers(perTicket: Record<string, unknown>[]): Promise<
+    | { ok: true; order: Record<string, unknown>; tickets: Record<string, unknown>[] }
+    | { ok: false; message: string }
+  > {
+    let orderAnswers: Record<string, unknown> = answers;
+    let perTicketAnswers: Record<string, unknown>[] = perTicket;
+
+    if (!hasPendingFiles(answers) && !perTicket.some(hasPendingFiles)) {
+      return { ok: true, order: orderAnswers, tickets: perTicketAnswers };
+    }
+
+    const uploadedOrder = await resolvePendingFiles(answers, eventId);
+    if (!uploadedOrder.ok) return { ok: false, message: uploadedOrder.message };
+    orderAnswers = uploadedOrder.map;
+    setAnswers(orderAnswers);
+
+    // One ticket at a time, committing each success back into state as it lands — a failure on
+    // attendee 3 of 4 must not force attendees 1 and 2's already-uploaded files to be re-sent (and
+    // re-billed against the rate limit) on the buyer's next attempt.
+    for (let i = 0; i < perTicketAnswers.length; i++) {
+      const uploaded = await resolvePendingFiles(perTicketAnswers[i], eventId);
+      if (!uploaded.ok) return { ok: false, message: uploaded.message };
+      perTicketAnswers = perTicketAnswers.map((ta, idx) => (idx === i ? uploaded.map : ta));
+      setTicketAnswers(perTicketAnswers);
+    }
+    return { ok: true, order: orderAnswers, tickets: perTicketAnswers };
+  }
+
+  /** Reserve the seats and open the order. Every number the buyer is later shown comes from here. */
+  async function placeHold(
+    qty: number,
+    form: { order: Record<string, unknown>; tickets: Record<string, unknown>[] },
+    phone: string | null,
+    code: string | null
+  ): Promise<
+    { ok: true; data: HoldResponse } | { ok: false; message: string; reason: string | null }
+  > {
+    const holdRes = await fetch("/api/checkout/hold", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        eventId,
+        buyer: {
+          name: buyer.name.trim(),
+          email: buyer.email.trim().toLowerCase(),
+          // Already E.164 — normalised by the same schema the route parses.
+          ...(phone ? { phone } : {}),
+        },
+        // Permission to be told about *future* events — never the delivery of this one, which
+        // happens regardless of this box.
+        //
+        // TOP-LEVEL, not inside `buyer`, because that is where `checkoutHoldSchema` declares it
+        // and where the route reads `input.marketingOptIn`. Nested, it was stripped by `buyer`'s
+        // own schema and the top-level default of `false` won — so every consent recorded as a
+        // refusal, with typecheck and lint both green. A silently dropped field is the failure
+        // mode this whole shape is meant to make impossible; keep the three in step.
+        marketingOptIn,
+        // Top-level for the same reason as `marketingOptIn`. Without a number there is nothing to
+        // consent to, so nothing is sent.
+        whatsappOptIn: whatsappOptIn && Boolean(phone),
+        items: [{ ticketTypeId, quantity: qty }],
+        // Omitted entirely when blank, rather than sent as "". The schema takes an optional
+        // nullable string and `createPendingOrder` only looks it up when it is non-empty, so an
+        // empty box must not turn into a lookup that fails. Only an applied code is sent — the
+        // one the summary priced — never whatever is sitting in the box.
+        ...(code ? { promoCode: code } : {}),
+        ...(orderFields.length || ticketFields.length
+          ? { form: { order: form.order, tickets: form.tickets } }
+          : {}),
+      }),
+    });
+
+    const hold = await holdRes.json().catch(() => null);
+    if (!holdRes.ok || !hold?.success) {
+      return {
+        ok: false,
+        message: messageFor(hold, holdRes.status),
+        reason: typeof hold?.reason === "string" ? hold.reason : null,
+      };
+    }
+    return { ok: true, data: hold.data as HoldResponse };
+  }
+
+  /**
+   * Route a fresh hold to its rail: the UPI panel, straight to `/confirm` for a ₹0 order, or the
+   * review step for a Razorpay order.
+   *
+   * `previousTotal` is the total of the order this hold replaced (null on a first hold). Consent is
+   * kept only when the new total is the same amount the buyer already agreed to; `payNow` then
+   * carries straight on into the gateway, which is what makes "Pay" after an expired hold one
+   * click rather than two.
+   */
+  async function afterHold(
+    data: HoldResponse,
+    phone: string | null,
+    opts: { previousTotal: number | null; payNow?: boolean }
+  ) {
+    setAppliedPromo(data.promo);
+    setReference(data.reference);
+    setBuyerEmail(buyer.email.trim().toLowerCase());
+    setUnconfirmed(false);
+
+    // ── Direct UPI: hand off to the QR/UTR panel, never to Razorpay or /confirm ──────────────
+    // There is no gateway on this rail, so nothing here can "confirm" a payment — only a human
+    // organizer can, later, from the dashboard. `data.razorpay` is null whenever `data.upi` is
+    // set (exactly one of the two is non-null for a paid order — see `HoldResponse.upi`).
+    if (data.upi) {
+      setReview(null);
+      setUpiHold({ orderId: data.orderId, expiresAt: data.expiresAt, upi: data.upi });
+      setStep("upi");
+      return;
+    }
+
+    // ── ₹0: nothing to pay, nothing to consent to. ──────────────────────────────────────────
+    if (!data.requiresPayment) {
+      setReview(null);
+      await confirm(data, null);
+      return;
+    }
+
+    const rz = data.razorpay;
+    if (!rz || !rz.keyId) {
+      setReview(null);
+      setStep("details");
+      setError("Payments are not available for this event right now.");
+      return;
+    }
+
+    const next: Review = {
+      data,
+      razorpay: { orderId: rz.orderId, amountPaise: rz.amountPaise, keyId: rz.keyId },
+      stale: false,
+    };
+    const sameTotal = opts.previousTotal === data.money.totalPaise;
+    const keepConsent = sameTotal && consent;
+
+    setReview(next);
+    setDraftQuantity(data.money.ticketCount);
+    setStep("review");
+    if (!keepConsent) setConsent(false);
+    if (opts.previousTotal !== null && !sameTotal) {
+      setNotice("The total has changed. Check the summary and confirm again.");
+    }
+    if (opts.payNow && keepConsent) await openAndConfirm(next, phone);
+  }
+
+  /** Open Razorpay for a reviewed order and confirm whatever it returns. */
+  async function openAndConfirm(r: Review, phone: string | null) {
+    const paid = await openRazorpayCheckout({
+      keyId: r.razorpay.keyId,
+      orderId: r.razorpay.orderId,
+      amountPaise: r.razorpay.amountPaise,
+      name: eventTitle,
+      description: `${r.data.money.ticketCount} × ${tierName}`,
+      // `phone`, not `buyer.phone`: the gateway is handed the normalised number.
+      prefill: { name: buyer.name, email: buyer.email, contact: phone ?? "" },
+    });
+
+    if (!paid.ok) {
+      if (paid.reason === "DISMISSED") {
+        // Dismissing the gateway is not an error to shout about — the hold is untouched and the
+        // same Razorpay order can be opened again.
+        setError(
+          `Payment was cancelled. Your seats are held until ${formatTime12(r.data.expiresAt, timezone)} if you want to try again.`
+        );
+      } else if (paid.reason === "FAILED") {
+        // `payment.failed` cancels the order server-side and returns its seats, so this order can
+        // no longer be paid as it stands. "Pay" re-holds first (see `pay()`).
+        setReview({ ...r, stale: true });
+        setError(`The payment did not go through: ${paid.message} Press Pay to try again.`);
+      } else {
+        setError(paid.message);
+      }
+      return;
+    }
+    await confirm(r.data, paid.payload);
+  }
+
+  /** Confirm an order. The webhook may well have beaten us here; that is fine. */
+  async function confirm(data: HoldResponse, payment: Payment | null) {
+    const confirmRes = await fetch("/api/checkout/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ orderId: data.orderId, ...(payment ?? {}) }),
+    });
+
+    const confirmed = await confirmRes.json().catch(() => null);
+    if (!confirmRes.ok || !confirmed?.success) {
+      if (data.requiresPayment) {
+        // The money may have left the buyer's account even though this call failed. Never say
+        // "payment failed" here — the webhook is authoritative and will settle it. And never offer
+        // "Pay" again on this screen: that is how a buyer pays twice.
+        setUnconfirmed(true);
+        setError(
+          `We could not confirm your order automatically. If you were charged, your tickets will arrive by email shortly — quote ${data.reference}.`
+        );
+      } else {
+        setError(messageFor(confirmed, confirmRes.status));
+        setStep("details");
+      }
+      return;
+    }
+
+    // Present on every success path, including the one where the webhook settled the order
+    // first. Defaulted rather than assumed: an older server, or a delivery-only response, must
+    // degrade to the email-only panel instead of throwing on the buyer's success screen.
+    setIssued(Array.isArray(confirmed.data?.tickets) ? confirmed.data.tickets : []);
+    setStep("done");
+  }
+
+  /**
+   * Give the reviewed order's seats and promo redemption back before replacing it.
+   *
+   * "paid" means the webhook settled it while the buyer was looking at the summary — the caller
+   * collects the tickets rather than holding again. An order that is already closed (a failed
+   * payment cancelled it) has nothing left to release, which is the same as success here.
+   */
+  async function release(r: Review): Promise<"released" | "paid" | { error: string }> {
+    const res = await fetch("/api/checkout/release", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ orderId: r.data.orderId, razorpayOrderId: r.razorpay.orderId }),
+    });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body?.success) return "released";
+    if (body?.reason === "ALREADY_PAID") return "paid";
+    if (body?.reason === "NOT_PENDING" || body?.reason === "NOT_FOUND") return "released";
+    return { error: messageFor(body, res.status) };
+  }
+
+  /** Release the reviewed order and price a new one. Lands back on details if the new hold fails. */
+  async function requote(
+    r: Review,
+    qty: number,
+    perTicket: Record<string, unknown>[],
+    phone: string | null,
+    opts: { payNow: boolean }
+  ) {
+    const released = await release(r);
+    if (released === "paid") {
+      await confirm(r.data, null);
+      return;
+    }
+    if (released !== "released") {
+      setError(released.error);
+      return;
+    }
+
+    // From here the old order is gone, so any failure leaves nothing on the review step to pay
+    // for: back to details, with the reason.
+    const resolved = await resolveAnswers(perTicket);
+    if (!resolved.ok) {
+      setReview(null);
+      setStep("details");
+      setError(resolved.message);
+      return;
+    }
+    const held = await placeHold(qty, resolved, phone, appliedCode);
+    if (!held.ok) {
+      setReview(null);
+      setStep("details");
+      if (!promoRefused(held)) setError(held.message);
+      return;
+    }
+    await afterHold(held.data, phone, { previousTotal: r.data.money.totalPaise, payNow: opts.payNow });
+  }
+
+  /** Run one buyer action with the shared busy flag and the shared "connection" failure. */
+  async function run(action: () => Promise<void>) {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await action();
+    } catch {
+      setError("Something went wrong. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   /**
    * Apply: price the cart with this code through `/api/checkout/quote`. Nothing is redeemed or
@@ -510,11 +862,20 @@ export function CheckoutForm({
     setPromoError(null);
   }
 
+  /**
+   * The code passed Apply and was refused at the hold — most likely its last redemption went to
+   * another buyer in between. Same place as an Apply refusal; nothing was held. True when handled.
+   */
+  function promoRefused(held: { message: string; reason: string | null }): boolean {
+    if (held.reason !== "PROMO_INVALID") return false;
+    setAppliedCode(null);
+    setPromoError(held.message || "That promo code can no longer be used.");
+    return true;
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (applying) return;
-    setError(null);
-    setNotice(null);
+    if (busy || applying) return;
 
     // A code typed but never applied is applied now, so the buyer never submits past a code that
     // would be refused or a total they have not seen. A refusal stops here, before any seat is
@@ -522,11 +883,13 @@ export function CheckoutForm({
     let codeToSend = appliedCode;
     const typedCode = promoCode.trim();
     if (typedCode && typedCode !== appliedCode) {
+      setError(null);
+      setNotice(null);
       codeToSend = await applyPromo();
       if (!codeToSend) return;
     }
 
-    // Before `setStep("working")` — a rejected phone number never leaves the details step, so
+    // Checked before anything is sent — a rejected phone number never leaves the details step, so
     // the buyer is not shown a spinner for a round trip that was never made.
     const read = readPhone(buyer.phone);
     if (!read.ok) {
@@ -538,202 +901,270 @@ export function CheckoutForm({
     // What was typed becomes what will be stored, in the field the buyer is still looking at.
     if (phone && phone !== buyer.phone) setBuyer((b) => ({ ...b, phone }));
 
-    setStep("working");
-
-    try {
-      // ── 0. Upload any chosen files before touching inventory ─────────────
-      //
-      // `createPendingOrder()` runs `validateSubmission()` BEFORE `takeHold()` — the answers are
-      // checked, and therefore must already be real `FileAnswer` objects, before a single seat is
-      // reserved. A `{ pending: File }` reaching `/hold` is not a real answer to Zod's `FILE`
-      // shape (`z.url()` on a value that is not even a string), so uploading here — ahead of the
-      // hold — is what turns "the buyer attached something" into something the server can accept
-      // at all. Uploading lazily inside `FieldInput` would mean firing on every keystroke-adjacent
-      // pick rather than once per submit, which is exactly the load the upload route's 5/min
-      // budget is sized against — see its header comment.
-      //
-      // Local copies, not the state setters' return values — `setAnswers` is async and the hold
-      // body below is built in this same tick, so the values sent to `/hold` come from these
-      // locals while the setters are only for keeping already-uploaded files out of a retry.
-      let orderAnswers: Record<string, unknown> = answers;
-      let perTicketAnswers: Record<string, unknown>[] = ticketAnswers;
-
-      const anyPending =
-        hasPendingFiles(answers) || ticketAnswers.some(hasPendingFiles);
-
-      if (anyPending) {
-        const uploadedOrder = await resolvePendingFiles(answers, eventId);
-        if (!uploadedOrder.ok) {
-          setError(uploadedOrder.message);
-          setStep("details");
-          return;
-        }
-        orderAnswers = uploadedOrder.map;
-        setAnswers(orderAnswers);
-
-        // One ticket at a time, committing each success back into state as it lands — a failure
-        // on attendee 3 of 4 must not force attendees 1 and 2's already-uploaded files to be
-        // re-sent (and re-billed against the rate limit) on the buyer's next attempt.
-        for (let i = 0; i < perTicketAnswers.length; i++) {
-          const uploaded = await resolvePendingFiles(perTicketAnswers[i], eventId);
-          if (!uploaded.ok) {
-            setError(uploaded.message);
-            setStep("details");
-            return;
-          }
-          perTicketAnswers = perTicketAnswers.map((ta, idx) => (idx === i ? uploaded.map : ta));
-          setTicketAnswers(perTicketAnswers);
-        }
-      }
-
-      // ── 1. Reserve the seats and open the order ──────────────────────────
-      const holdRes = await fetch("/api/checkout/hold", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          eventId,
-          buyer: {
-            name: buyer.name.trim(),
-            email: buyer.email.trim().toLowerCase(),
-            // Already E.164 — normalised above by the same schema the route parses.
-            ...(phone ? { phone } : {}),
-          },
-          // Permission to be told about *future* events — never the delivery of this one, which
-          // happens regardless of this box.
-          //
-          // TOP-LEVEL, not inside `buyer`, because that is where `checkoutHoldSchema` declares it
-          // and where the route reads `input.marketingOptIn`. Nested, it was stripped by `buyer`'s
-          // own schema and the top-level default of `false` won — so every consent recorded as a
-          // refusal, with typecheck and lint both green. A silently dropped field is the failure
-          // mode this whole shape is meant to make impossible; keep the three in step.
-          marketingOptIn,
-          // Top-level for the same reason as `marketingOptIn`. `phone` is the normalised number
-          // from this submit; without one there is nothing to consent to, so nothing is sent.
-          whatsappOptIn: whatsappOptIn && Boolean(phone),
-          items: [{ ticketTypeId, quantity }],
-          // Omitted entirely when blank, rather than sent as "". The schema takes an optional
-          // nullable string and `createPendingOrder` only looks it up when it is non-empty, so an
-          // empty box must not turn into a lookup that fails. Only an applied code is sent —
-          // the one the summary priced.
-          ...(codeToSend ? { promoCode: codeToSend } : {}),
-          ...(orderFields.length || ticketFields.length
-            ? { form: { order: orderAnswers, tickets: perTicketAnswers } }
-            : {}),
-        }),
-      });
-
-      const hold = await holdRes.json().catch(() => null);
-      if (!holdRes.ok || !hold?.success) {
-        if (hold?.reason === "PROMO_INVALID") {
-          // The code passed Apply and was refused at the hold — most likely its last redemption
-          // went to another buyer in between. Same place as an Apply refusal; nothing was held.
-          setAppliedCode(null);
-          setPromoError(hold.error ?? "That promo code can no longer be used.");
-          setStep("details");
-          return;
-        }
-        setError(messageFor(hold, holdRes.status));
-        setStep("details");
+    await run(async () => {
+      const resolved = await resolveAnswers(ticketAnswers);
+      if (!resolved.ok) {
+        setError(resolved.message);
         return;
       }
-
-      const data: HoldResponse = hold.data;
-      setAppliedPromo(data.promo);
-      setReference(data.reference);
-      setBuyerEmail(buyer.email.trim().toLowerCase());
-
-      // ── 1b. Direct UPI: hand off to the QR/UTR panel, never to Razorpay or /confirm ──────
-      // There is no gateway on this rail, so nothing here can "confirm" a payment — only a
-      // human organizer can, later, from the dashboard. `requiresPayment` is still true for a
-      // UPI order (the total is not ₹0), but the branch below it is unreachable for one:
-      // `data.razorpay` is null whenever `data.upi` is set (exactly one of the two is non-null
-      // for a paid order — see `HoldResponse.upi`).
-      if (data.upi) {
-        setUpiHold({ orderId: data.orderId, expiresAt: data.expiresAt, upi: data.upi });
-        setStep("upi");
+      const held = await placeHold(quantity, resolved, phone, codeToSend);
+      if (!held.ok) {
+        if (!promoRefused(held)) setError(held.message);
         return;
       }
-
-      // ── 2. Pay, if there is anything to pay ──────────────────────────────
-      let payment: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature?: string } | null =
-        null;
-
-      if (data.requiresPayment) {
-        if (!data.razorpay?.keyId) {
-          setError("Payments are not available for this event right now.");
-          setStep("details");
-          return;
-        }
-
-        const paid = await openRazorpayCheckout({
-          keyId: data.razorpay.keyId,
-          orderId: data.razorpay.orderId,
-          amountPaise: data.razorpay.amountPaise,
-          name: eventTitle,
-          description: `${quantity} × ${tierName}`,
-          // `phone`, not `buyer.phone`: the gateway is handed the normalised number even when
-          // the buyer submitted with Enter and the field never blurred.
-          prefill: { name: buyer.name, email: buyer.email, contact: phone ?? "" },
-        });
-
-        if (!paid.ok) {
-          // Dismissing the gateway is not an error to shout about — the hold simply expires
-          // and the seats go back. Say what happened and let them try again.
-          setError(
-            paid.reason === "DISMISSED"
-              ? "Payment was cancelled. Your seats are held for a few more minutes if you want to try again."
-              : paid.message
-          );
-          setStep("details");
-          return;
-        }
-        payment = paid.payload;
-      }
-
-      // ── 3. Confirm. The webhook may well have beaten us here; that is fine. ──
-      const confirmRes = await fetch("/api/checkout/confirm", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ orderId: data.orderId, ...(payment ?? {}) }),
-      });
-
-      const confirmed = await confirmRes.json().catch(() => null);
-      if (!confirmRes.ok || !confirmed?.success) {
-        // The money may have left the buyer's account even though this call failed. Never say
-        // "payment failed" here — the webhook is authoritative and will settle it.
-        setError(
-          data.requiresPayment
-            ? `We could not confirm your order automatically. If you were charged, your tickets will arrive by email shortly — quote ${data.reference}.`
-            : messageFor(confirmed, confirmRes.status)
-        );
-        setStep("details");
-        return;
-      }
-
-      // Present on every success path, including the one where the webhook settled the order
-      // first. Defaulted rather than assumed: an older server, or a delivery-only response,
-      // must degrade to the email-only panel instead of throwing on the buyer's success screen.
-      setIssued(Array.isArray(confirmed.data?.tickets) ? confirmed.data.tickets : []);
-      setStep("done");
-    } catch {
-      setError("Something went wrong. Check your connection and try again.");
-      setStep("details");
-    }
+      await afterHold(held.data, phone, { previousTotal: null });
+    });
   }
+
+  /** "Pay ₹X" on the review step. Re-holds first when the order can no longer be paid as-is. */
+  async function pay() {
+    const r = review;
+    if (!r || !consent || busy) return;
+    await run(async () => {
+      const expiring = Date.parse(r.data.expiresAt) - Date.now() < HOLD_EXPIRY_MARGIN_MS;
+      if (r.stale || expiring) {
+        await requote(r, r.data.money.ticketCount, ticketAnswers, whatsappPhone, { payNow: true });
+        return;
+      }
+      await openAndConfirm(r, whatsappPhone);
+    });
+  }
+
+  /** "Update total" on the review step, after the buyer changed the ticket count. */
+  async function applyDraftQuantity() {
+    const r = review;
+    const held = r?.data.money.ticketCount;
+    if (!r || held === undefined || busy || draftQuantity === held) return;
+    const next = draftQuantity;
+    await run(async () => {
+      // A new attendee on an event with per-ticket questions has answers to give before `/hold`
+      // will take the cart, and those questions live on the details step.
+      if (next > held && ticketFields.length > 0) {
+        const released = await release(r);
+        if (released === "paid") {
+          await confirm(r.data, null);
+          return;
+        }
+        if (released !== "released") {
+          setError(released.error);
+          return;
+        }
+        changeQuantity(next);
+        setReview(null);
+        setConsent(false);
+        setStep("details");
+        setNotice(
+          next - held === 1
+            ? "Fill in the details for the new attendee, then review your order again."
+            : `Fill in the details for the ${next - held} new attendees, then review your order again.`
+        );
+        return;
+      }
+      const resized = resizeAnswers(ticketAnswers, next);
+      changeQuantity(next);
+      await requote(r, next, resized, whatsappPhone, { payNow: false });
+    });
+  }
+
+  /** "Edit details" on the review step: release the order, so a resubmit is a clean new hold. */
+  async function editDetails() {
+    const r = review;
+    if (!r || busy) return;
+    await run(async () => {
+      const released = await release(r);
+      if (released === "paid") {
+        await confirm(r.data, null);
+        return;
+      }
+      if (released !== "released") {
+        setError(released.error);
+        return;
+      }
+      setReview(null);
+      setConsent(false);
+      setDraftQuantity(quantity);
+      setStep("details");
+    });
+  }
+
+  if (step === "review" && review) {
+    const held = review.data.money.ticketCount;
+    const total = formatPaise(review.data.money.totalPaise);
+    const draftPending = draftQuantity !== held;
+
+    return (
+      <section aria-labelledby={`${formId}-review-title`} className="space-y-5">
+        <div className="space-y-1">
+          <h3
+            id={`${formId}-review-title`}
+            className="font-[family-name:var(--font-display)] text-[19px] font-bold tracking-[-0.01em]"
+          >
+            Review your order
+          </h3>
+          <p className="text-sm text-[var(--ink-muted)] [overflow-wrap:anywhere]">
+            {eventTitle} · {eventWhen}
+            {eventWhere ? ` · ${eventWhere}` : ""}
+          </p>
+        </div>
+
+        {/*
+          Every amount below is the hold's own `money` — see `OrderSummary`. While the stepper
+          disagrees with the held count, the summary is of the *held* order, so "Pay" is disabled
+          until "Update total" has priced the new count.
+        */}
+        <div className="rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface-sunk)] p-4">
+          <OrderSummary
+            tierName={tierName}
+            unitPricePaise={unitPricePaise}
+            money={review.data.money}
+            promo={appliedPromo}
+          />
+        </div>
+
+        {!unconfirmed ? (
+          <div className="space-y-2">
+            <label htmlFor={`${formId}-review-qty`} className="label-caps block text-[var(--ink-muted)]">
+              Tickets
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <QuantityStepper
+                id={`${formId}-review-qty`}
+                label="Number of tickets"
+                value={draftQuantity}
+                min={minQuantity}
+                max={maxQuantity}
+                disabled={busy}
+                onChange={setDraftQuantity}
+              />
+              {draftPending ? (
+                <Button type="button" variant="outline" onClick={applyDraftQuantity} disabled={busy}>
+                  Update total
+                </Button>
+              ) : null}
+            </div>
+            <p className="text-xs text-[var(--ink-muted)]">
+              {draftPending
+                ? `Press “Update total” to price ${draftQuantity} ${draftQuantity === 1 ? "ticket" : "tickets"}.`
+                : `Add or remove tickets — up to ${maxQuantity} per order. The total is recalculated.`}
+            </p>
+          </div>
+        ) : null}
+
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-t border-[var(--line)] pt-4 text-sm">
+          <dt className="text-[var(--ink-muted)]">Name</dt>
+          <dd className="[overflow-wrap:anywhere]">{buyer.name.trim()}</dd>
+          <dt className="text-[var(--ink-muted)]">Tickets to</dt>
+          <dd className="font-semibold [overflow-wrap:anywhere]">{buyerEmail}</dd>
+          <dt className="text-[var(--ink-muted)]">Reference</dt>
+          <dd className="numeric">{review.data.reference}</dd>
+        </dl>
+        <p className="text-xs text-[var(--ink-muted)]">
+          Your seats are held until {formatTime12(review.data.expiresAt, timezone)}{" "}
+          {zoneLabel(review.data.expiresAt, timezone)}.
+        </p>
+
+        {!unconfirmed ? (
+          // Ships unticked and is cleared whenever the total changes (`afterHold`), so what the
+          // buyer agrees to is always the amount printed in the sentence beside the box.
+          <div className="flex items-start gap-3 border-t border-[var(--line)] pt-4">
+            <Checkbox
+              id={`${formId}-consent`}
+              checked={consent}
+              disabled={busy || draftPending}
+              onCheckedChange={(checked) => setConsent(checked === true)}
+              className="mt-0.5"
+            />
+            <label htmlFor={`${formId}-consent`} className="text-sm leading-relaxed text-[var(--ink)]">
+              I have checked the order summary and agree to pay{" "}
+              <span className="numeric font-bold">{total}</span> for{" "}
+              {held === 1 ? "this ticket" : `these ${held} tickets`}.
+            </label>
+          </div>
+        ) : null}
+
+        {notice ? (
+          <p role="status" className="rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface-sunk)] px-4 py-3 text-sm text-[var(--ink)]">
+            {notice}
+          </p>
+        ) : null}
+        {error ? (
+          <p
+            ref={errorRef}
+            role="alert"
+            tabIndex={-1}
+            className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-4 py-3 text-sm text-[var(--ink)] focus-visible:outline-none"
+          >
+            {error}
+          </p>
+        ) : null}
+
+        {!unconfirmed ? (
+          <div className="flex flex-wrap gap-3">
+            <Button
+              type="button"
+              variant="default"
+              size="lg"
+              className="flex-1"
+              disabled={busy || !consent || draftPending}
+              onClick={pay}
+            >
+              {busy ? (
+                <>
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  Working…
+                </>
+              ) : (
+                <>
+                  Pay <span className="numeric">{total}</span>
+                </>
+              )}
+            </Button>
+            <Button type="button" variant="ghost" onClick={editDetails} disabled={busy}>
+              Edit details
+            </Button>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  /** The submit label says what happens next — on a paid Razorpay cart that is the review, not
+   *  payment. A hint only: the server's hold decides the rail, and a 100% promo still skips it. */
+  const razorpayRail = paymentMode === "GATEWAY" || paymentMode === "RAZORPAY_CONNECT";
+  const submitLabel = razorpayRail && unitPricePaise > 0 ? "Review order" : "Confirm and pay";
 
   return (
     <form onSubmit={submit} aria-label="Checkout" className="space-y-5">
-      {notice ? (
-        <p
-          role="status"
-          data-testid="checkout-notice"
-          className="rounded-[var(--radius-base)] border border-[var(--positive)] bg-[color-mix(in_oklch,var(--positive),transparent_92%)] px-4 py-3 text-sm text-[var(--ink)]"
-        >
-          {notice}
-        </p>
-      ) : null}
       <fieldset disabled={busy} className="space-y-5">
-        <div className="space-y-3">
+        {/*
+          Add or remove tickets without leaving checkout. Per-attendee sections below grow and
+          shrink with it, keeping whatever was already typed for the attendees that remain.
+        */}
+        <div className="space-y-2">
+          <label htmlFor={`${formId}-qty`} className="label-caps block text-[var(--ink-muted)]">
+            Tickets
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <QuantityStepper
+              id={`${formId}-qty`}
+              label={`Number of ${tierName} tickets`}
+              value={quantity}
+              min={minQuantity}
+              max={maxQuantity}
+              disabled={busy}
+              onChange={changeQuantity}
+            />
+            <span className="min-w-0 text-sm">
+              <span className="font-semibold text-[var(--ink)] [overflow-wrap:anywhere]">{tierName}</span>
+              <span className="block text-xs text-[var(--ink-muted)]">
+                {unitPricePaise === 0 ? "Free" : `${formatPaise(unitPricePaise)} each`} · up to{" "}
+                {maxQuantity} per order
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-3 border-t border-[var(--line)] pt-5">
           <Labelled id={`${formId}-name`} label="Full name" required>
             <Input
               id={`${formId}-name`}
@@ -1018,7 +1449,12 @@ export function CheckoutForm({
           : null}
       </fieldset>
 
-      <OrderSummary
+      {/*
+        The quote, before any seat is held. On the Razorpay rails the review step then shows the
+        hold's own numbers (`OrderSummary`) and asks for consent; on UPI and free carts this is the
+        summary the buyer sees before the payment step.
+      */}
+      <QuoteSummary
         idPrefix={formId}
         quote={quote}
         loading={quoteLoading}
@@ -1027,6 +1463,11 @@ export function CheckoutForm({
         tierName={tierName}
       />
 
+      {notice ? (
+        <p role="status" data-testid="checkout-notice" className="rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface-sunk)] px-4 py-3 text-sm text-[var(--ink)]">
+          {notice}
+        </p>
+      ) : null}
       {error ? (
         <p
           ref={errorRef}
@@ -1039,14 +1480,20 @@ export function CheckoutForm({
       ) : null}
 
       <div className="flex flex-wrap gap-3">
-        <Button type="submit" variant="default" size="lg" className="flex-1" disabled={busy || applying}>
+        <Button
+          type="submit"
+          variant="default"
+          size="lg"
+          className="flex-1"
+          disabled={busy || applying}
+        >
           {busy ? (
             <>
               <Loader2 aria-hidden="true" className="size-4 animate-spin" />
               Working…
             </>
           ) : (
-            "Confirm and pay"
+            submitLabel
           )}
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>
@@ -1057,23 +1504,28 @@ export function CheckoutForm({
       <p className="text-xs text-[var(--ink-faint)]">
         {quote && !quote.requiresPayment
           ? "Nothing to pay — your booking is confirmed as soon as you continue."
-          : "We hold your seats while you pay. The exact amount is shown again on the next screen, before any money moves."}
+          : razorpayRail && unitPricePaise > 0
+            ? "Next you will see the full price breakdown, including any fees, and confirm it before paying. Your seats are held meanwhile."
+            : "We hold your seats while you pay. The exact amount is shown again on the next screen, before any money moves."}
       </p>
     </form>
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Order summary
+// Quote summary — the details step, before any hold
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * What the buyer is about to pay for, line by line (live test 2026-12-09, U2). Every number is
- * the quote's — this renders, it never adds. The fee line appears only when the fee is part of
- * what the buyer pays (`feeBearerSnapshot === "BUYER"`); under ORGANIZER bearing it comes out of
- * the organizer's payout and is not on the buyer's bill at all.
+ * What the buyer is about to pay for, line by line, before submitting (live test 2026-12-09, U2).
+ * Every number is the quote's — this renders, it never adds. The fee line appears only when the
+ * fee is part of what the buyer pays (`feeBearerSnapshot === "BUYER"`); under ORGANIZER bearing it
+ * comes out of the organizer's payout and is not on the buyer's bill at all.
+ *
+ * Not `OrderSummary` (`order-summary.tsx`), which renders a *hold's* money on the review step. The
+ * two read different server answers at different moments, and the hold's is the one charged.
  */
-function OrderSummary({
+function QuoteSummary({
   idPrefix,
   quote,
   loading,
