@@ -631,8 +631,8 @@ export function OrgForm({
 
             <Field
               id="org-form-collection-vpa-name"
-              label="Payee name shown to buyers"
-              hint="Advisory only — the buyer's UPI app shows the name their bank has on file for this id, not this one."
+              label="UPI account holder name"
+              hint="Shown to buyers under your organization's name as the name their UPI app may show. Their app displays whatever their bank has on file."
               error={fieldErrors.collectionVpaName}
             >
               <Input

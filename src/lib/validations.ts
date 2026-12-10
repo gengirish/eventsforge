@@ -978,6 +978,36 @@ export const checkoutClaimSchema = z.object({
 export type CheckoutClaimInput = z.infer<typeof checkoutClaimSchema>;
 
 /**
+ * `POST /api/checkout/quote` — what a cart would cost, before any seat is held. Public.
+ *
+ * The cart half of `checkoutHoldSchema`, with the same item and promo bounds, so the quote and
+ * the hold accept exactly the same carts. No buyer, no form, no consent: the quote writes
+ * nothing and needs nothing it would have to store. As with the hold, no price, fee or total is
+ * accepted from the client — every number comes back from the server.
+ */
+export const checkoutQuoteSchema = z.object({
+  eventId: z.string().min(1, "Event is required"),
+  items: z
+    .array(cartItemSchema)
+    .min(1, "Choose at least one ticket")
+    .max(20, "Too many ticket types in one order"),
+  promoCode: z.string().trim().max(64).optional().nullable(),
+});
+
+export type CheckoutQuoteInput = z.infer<typeof checkoutQuoteSchema>;
+
+/**
+ * `POST /api/checkout/cancel` — the buyer releases a PENDING direct-UPI order's seats from the
+ * payment step. Public, like `/claim`: the order id is the capability, returned only to the buyer
+ * who took the hold. Every refusal is `cancelOrderByBuyer()`'s, in `src/lib/checkout.ts`.
+ */
+export const checkoutCancelSchema = z.object({
+  orderId: z.string().trim().min(1, "Order is required").max(64, "That order id is too long"),
+});
+
+export type CheckoutCancelInput = z.infer<typeof checkoutCancelSchema>;
+
+/**
  * `POST /api/checkout/release` — the buyer abandons an unpaid Razorpay-rail order from the review
  * step so a corrected cart can take its seats. Both ids are required: the pair is the binding
  * (see `releaseCheckoutHold()`), and the Razorpay id is the half nobody else can know.

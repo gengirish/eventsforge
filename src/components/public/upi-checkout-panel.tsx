@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { AlertTriangle, ExternalLink, Loader2 } from "lucide-react";
-import { formatDateTime, formatPaise, zoneLabel } from "@/components/format";
+import { formatDateTime, formatPaise, formatTime12, zoneLabel } from "@/components/format";
 import { Labelled } from "@/components/public/registration-fields";
 import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,10 @@ const QR_MARGIN = 4;
 export type UpiHold = {
   intentUri: string;
   vpa: string;
+  /** The UPI account holder (`pn=`); shown as a secondary line when it differs. */
   payeeName: string;
+  /** The organization the buyer bought from — the headline. */
+  organizerName: string;
   amountPaise: number;
   reference: string;
 };
@@ -164,6 +167,105 @@ function usePaymentQr(intentUri: string): { dataUri: string | null; side: number
   return { dataUri: state.dataUri, side: state.side, failed: state.failed };
 }
 
+type CancelReason = "ORDER_NOT_FOUND" | "ORDER_NOT_PENDING" | "NOT_UPI_ORDER" | "PAYMENT_CLAIMED";
+
+/** `POST /api/checkout/cancel`. Never throws; the server's sentence is shown verbatim. */
+type CancelOutcome =
+  | { ok: true }
+  | { ok: false; error: string; reason: CancelReason | null }
+  /** The request may or may not have reached the server — the order's state is unknown. */
+  | { ok: false; unknown: true };
+
+async function postCancelOnce(orderId: string): Promise<CancelOutcome> {
+  let res: Response;
+  try {
+    res = await fetch("/api/checkout/cancel", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ orderId }),
+    });
+  } catch {
+    return { ok: false, unknown: true };
+  }
+  const body = (await res.json().catch(() => null)) as
+    | { success: true }
+    | { success: false; error?: string; reason?: CancelReason }
+    | null;
+  if (res.ok && body?.success) return { ok: true };
+  if (res.status === 429) {
+    return { ok: false, error: "Too many attempts. Wait a minute and try again.", reason: null };
+  }
+  const failure = body && body.success === false && body.reason ? body : null;
+  // A refusal with a reason is a definite answer: nothing changed. Anything else (a 5xx, a body
+  // that did not parse) may have committed the cancel before failing — the state is unknown.
+  if (!failure) return { ok: false, unknown: true };
+  return { ok: false, error: failure.error ?? "This order could not be released.", reason: failure.reason ?? null };
+}
+
+/**
+ * Release the order, never telling the buyer "your seats are still held" unless the server said
+ * so. A lost response can hide a committed cancel, and a buyer told their seats are held then pays
+ * an order `/claim` will refuse — money in the organizer's VPA, no ticket (review, 2026-12-09).
+ * So an unknown outcome is retried once: the cancel is idempotent in effect, and a second answer
+ * of ORDER_NOT_PENDING means the first one went through.
+ */
+async function postCancel(
+  orderId: string
+): Promise<{ ok: true } | { ok: false; error: string; reason: CancelReason | null }> {
+  let outcome = await postCancelOnce(orderId);
+  if (!outcome.ok && "unknown" in outcome) {
+    await new Promise((r) => setTimeout(r, 1500));
+    outcome = await postCancelOnce(orderId);
+    if (!outcome.ok && !("unknown" in outcome) && outcome.reason === "ORDER_NOT_PENDING") {
+      return { ok: true };
+    }
+  }
+  if (outcome.ok) return outcome;
+  if ("unknown" in outcome) {
+    return {
+      ok: false,
+      error:
+        "We couldn't confirm whether your seats were released. Don't pay for this order — start " +
+        "over instead. Any seats still held free up automatically at the deadline.",
+      reason: null,
+    };
+  }
+  return outcome;
+}
+
+/**
+ * Milliseconds until `expiresAt`, ticking once a second — `null` until the first client tick.
+ *
+ * The clock is read only inside the effect (the first tick is a zero-delay timeout, then an
+ * interval), never during render, so no render depends on `Date.now()`: no hydration mismatch, and
+ * no synchronous `setState` in an effect body for the React compiler lint to reject.
+ */
+function useCountdown(expiresAt: string): number | null {
+  const [remaining, setRemaining] = useState<number | null>(null);
+  useEffect(() => {
+    const deadline = new Date(expiresAt).getTime();
+    if (!Number.isFinite(deadline)) return;
+    const tick = () => setRemaining(Math.max(0, deadline - Date.now()));
+    const first = window.setTimeout(tick, 0);
+    const every = window.setInterval(tick, 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(every);
+    };
+  }, [expiresAt]);
+  return remaining;
+}
+
+/** `2:59:07` from an hour up, `4:05` below it. */
+function formatRemaining(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
 export function UpiCheckoutPanel({
   orderId,
   expiresAt,
@@ -173,6 +275,7 @@ export function UpiCheckoutPanel({
   buyerEmail,
   appliedPromo,
   onBack,
+  onReleased,
 }: {
   orderId: string;
   /** ISO instant — ~3 hours out on this rail, not the 10-minute gateway hold. */
@@ -184,10 +287,50 @@ export function UpiCheckoutPanel({
   buyerEmail: string;
   /** The discount the server applied, echoed from the hold. `null` when no code was used. */
   appliedPromo: { code: string; discountPaise: number } | null;
+  /**
+   * Leave this step WITHOUT releasing anything. Only offered once the server has said the order
+   * is no longer open (so there is nothing to release) — every other exit goes through the
+   * "Continue paying" / "Release seats and start over" choice.
+   */
   onBack: () => void;
+  /** The seats were released by `POST /api/checkout/cancel`; return to the form. */
+  onReleased: () => void;
 }) {
   const formId = useId();
   const { dataUri, side, failed } = usePaymentQr(upi.intentUri);
+  const remaining = useCountdown(expiresAt);
+
+  /**
+   * Back opens a choice rather than leaving. Leaving silently stranded the seats for the whole
+   * UPI hold and a retry took a second set (live test 2026-12-09, B4); releasing silently would
+   * cancel the order of a buyer who has just paid in their UPI app and not yet typed the UTR.
+   * So the buyer decides, with the deadline in front of them. Nothing here runs on unmount or
+   * navigation — switching to a UPI app backgrounds this tab, and that must never cost the order.
+   */
+  const [leaving, setLeaving] = useState(false);
+  const [releasing, setReleasing] = useState(false);
+  const [releaseError, setReleaseError] = useState<{ message: string; closed: boolean } | null>(
+    null
+  );
+  const releaseErrorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(releaseErrorRef, releaseError?.message ?? null);
+
+  async function release() {
+    if (releasing) return;
+    setReleasing(true);
+    setReleaseError(null);
+    const res = await postCancel(orderId);
+    setReleasing(false);
+    if (res.ok) {
+      onReleased();
+      return;
+    }
+    setReleaseError({
+      message: res.error,
+      // Nothing left to release: offer a plain way back instead of a button that cannot work.
+      closed: res.reason === "ORDER_NOT_PENDING" || res.reason === "ORDER_NOT_FOUND",
+    });
+  }
 
   const [utrInput, setUtrInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -274,10 +417,27 @@ export function UpiCheckoutPanel({
           10-minute gateway hold, and the buyer needs to know both facts: there is time, and it
           is not unlimited. */}
       <div className="rounded-[var(--radius-base)] border border-[var(--warning)] bg-[color-mix(in_oklch,var(--warning),transparent_92%)] px-4 py-3 text-sm">
-        <p className="font-bold text-[var(--warning)]">
-          Pay and submit your reference by {formatDateTime(expiresAt, timezone)}{" "}
-          {zoneLabel(expiresAt, timezone)}
-        </p>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <p className="font-bold text-[var(--warning)]">
+            Pay and submit your reference by {formatDateTime(expiresAt, timezone)}{" "}
+            {zoneLabel(expiresAt, timezone)}
+          </p>
+          {/* `role="timer"` is implicitly `aria-live="off"`: a region announcing every second
+              would drown a screen reader. Empty until the first client tick — the clock is read
+              only inside an effect, so the first render never depends on it. */}
+          <p
+            role="timer"
+            aria-label="Time left to pay"
+            data-testid="upi-hold-countdown"
+            className="numeric text-sm font-bold text-[var(--ink)]"
+          >
+            {remaining === null
+              ? null
+              : remaining > 0
+                ? `${formatRemaining(remaining)} left`
+                : "Time is up"}
+          </p>
+        </div>
         <p className="mt-1 text-[var(--ink-muted)]">
           Your seats are held until then. After that they may be released to someone else, even if
           you have already paid — if that happens, contact the organizer with your reference.
@@ -294,7 +454,7 @@ export function UpiCheckoutPanel({
             // eslint-disable-next-line @next/next/no-img-element -- a data URI generated client-side; next/image would round-trip it through the optimizer for nothing
             <img
               src={dataUri}
-              alt={`UPI payment QR code for ${upi.payeeName}, ${formatPaise(upi.amountPaise)}`}
+              alt={`UPI payment QR code for ${upi.organizerName}, ${formatPaise(upi.amountPaise)}`}
               width={side ?? undefined}
               height={side ?? undefined}
               className="h-auto w-56 bg-white sm:w-64"
@@ -335,7 +495,12 @@ export function UpiCheckoutPanel({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs text-[var(--ink-muted)]">Paying</p>
-            <p className="font-semibold break-words">{upi.payeeName}</p>
+            <p className="font-semibold break-words">{upi.organizerName}</p>
+            {upi.payeeName.trim().toLowerCase() !== upi.organizerName.trim().toLowerCase() && (
+              <p className="text-xs break-words text-[var(--ink-muted)]">
+                Your UPI app may show the account name: {upi.payeeName}
+              </p>
+            )}
             <p className="font-mono text-xs break-all text-[var(--ink-muted)]">{upi.vpa}</p>
           </div>
           <CopyButton value={upi.vpa} label="Copy UPI id" />
@@ -433,10 +598,86 @@ export function UpiCheckoutPanel({
               "I've paid — submit reference"
             )}
           </Button>
-          <Button type="button" variant="ghost" onClick={onBack} disabled={submitting}>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              setReleaseError(null);
+              setLeaving(true);
+            }}
+            disabled={submitting || leaving}
+            aria-expanded={leaving}
+            aria-controls={`${formId}-leave`}
+          >
             Back
           </Button>
         </div>
+
+        {leaving ? (
+          <div
+            id={`${formId}-leave`}
+            data-testid="upi-leave-choice"
+            role="group"
+            aria-labelledby={`${formId}-leave-title`}
+            className="space-y-3 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface)] p-4 text-sm"
+          >
+            <p id={`${formId}-leave-title`} className="font-semibold text-[var(--ink)]">
+              {quantity === 1 ? "Your seat is" : `Your ${quantity} seats are`} held until{" "}
+              {formatTime12(expiresAt, timezone)}
+            </p>
+            <p className="text-[var(--ink-muted)]">
+              <strong className="text-[var(--ink)]">Already paid?</strong> Don&rsquo;t release —
+              enter the reference from your UPI app above instead. Releasing cancels this order,
+              and a payment made after that has to be refunded by the organizer.
+            </p>
+            {releaseError ? (
+              <p
+                ref={releaseErrorRef}
+                role="alert"
+                tabIndex={-1}
+                className="rounded-[var(--radius-base)] border border-[var(--critical)] bg-[color-mix(in_oklch,var(--critical),transparent_92%)] px-3 py-2 focus-visible:outline-none"
+              >
+                {releaseError.message}
+              </p>
+            ) : null}
+            <div className="flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="default"
+                onClick={() => {
+                  setLeaving(false);
+                  setReleaseError(null);
+                }}
+                disabled={releasing}
+              >
+                Continue paying
+              </Button>
+              {releaseError?.closed ? (
+                <Button type="button" variant="outline" onClick={onBack}>
+                  Back to the form
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="upi-release-seats"
+                  onClick={release}
+                  disabled={releasing}
+                  aria-busy={releasing}
+                >
+                  {releasing ? (
+                    <>
+                      <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                      Releasing…
+                    </>
+                  ) : (
+                    "Release seats and start over"
+                  )}
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : null}
         <p className="text-xs text-[var(--ink-faint)]">
           Submitting this does not confirm your order — the organizer verifies it against their
           bank account before any ticket is issued.

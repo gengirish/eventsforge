@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { Minus, Plus } from "lucide-react";
 import { formatDateTime, isUnlimitedCapacity } from "@/components/format";
@@ -31,6 +31,11 @@ const CheckoutForm = dynamic(
   }
 );
 import { priceLabel, quantityRange, type PublicTier } from "@/components/public/model";
+import {
+  applyLiveAvailability,
+  clampNote,
+  type LiveAvailabilityDto,
+} from "@/components/public/live-availability";
 import type { FormFieldDef } from "@/lib/registration-forms";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -126,7 +131,7 @@ function SaleNote({ tier, timezone }: { tier: PublicTier; timezone: string }) {
 }
 
 export function TierPicker({
-  tiers,
+  tiers: isrTiers,
   timezone,
   eventId,
   eventTitle,
@@ -153,6 +158,32 @@ export function TierPicker({
   paymentMode: PaymentMode;
 }) {
   const groupId = useId();
+
+  /**
+   * The page is ISR, so `isrTiers` can be minutes behind the counters. Ask the server once on
+   * mount and lay the fresh numbers over them; on any failure the ISR numbers simply stay (the
+   * hold route is the authority either way). Fire-and-forget, no loading state: the page is
+   * already usable and a number changing a moment later beats a spinner on every visit.
+   */
+  const [live, setLive] = useState<LiveAvailabilityDto["tiers"] | null>(null);
+  useEffect(() => {
+    const ctl = new AbortController();
+    fetch(`/api/availability/${encodeURIComponent(eventId)}`, {
+      cache: "no-store",
+      signal: ctl.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { success?: boolean; data?: LiveAvailabilityDto } | null) => {
+        if (body?.success && body.data && Array.isArray(body.data.tiers)) setLive(body.data.tiers);
+      })
+      .catch(() => {});
+    return () => ctl.abort();
+  }, [eventId]);
+  const tiers = useMemo(
+    () => (live ? applyLiveAvailability(isrTiers, live) : isrTiers),
+    [isrTiers, live]
+  );
+
   const buyable = useMemo(() => tiers.filter((t) => t.sale.kind === "on-sale"), [tiers]);
 
   /**
@@ -170,9 +201,13 @@ export function TierPicker({
   const selected = tiers.find((t) => t.id === selectedId) ?? null;
   const range = selected ? quantityRange(selected) : null;
 
-  const [quantity, setQuantity] = useState<number>(
+  const [rawQuantity, setQuantity] = useState<number>(
     buyable.length > 0 ? quantityRange(buyable[0]).min : 1
   );
+  // Fresh counts can shrink the range under a quantity chosen earlier; clamp at read time.
+  const quantity = range ? Math.min(Math.max(rawQuantity, range.min), range.max) : rawQuantity;
+  /** Why a typed number was changed, shown beside the field until the next edit. */
+  const [note, setNote] = useState<string | null>(null);
 
   /**
    * Pull the checkout chunk down as soon as somebody shows intent, without waiting for them to
@@ -191,6 +226,7 @@ export function TierPicker({
 
   function selectTier(tier: PublicTier) {
     warmCheckout();
+    setNote(null);
     setSelectedId(tier.id);
     // Keep the chosen tier's group open. Reachable when a selection is made from outside the
     // group's own rows — and it means the group never collapses out from under the row the
@@ -203,7 +239,8 @@ export function TierPicker({
 
   function step(by: number) {
     if (!range) return;
-    setQuantity((q) => Math.min(Math.max(q + by, range.min), range.max));
+    setNote(null);
+    setQuantity(Math.min(Math.max(quantity + by, range.min), range.max));
   }
 
   const groups = useMemo(() => groupTiers(tiers), [tiers]);
@@ -423,8 +460,12 @@ export function TierPicker({
                 onChange={(e) => {
                   const n = Number(e.target.value);
                   if (!Number.isFinite(n)) return;
-                  setQuantity(Math.min(Math.max(Math.trunc(n), range.min), range.max));
+                  const typed = Math.trunc(n);
+                  // An emptied box reads as 0; that is not a request worth explaining.
+                  setNote(e.target.value === "" ? null : clampNote(typed, selected, range));
+                  setQuantity(Math.min(Math.max(typed, range.min), range.max));
                 }}
+                aria-describedby={note ? `${groupId}-qty-note` : undefined}
                 className="numeric h-11 w-16 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface)] px-2 text-center text-base font-bold focus-visible:border-[var(--line-strong)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
               />
               <Button
@@ -438,6 +479,15 @@ export function TierPicker({
                 <Plus aria-hidden="true" className="size-4" />
               </Button>
             </div>
+            {note ? (
+              <p
+                id={`${groupId}-qty-note`}
+                role="status"
+                className="text-xs font-medium text-[var(--ink)]"
+              >
+                {note}
+              </p>
+            ) : null}
             <p className="text-xs text-[var(--ink-muted)]">
               {/* The unit price only. The order total is computed server-side at checkout,
                   along with fees, so there is exactly one place it can be wrong. */}

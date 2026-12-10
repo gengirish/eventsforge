@@ -173,9 +173,11 @@ for (const vp of VIEWPORTS) {
 
     test("entry, food, sync sheet and history", async ({ page }) => {
       test.setTimeout(120_000);
+      // A door phone that has started the camera once before (U13 remembers the tap per device),
+      // so the fake camera starts on its own and the viewfinder is what this screenshot shows.
+      await page.addInitScript(() => localStorage.setItem("ef.scan.camera", "started"));
       await signInAtDoor(page);
 
-      // The fake device starts the camera on its own — auto-start is part of the brief.
       await expect(page.getByLabel("Camera viewfinder")).toBeVisible({ timeout: 15_000 });
       await capture(page, vp.name, "01-entry-ready");
 
@@ -214,6 +216,8 @@ for (const vp of VIEWPORTS) {
         Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: refuse, configurable: true });
       });
       await signInAtDoor(page);
+      // Fresh device: nothing calls getUserMedia until the operator asks for the camera (U13).
+      await page.getByRole("button", { name: "Start camera" }).click();
       await expect(page.getByText("Camera blocked")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole("button", { name: "Try the camera again" })).toBeVisible();
       await capture(page, vp.name, "07-camera-blocked");

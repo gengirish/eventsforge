@@ -15,6 +15,7 @@ import { formatPaise, formatTime12, zoneLabel } from "@/components/format";
 import { OrderSummary, QuantityStepper, type HoldMoney } from "@/components/public/order-summary";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
+import type { QuoteDto } from "@/app/api/checkout/quote/route";
 import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
 import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout-panel";
 
@@ -24,9 +25,11 @@ import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout
  * ── What this component is *not* allowed to do ────────────────────────────────
  *
  * It never computes a price. Not the subtotal, not the fee, not the total. It sends what the
- * buyer wants and renders back the numbers `/api/checkout/hold` returns, because a total
- * assembled in a browser is a total that can disagree with the one the buyer is charged — and
- * the one they are charged is the one Razorpay is handed server-side.
+ * buyer wants and renders back the numbers the server returns — `/api/checkout/quote` for the
+ * summary before submit, `/api/checkout/hold` for what is actually charged — because a total
+ * assembled in a browser is a total that can disagree with the one the buyer is charged. The
+ * quote is priced by the same functions as the hold and writes nothing; the hold is the
+ * authority, and its amount is the one the review step and the payment step show.
  *
  * It also never decides whether payment is required. `requiresPayment` comes back from the
  * server (`totalPaise === 0`), so a ₹0 order skipping the gateway is a server fact, not a
@@ -100,6 +103,46 @@ const HOLD_EXPIRY_MARGIN_MS = 30_000;
 function resizeAnswers(prev: Record<string, unknown>[], n: number): Record<string, unknown>[] {
   if (n <= prev.length) return prev.slice(0, n);
   return [...prev, ...Array.from({ length: n - prev.length }, () => ({}))];
+}
+
+type QuoteFetch =
+  | { ok: true; data: QuoteDto }
+  | { ok: false; error: string; reason: string | null };
+
+/** `POST /api/checkout/quote`. Never throws; an aborted request reports `reason: "ABORTED"`. */
+async function requestQuote(
+  body: { eventId: string; ticketTypeId: string; quantity: number; promoCode: string | null },
+  signal?: AbortSignal
+): Promise<QuoteFetch> {
+  try {
+    const res = await fetch("/api/checkout/quote", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        eventId: body.eventId,
+        items: [{ ticketTypeId: body.ticketTypeId, quantity: body.quantity }],
+        ...(body.promoCode ? { promoCode: body.promoCode } : {}),
+      }),
+      signal,
+    });
+    const json = (await res.json().catch(() => null)) as
+      | { success: true; data: QuoteDto }
+      | { success: false; error?: string; reason?: string }
+      | null;
+    if (res.ok && json?.success) return { ok: true, data: json.data };
+    if (res.status === 429) {
+      return { ok: false, error: "Too many attempts. Wait a minute and try again.", reason: null };
+    }
+    const failure = json && json.success === false ? json : null;
+    return {
+      ok: false,
+      error: failure?.error ?? "Could not check that just now. Please try again.",
+      reason: failure?.reason ?? null,
+    };
+  } catch {
+    if (signal?.aborted) return { ok: false, error: "", reason: "ABORTED" };
+    return { ok: false, error: "Could not reach the server. Check your connection.", reason: null };
+  }
 }
 
 
@@ -240,6 +283,56 @@ export function CheckoutForm({
   const [appliedPromo, setAppliedPromo] = useState<{ code: string; discountPaise: number } | null>(
     null
   );
+
+  /**
+   * The code the buyer pressed **Apply** on and the quote accepted. Applying redeems nothing — a
+   * redemption is claimed only inside `/hold`'s order transaction, so a capped code can still run
+   * out between Apply and submit, and the hold's refusal then lands under this same field.
+   */
+  const [appliedCode, setAppliedCode] = useState<string | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  /** Focused when it appears, like the form-wide error — it may land below a disabled button. */
+  const promoErrorRef = useRef<HTMLParagraphElement>(null);
+  useErrorFocus(promoErrorRef, promoError);
+  const [applying, setApplying] = useState(false);
+
+  /**
+   * The details step's summary numbers, from `/api/checkout/quote` — keyed on the cart they
+   * priced, so a stale answer is never shown against a changed quantity or code (it reads as
+   * "loading" instead). Re-fetched whenever the tier, quantity or applied code changes. The
+   * setState calls all happen after the `await`, never synchronously in the effect body.
+   */
+  const quoteKey = `${ticketTypeId}|${quantity}|${appliedCode ?? ""}`;
+  const [quoteResult, setQuoteResult] = useState<{
+    key: string;
+    quote: QuoteDto | null;
+    error: string | null;
+  } | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const key = `${ticketTypeId}|${quantity}|${appliedCode ?? ""}`;
+    void (async () => {
+      const res = await requestQuote(
+        { eventId, ticketTypeId, quantity, promoCode: appliedCode },
+        controller.signal
+      );
+      if (controller.signal.aborted || (!res.ok && res.reason === "ABORTED")) return;
+      if (res.ok) {
+        setQuoteResult({ key, quote: res.data, error: null });
+      } else if (res.reason === "PROMO_INVALID" && appliedCode) {
+        // The applied code no longer fits this cart (a `minQuantity`, or it ran out). Say so
+        // under the code and drop it, which re-quotes without it.
+        setPromoError(res.error);
+        setAppliedCode(null);
+      } else {
+        setQuoteResult({ key, quote: null, error: res.error });
+      }
+    })();
+    return () => controller.abort();
+  }, [eventId, ticketTypeId, quantity, appliedCode]);
+  const quote = quoteResult?.key === quoteKey ? quoteResult.quote : null;
+  const quoteError = quoteResult?.key === quoteKey ? quoteResult.error : null;
+  const quoteLoading = quoteResult?.key !== quoteKey;
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [ticketAnswers, setTicketAnswers] = useState<Record<string, unknown>[]>(
     Array.from({ length: quantity }, () => ({}))
@@ -282,9 +375,23 @@ export function CheckoutForm({
         buyerEmail={buyerEmail}
         appliedPromo={appliedPromo}
         onBack={() => {
-          // The hold already exists server-side and is left to expire on its own TTL — same
-          // posture as dismissing the Razorpay modal below. Nothing here deletes it.
+          // Reached only once the server has said the order is no longer open (the panel's
+          // release choice offers it then), so there is nothing left to release.
           setUpiHold(null);
+          setReference(null);
+          setAppliedPromo(null);
+          setStep("details");
+        }}
+        onReleased={() => {
+          // `POST /api/checkout/cancel` succeeded: the order is CANCELLED, the seats and any promo
+          // redemption are back. Return to the form with everything the buyer typed still in it.
+          setUpiHold(null);
+          setReference(null);
+          setAppliedPromo(null);
+          setNotice(
+            `Your ${quantity === 1 ? "seat has" : `${quantity} seats have`} been released and ` +
+              "that order cancelled. Your details are still here if you want to try again."
+          );
           setStep("details");
         }}
       />
@@ -476,8 +583,11 @@ export function CheckoutForm({
   async function placeHold(
     qty: number,
     form: { order: Record<string, unknown>; tickets: Record<string, unknown>[] },
-    phone: string | null
-  ): Promise<{ ok: true; data: HoldResponse } | { ok: false; message: string }> {
+    phone: string | null,
+    code: string | null
+  ): Promise<
+    { ok: true; data: HoldResponse } | { ok: false; message: string; reason: string | null }
+  > {
     const holdRes = await fetch("/api/checkout/hold", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -504,8 +614,9 @@ export function CheckoutForm({
         items: [{ ticketTypeId, quantity: qty }],
         // Omitted entirely when blank, rather than sent as "". The schema takes an optional
         // nullable string and `createPendingOrder` only looks it up when it is non-empty, so an
-        // empty box must not turn into a lookup that fails.
-        ...(promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
+        // empty box must not turn into a lookup that fails. Only an applied code is sent — the
+        // one the summary priced — never whatever is sitting in the box.
+        ...(code ? { promoCode: code } : {}),
         ...(orderFields.length || ticketFields.length
           ? { form: { order: form.order, tickets: form.tickets } }
           : {}),
@@ -513,7 +624,13 @@ export function CheckoutForm({
     });
 
     const hold = await holdRes.json().catch(() => null);
-    if (!holdRes.ok || !hold?.success) return { ok: false, message: messageFor(hold, holdRes.status) };
+    if (!holdRes.ok || !hold?.success) {
+      return {
+        ok: false,
+        message: messageFor(hold, holdRes.status),
+        reason: typeof hold?.reason === "string" ? hold.reason : null,
+      };
+    }
     return { ok: true, data: hold.data as HoldResponse };
   }
 
@@ -691,11 +808,11 @@ export function CheckoutForm({
       setError(resolved.message);
       return;
     }
-    const held = await placeHold(qty, resolved, phone);
+    const held = await placeHold(qty, resolved, phone, appliedCode);
     if (!held.ok) {
       setReview(null);
       setStep("details");
-      setError(held.message);
+      if (!promoRefused(held)) setError(held.message);
       return;
     }
     await afterHold(held.data, phone, { previousTotal: r.data.money.totalPaise, payNow: opts.payNow });
@@ -715,9 +832,62 @@ export function CheckoutForm({
     }
   }
 
+  /**
+   * Apply: price the cart with this code through `/api/checkout/quote`. Nothing is redeemed or
+   * held. A refusal is the server's own sentence (the promo engine's), shown under the field.
+   * Returns the code that is now applied, or `null` when it was refused.
+   */
+  async function applyPromo(): Promise<string | null> {
+    const code = promoCode.trim();
+    if (!code) {
+      setPromoError("Enter a code to apply.");
+      return null;
+    }
+    setApplying(true);
+    setPromoError(null);
+    const res = await requestQuote({ eventId, ticketTypeId, quantity, promoCode: code });
+    setApplying(false);
+    if (!res.ok) {
+      setPromoError(res.error);
+      return null;
+    }
+    setAppliedCode(code);
+    setQuoteResult({ key: `${ticketTypeId}|${quantity}|${code}`, quote: res.data, error: null });
+    return code;
+  }
+
+  function removePromo() {
+    setAppliedCode(null);
+    setPromoCode("");
+    setPromoError(null);
+  }
+
+  /**
+   * The code passed Apply and was refused at the hold — most likely its last redemption went to
+   * another buyer in between. Same place as an Apply refusal; nothing was held. True when handled.
+   */
+  function promoRefused(held: { message: string; reason: string | null }): boolean {
+    if (held.reason !== "PROMO_INVALID") return false;
+    setAppliedCode(null);
+    setPromoError(held.message || "That promo code can no longer be used.");
+    return true;
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || applying) return;
+
+    // A code typed but never applied is applied now, so the buyer never submits past a code that
+    // would be refused or a total they have not seen. A refusal stops here, before any seat is
+    // held, with the reason under the field.
+    let codeToSend = appliedCode;
+    const typedCode = promoCode.trim();
+    if (typedCode && typedCode !== appliedCode) {
+      setError(null);
+      setNotice(null);
+      codeToSend = await applyPromo();
+      if (!codeToSend) return;
+    }
 
     // Checked before anything is sent — a rejected phone number never leaves the details step, so
     // the buyer is not shown a spinner for a round trip that was never made.
@@ -737,9 +907,9 @@ export function CheckoutForm({
         setError(resolved.message);
         return;
       }
-      const held = await placeHold(quantity, resolved, phone);
+      const held = await placeHold(quantity, resolved, phone, codeToSend);
       if (!held.ok) {
-        setError(held.message);
+        if (!promoRefused(held)) setError(held.message);
         return;
       }
       await afterHold(held.data, phone, { previousTotal: null });
@@ -1125,14 +1295,16 @@ export function CheckoutForm({
         {/*
           Promo code.
           
-          **There is no separate "Apply" step, and that is deliberate.** A code is redeemed in the
-          same transaction that writes the order (`redeemPromoCode()`'s conditional UPDATE is what
-          makes `maxRedemptions` hold under concurrency), so a quote-then-apply flow would show a
-          discount that a concurrent buyer could take before this one submits. One round trip
-          means the number the buyer is shown is the number they are charged.
+          **Apply checks; it does not redeem.** The button prices the cart with the code through
+          `/api/checkout/quote` and says at once, under this field, if it is wrong (live test
+          2026-12-09, U4: a bad code used to surface only after "Confirm and pay"). The redemption
+          itself is still claimed only inside `/hold`'s order transaction — `redeemPromoCode()`'s
+          conditional UPDATE is what makes `maxRedemptions` hold under concurrency — so a capped
+          code can run out between Apply and submit. That refusal lands here too, with no seat
+          held, because `createPendingOrder()` validates the code before `takeHold()`.
 
-          A bad code costs nothing: `createPendingOrder()` validates it *before* `takeHold()`, so
-          `PROMO_INVALID` comes back with no seat reserved and the buyer can correct it in place.
+          No placeholder: a sample code ("TEAM25") read as a real one (U5). The label is the
+          accessible name.
         */}
         <div className="space-y-2 border-t border-[var(--line)] pt-5">
           <Labelled
@@ -1140,20 +1312,81 @@ export function CheckoutForm({
             label="Promo code"
             help="Optional. Leave blank if you do not have one."
           >
-            <Input
-              id={`${formId}-promo`}
-              name="promoCode"
-              value={promoCode}
-              // Uppercased as they type, because that is how codes are stored and printed. The
-              // server normalises independently — this is the display half, not the control.
-              onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              className="font-mono uppercase"
-              placeholder="TEAM25"
-            />
+            <div className="flex gap-2">
+              <Input
+                id={`${formId}-promo`}
+                name="promoCode"
+                value={promoCode}
+                // Uppercased as they type, because that is how codes are stored and printed. The
+                // server normalises independently — this is the display half, not the control.
+                onChange={(e) => {
+                  const next = e.target.value.toUpperCase();
+                  setPromoCode(next);
+                  if (promoError) setPromoError(null);
+                  // Editing an applied code un-applies it; the summary re-prices without it.
+                  if (appliedCode && next.trim() !== appliedCode) setAppliedCode(null);
+                }}
+                onKeyDown={(e) => {
+                  // Enter here means "apply this code", not "submit the whole checkout".
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void applyPromo();
+                  }
+                }}
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                className="font-mono uppercase"
+                aria-invalid={promoError ? true : undefined}
+                aria-describedby={
+                  promoError
+                    ? `${formId}-promo-error`
+                    : appliedCode
+                      ? `${formId}-promo-applied`
+                      : undefined
+                }
+              />
+              {appliedCode && promoCode.trim() === appliedCode ? (
+                <Button type="button" variant="outline" onClick={removePromo}>
+                  Remove
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void applyPromo()}
+                  disabled={applying || !promoCode.trim()}
+                  aria-busy={applying}
+                >
+                  {applying ? (
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  ) : null}
+                  Apply
+                </Button>
+              )}
+            </div>
           </Labelled>
+          {promoError ? (
+            <p
+              id={`${formId}-promo-error`}
+              ref={promoErrorRef}
+              role="alert"
+              tabIndex={-1}
+              className="text-sm text-[var(--critical)] focus-visible:outline-none"
+            >
+              {promoError}
+            </p>
+          ) : appliedCode && quote?.promo ? (
+            <p
+              id={`${formId}-promo-applied`}
+              role="status"
+              className="text-sm text-[var(--positive)]"
+            >
+              <span className="font-mono font-bold">{quote.promo.code}</span> applied —{" "}
+              <span className="numeric font-bold">{formatPaise(quote.promo.discountPaise)}</span>{" "}
+              off.
+            </p>
+          ) : null}
         </div>
 
         {/*
@@ -1216,8 +1449,22 @@ export function CheckoutForm({
           : null}
       </fieldset>
 
+      {/*
+        The quote, before any seat is held. On the Razorpay rails the review step then shows the
+        hold's own numbers (`OrderSummary`) and asks for consent; on UPI and free carts this is the
+        summary the buyer sees before the payment step.
+      */}
+      <QuoteSummary
+        idPrefix={formId}
+        quote={quote}
+        loading={quoteLoading}
+        error={quoteError}
+        quantity={quantity}
+        tierName={tierName}
+      />
+
       {notice ? (
-        <p role="status" className="rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface-sunk)] px-4 py-3 text-sm text-[var(--ink)]">
+        <p role="status" data-testid="checkout-notice" className="rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface-sunk)] px-4 py-3 text-sm text-[var(--ink)]">
           {notice}
         </p>
       ) : null}
@@ -1233,7 +1480,13 @@ export function CheckoutForm({
       ) : null}
 
       <div className="flex flex-wrap gap-3">
-        <Button type="submit" variant="default" size="lg" className="flex-1" disabled={busy}>
+        <Button
+          type="submit"
+          variant="default"
+          size="lg"
+          className="flex-1"
+          disabled={busy || applying}
+        >
           {busy ? (
             <>
               <Loader2 aria-hidden="true" className="size-4 animate-spin" />
@@ -1249,11 +1502,111 @@ export function CheckoutForm({
       </div>
 
       <p className="text-xs text-[var(--ink-faint)]">
-        {razorpayRail && unitPricePaise > 0
-          ? "Next you will see the full price breakdown, including any fees, and confirm it before paying. Your seats are held meanwhile."
-          : "Your seats are held while you pay. The total is calculated and charged server-side."}
+        {quote && !quote.requiresPayment
+          ? "Nothing to pay — your booking is confirmed as soon as you continue."
+          : razorpayRail && unitPricePaise > 0
+            ? "Next you will see the full price breakdown, including any fees, and confirm it before paying. Your seats are held meanwhile."
+            : "We hold your seats while you pay. The exact amount is shown again on the next screen, before any money moves."}
       </p>
     </form>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Quote summary — the details step, before any hold
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What the buyer is about to pay for, line by line, before submitting (live test 2026-12-09, U2).
+ * Every number is the quote's — this renders, it never adds. The fee line appears only when the
+ * fee is part of what the buyer pays (`feeBearerSnapshot === "BUYER"`); under ORGANIZER bearing it
+ * comes out of the organizer's payout and is not on the buyer's bill at all.
+ *
+ * Not `OrderSummary` (`order-summary.tsx`), which renders a *hold's* money on the review step. The
+ * two read different server answers at different moments, and the hold's is the one charged.
+ */
+function QuoteSummary({
+  idPrefix,
+  quote,
+  loading,
+  error,
+  quantity,
+  tierName,
+}: {
+  idPrefix: string;
+  quote: QuoteDto | null;
+  loading: boolean;
+  error: string | null;
+  quantity: number;
+  tierName: string;
+}) {
+  return (
+    <section
+      aria-labelledby={`${idPrefix}-summary`}
+      aria-busy={loading}
+      data-testid="checkout-summary"
+      className="space-y-2 rounded-[var(--radius-base)] border border-[var(--line)] bg-[var(--surface)] p-4 text-sm"
+    >
+      <h3 id={`${idPrefix}-summary`} className="label-caps text-[var(--ink-muted)]">
+        Order summary
+      </h3>
+      {quote ? (
+        <dl className="space-y-1.5">
+          {quote.items.map((line) => (
+            <div key={line.ticketTypeId} className="flex justify-between gap-3">
+              <dt className="text-[var(--ink-muted)]">
+                <span className="numeric">{line.quantity}</span> × {line.tierName}
+                {line.quantity > 1 ? (
+                  <span className="text-[var(--ink-faint)]">
+                    {" "}
+                    (<span className="numeric">{formatPaise(line.unitPricePaise)}</span> each)
+                  </span>
+                ) : null}
+              </dt>
+              <dd className="numeric">{formatPaise(line.lineTotalPaise)}</dd>
+            </div>
+          ))}
+          {quote.money.discountPaise > 0 ? (
+            <div className="flex justify-between gap-3">
+              <dt className="text-[var(--ink-muted)]">
+                Discount
+                {quote.promo ? (
+                  <>
+                    {" "}
+                    (<span className="font-mono">{quote.promo.code}</span>)
+                  </>
+                ) : null}
+              </dt>
+              <dd className="numeric text-[var(--positive)]">
+                −{formatPaise(quote.money.discountPaise)}
+              </dd>
+            </div>
+          ) : null}
+          {quote.money.feeBearerSnapshot === "BUYER" && quote.money.platformFeePaise > 0 ? (
+            <div className="flex justify-between gap-3">
+              <dt className="text-[var(--ink-muted)]">Booking fee</dt>
+              <dd className="numeric">{formatPaise(quote.money.platformFeePaise)}</dd>
+            </div>
+          ) : null}
+          <div className="flex justify-between gap-3 border-t border-[var(--line)] pt-2 font-bold">
+            <dt>Total</dt>
+            <dd className="numeric" data-testid="checkout-summary-total">
+              {quote.money.totalPaise === 0 ? "Free" : formatPaise(quote.money.totalPaise)}
+            </dd>
+          </div>
+        </dl>
+      ) : error ? (
+        <p className="text-[var(--ink-muted)]">
+          {quantity} × {tierName}. We couldn&rsquo;t load the total just now — you&rsquo;ll see the
+          exact amount before you pay.
+        </p>
+      ) : (
+        <p className="text-[var(--ink-muted)]">
+          <Loader2 aria-hidden="true" className="mr-1.5 inline size-3.5 animate-spin" />
+          Working out your total…
+        </p>
+      )}
+    </section>
   );
 }
 
