@@ -128,7 +128,29 @@ export function OrderTable({ orders, now }: { orders: OrderListItem[]; now: Date
                     <WhatsappForwardButton orderId={order.id} kind="ticket" />
                   </div>
                 ) : isAwaitingPayment(order) ? (
-                  <WhatsappForwardButton orderId={order.id} kind="payment-received" />
+                  <div className="flex flex-col items-start gap-2">
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      UTR{" "}
+                      <span className="numeric font-semibold text-[var(--ink)]">
+                        {order.upiUtr ?? "not given"}
+                      </span>
+                      <br />
+                      Match{" "}
+                      <span className="numeric font-semibold text-[var(--ink)]">
+                        {formatPaise(order.totalPaise)}
+                      </span>{" "}
+                      in your bank app
+                    </p>
+                    {/* The real action: opens the order, where Verify and Reject live. */}
+                    <Link
+                      href={`/dashboard/orders/${order.id}`}
+                      className="inline-flex h-8 items-center rounded-[var(--radius-tight)] bg-primary px-3 text-xs font-semibold text-primary-foreground focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+                    >
+                      Review &amp; verify payment
+                    </Link>
+                    {/* Only sends a WhatsApp message; changes nothing about the order. */}
+                    <WhatsappForwardButton orderId={order.id} kind="payment-received" />
+                  </div>
                 ) : (
                   <span className="text-sm text-[var(--ink-muted)]">—</span>
                 )}

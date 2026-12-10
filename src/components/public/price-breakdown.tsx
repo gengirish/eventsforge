@@ -7,14 +7,15 @@ import { gstPercentText } from "@/lib/gst-rules";
 import type { QuoteDto } from "@/app/api/checkout/quote/route";
 
 /**
- * The aggregated ticket value, itemised — tickets, discount, platform fee, GST on the fee, GST on
- * the tickets, total — shown before the buyer commits to anything.
+ * Under the tier picker: the aggregated ticket value, itemised — tickets, booking fee, GST on the
+ * fee, GST on the tickets, total — shown before the buyer commits to anything.
  *
  * **Every number is the server's.** It renders `POST /api/checkout/quote`, which prices the cart
  * through the same `priceCart()` the hold runs, and adds nothing up itself: a total assembled in
  * a component is a total that can disagree with the one charged (the rule the tier picker and the
  * checkout form have always followed). Lines are shown only when non-zero, so an event with no
- * fee and no GST reads as a plain total.
+ * fee and no GST reads as a plain total. No promo code here: codes are applied on the checkout
+ * form, whose `QuoteSummary` renders the same quote with the discount.
  *
  * Debounced, and a response that arrives after a newer request was sent is dropped, so a buyer
  * tapping + quickly sees the total for the quantity on screen, not for one they passed through.
@@ -24,42 +25,31 @@ type Props = {
   eventId: string;
   ticketTypeId: string;
   quantity: number;
-  /** Optional, from the checkout form. A code the server refuses is reported, not applied. */
-  promoCode?: string;
 };
 
 type State =
   | { kind: "loading" }
-  | { kind: "ready"; quote: QuoteDto; promoError: string | null }
+  | { kind: "ready"; quote: QuoteDto }
   | { kind: "error"; message: string };
 
 const DEBOUNCE_MS = 250;
 
-export function PriceBreakdown({ eventId, ticketTypeId, quantity, promoCode }: Props) {
+export function PriceBreakdown({ eventId, ticketTypeId, quantity }: Props) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const seq = useRef(0);
-  const code = promoCode?.trim() ?? "";
 
   useEffect(() => {
     const mine = ++seq.current;
     const timer = setTimeout(async () => {
-      const items = [{ ticketTypeId, quantity }];
-      let res = await api.post<QuoteDto>("/api/checkout/quote", {
+      const res = await api.post<QuoteDto>("/api/checkout/quote", {
         eventId,
-        items,
-        ...(code ? { promoCode: code } : {}),
+        items: [{ ticketTypeId, quantity }],
       });
-      let promoError: string | null = null;
-      // A refused code still has a price without it: show that, and say why the code did not apply.
-      if (!res.ok && code && res.status === 422) {
-        promoError = res.error;
-        res = await api.post<QuoteDto>("/api/checkout/quote", { eventId, items });
-      }
       if (mine !== seq.current) return;
-      setState(res.ok ? { kind: "ready", quote: res.data, promoError } : { kind: "error", message: res.error });
+      setState(res.ok ? { kind: "ready", quote: res.data } : { kind: "error", message: res.error });
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [eventId, ticketTypeId, quantity, code]);
+  }, [eventId, ticketTypeId, quantity]);
 
   if (state.kind === "error") {
     return (
@@ -98,9 +88,6 @@ export function PriceBreakdown({ eventId, ticketTypeId, quantity, promoCode }: P
           </div>
         )}
       </dl>
-      {state.kind === "ready" && state.promoError ? (
-        <p className="text-xs text-[var(--critical)]">Promo code not applied: {state.promoError}</p>
-      ) : null}
     </div>
   );
 }

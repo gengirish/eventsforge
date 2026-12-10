@@ -2,6 +2,7 @@
 
 import type { RefObject } from "react";
 import {
+  Camera,
   CameraOff,
   Loader2,
   SwitchCamera,
@@ -23,10 +24,14 @@ import type { CameraState } from "@/components/scan/use-qr-camera";
  * 2. **Food mode with no coupons on the list** — looks like a working scanner and would refuse
  *    everything, so it is said out loud with both causes (old list / event sells no meals).
  * 3. **Camera refused or missing** — a card pointing at the manual bar below, with a retry.
- * 4. The live camera, with torch and camera switch where the device supports them.
+ * 4. **Camera paused** — it stopped while the app was in the background.
+ * 5. **Camera not started on this device** (U13) — a **Start camera** button, and a line saying
+ *    the code box and Search by name work without it. No `getUserMedia` call has been made yet,
+ *    so a laptop that opened the scanner to watch progress never sees a permission prompt.
+ * 6. The live camera, with torch and camera switch where the device supports them.
  *
  * The `<video>` is always mounted, under any overlay, so the camera hook can attach to it the
- * moment it auto-starts.
+ * moment it starts.
  */
 export function CameraPanel({
   mode,
@@ -39,6 +44,8 @@ export function CameraPanel({
   syncing,
   syncError,
   onDownload,
+  cameraRequested,
+  onStartCamera,
   onRetryCamera,
   torch,
   onToggleTorch,
@@ -55,6 +62,10 @@ export function CameraPanel({
   syncing: boolean;
   syncError: string | null;
   onDownload: () => void;
+  /** The operator has asked for the camera on this device (`camera-consent.ts`). */
+  cameraRequested: boolean;
+  /** The first start: records the request, which is what lets the camera hook run at all. */
+  onStartCamera: () => void;
   onRetryCamera: () => void;
   torch: { supported: boolean; on: boolean };
   onToggleTorch: () => void;
@@ -98,6 +109,14 @@ export function CameraPanel({
       body="It stopped while the app was in the background."
       action="Start camera"
       onAction={onRetryCamera}
+    />
+  ) : !cameraRequested ? (
+    <Fallback
+      icon={<Camera aria-hidden="true" className="size-8 text-scan-muted" />}
+      title="Camera is off"
+      body={`Start it to scan QR codes. ${SCAN_MODE_COPY[mode].codeLabel} entry and Search by name work without it.`}
+      action="Start camera"
+      onAction={onStartCamera}
     />
   ) : !running ? (
     <div className="absolute inset-0 flex items-center justify-center bg-scan-sunken">

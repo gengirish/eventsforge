@@ -62,7 +62,7 @@ under `src/`:
 | Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |
 | Platform fee config | `PlatformSetting`, nullable `Organization.platformFee*` overrides, `src/lib/platform-fees.ts`, `api/admin/fees`, `gateway-fee-text.ts` — see below |
 | Operator console | `/admin`, `src/components/admin/*`, `src/lib/{operators,operator-log,admin-console}.ts`, `OperatorAction`, `api/admin/{orgs,orgs/[id],actions}` — see below |
-| GST | `PlatformSetting.{ticketGstBps,feeGstBps}`, nullable `Organization.{ticketGstBps,feeGstBps}`, `Order.{ticketGst,feeGst}{Paise,BpsSnapshot}`, `src/lib/{platform-gst,gst-rules}.ts`, `api/admin/gst`, `api/checkout/quote`, `price-breakdown.tsx`, `gst-panel.tsx` — see below |
+| GST | `PlatformSetting.{ticketGstBps,feeGstBps}`, nullable `Organization.{ticketGstBps,feeGstBps}`, `Order.{ticketGst,feeGst}{Paise,BpsSnapshot}`, `src/lib/{platform-gst,gst-rules}.ts`, `api/admin/gst`, `price-breakdown.tsx`, the GST rows in `order-summary.tsx` / `QuoteSummary`, `gst-panel.tsx` — see below |
 | WhatsApp switches | `PlatformSetting.whatsappEnabled`, `Organization.{whatsappEnabled,whatsappBlocked}`, `src/lib/whatsapp-switch{,-rules}.ts`, `api/admin/whatsapp`, `whatsapp-switch-panel.tsx`, the WhatsApp card in `org-form.tsx` — see below |
 
 Both halves are proven in production, not merely built:
@@ -245,11 +245,13 @@ total     = net + ticketGst + (feeBearer === BUYER ? platformFee + feeGst : 0)
   Fees tab (platform rates) and the org panel (overrides).
 - **Snapshotted per order** (`ticketGstPaise`, `ticketGstBpsSnapshot`, `feeGstPaise`,
   `feeGstBpsSnapshot`); a bps snapshot is 0 where nothing was charged. Change rates between sales.
-- **The live quote and the hold run one function.** `priceCart()` in `checkout.ts` prices both
-  `createPendingOrder()` and `quoteOrder()` (`POST /api/checkout/quote`, public, 60/min/IP, writes
-  nothing, holds nothing). `PriceBreakdown` renders it under the tier picker and above "Confirm and
-  pay" and adds nothing up itself. The quote's refusals are coarse (draft ≡ missing, invite-only
-  tier ≡ not found) for the same oracle reason as `/api/checkout/upload`.
+- **The live quote and the hold run one function.** `priceCart()` in `checkout.ts` resolves the
+  fee rate and the GST rates together and prices both `createPendingOrder()` and `quoteOrder()`
+  (`POST /api/checkout/quote`, which writes nothing and holds nothing). GST is shown on every
+  buyer-facing summary, each from a server answer and none adding anything up: `PriceBreakdown`
+  under the tier picker, `QuoteSummary` on the checkout form, and `OrderSummary` on the Razorpay
+  review step (the hold's own money). `PRICING_ORG_SELECT` is the org select both callers spread,
+  so a GST column cannot be missing from one of them.
 - Bounds 0..4000 bps (the 40% slab) in SQL (`PlatformSetting_gst_bounds`,
   `Organization_gst_override_bounds`) and Zod (`MAX_GST_BPS`); `Order_gst_nonnegative`.
   `verify-constraints.mjs` asserts all three. A missing `PlatformSetting` row reads as **0 / 0**.

@@ -2231,7 +2231,7 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
     if (!created.ok) return;
 
     // One function priced both, so the preview is the charge to the paisa.
-    expect(quoted.money).toEqual(created.order.money);
+    expect(quoted.quote.money).toEqual(created.order.money);
     // 2 × ₹1,000; fee = 3% + ₹3 × 2 = ₹66; fee GST 18% = ₹11.88; ticket GST 18% = ₹360.
     expect(created.order.money.ticketGstPaise).toBe(36_000);
     expect(created.order.money.feeGstPaise).toBe(1_188);
@@ -2253,19 +2253,6 @@ describe.skipIf(!RAW_DATABASE_URL)("checkout (real Postgres)", () => {
     await prisma.organization.update({ where: { id: gstOrgId }, data: { ticketGstBps: 500 } });
     const after = await prisma.order.findUniqueOrThrow({ where: { id: created.order.id }, select: { ticketGstPaise: true } });
     expect(after.ticketGstPaise).toBe(36_000);
-  });
-
-  it("GST: a quote refuses a draft event and an invite-only tier without saying which", async () => {
-    const { eventId, tierIds } = await makeEventTracked([{ quantityTotal: 10 }]);
-    await prisma.ticketType.update({ where: { id: tierIds[0] }, data: { inviteOnly: true } });
-    const comp = await checkout.quoteOrder({ eventId, items: [{ ticketTypeId: tierIds[0], quantity: 1 }] });
-    expect(comp.ok).toBe(false);
-    if (!comp.ok) expect(comp.reason).toBe("INVALID_CART");
-
-    await prisma.event.update({ where: { id: eventId }, data: { status: "DRAFT" } });
-    const draft = await checkout.quoteOrder({ eventId, items: [{ ticketTypeId: tierIds[0], quantity: 1 }] });
-    expect(draft.ok).toBe(false);
-    if (!draft.ok) expect(draft.reason).toBe("NOT_ON_SALE");
   });
 
   it("GST: a full refund returns the tickets, both taxes and the fee", async () => {
