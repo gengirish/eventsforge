@@ -137,6 +137,12 @@ export function SettlementList({ settlements }: { settlements: readonly Settleme
                     <dt className="text-muted-foreground">Platform fee</dt>
                     <dd className="font-mono">−{formatPaise(s.platformFeePaise)}</dd>
                   </div>
+                  {s.feeGstPaise > 0 ? (
+                    <div>
+                      <dt className="text-muted-foreground">GST on platform fee</dt>
+                      <dd className="font-mono">−{formatPaise(s.feeGstPaise)}</dd>
+                    </div>
+                  ) : null}
                   <div>
                     <dt className="text-muted-foreground">Gateway fee</dt>
                     <dd className="font-mono">−{formatPaise(s.gatewayFeePaise)}</dd>

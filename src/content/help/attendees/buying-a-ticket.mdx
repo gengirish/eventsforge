@@ -1,4 +1,4 @@
-{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts */}
+{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/components/public/price-breakdown.tsx, src/app/api/checkout/quote/route.ts, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts */}
 
 Pick a ticket, fill in your details, pay. Your ticket arrives by email as a link.
 
@@ -6,6 +6,10 @@ Pick a ticket, fill in your details, pay. Your ticket arrives by email as a link
 
 Choose a ticket type and a quantity. The page shows the price each and any limit on how many one
 person can take.
+
+For a paid ticket, the page also adds up what you will pay, line by line: the tickets, any promo
+discount, any booking fee, any GST, and the total. It updates as you change the quantity or type a
+promo code, so the total you see before paying is the total you are charged.
 
 If the button is not available, the page says why — *tickets are not on sale yet*, *no ticket type
 is on sale right now*, or *sales closed*. None of those mean something is broken.

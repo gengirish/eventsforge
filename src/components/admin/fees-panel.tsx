@@ -12,6 +12,7 @@ import type { FeesDto } from "@/app/api/admin/fees/route";
 import type { OperatorActionPage } from "@/lib/operator-log";
 import { bpsToPercentInput, feeText, percentInputToBps } from "./admin-format";
 import { HistoryList, IST, LoadError, ReasonField, reasonError, useAdminResource } from "./bits";
+import { GstPlatformCard } from "./gst-panel";
 
 /**
  * The platform take rate on gateway orders, and every org that overrides it
@@ -20,7 +21,7 @@ import { HistoryList, IST, LoadError, ReasonField, reasonError, useAdminResource
  */
 export function FeesPanel({ onOpenOrg }: { onOpenOrg: (orgId: string) => void }) {
   const fees = useAdminResource<FeesDto>("/api/admin/fees");
-  const history = useAdminResource<OperatorActionPage>("/api/admin/actions?kind=PLATFORM_FEE_SET&kind=ORG_FEE_SET&take=30");
+  const history = useAdminResource<OperatorActionPage>("/api/admin/actions?kind=PLATFORM_FEE_SET&kind=ORG_FEE_SET&kind=PLATFORM_GST_SET&kind=ORG_GST_SET&take=30");
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
@@ -72,15 +73,17 @@ export function FeesPanel({ onOpenOrg }: { onOpenOrg: (orgId: string) => void })
             )}
           </CardContent>
         </Card>
+
+        <GstPlatformCard onOpenOrg={onOpenOrg} onSaved={history.reload} />
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>Fee changes</CardTitle>
+          <CardTitle>Fee and GST changes</CardTitle>
         </CardHeader>
         <CardContent>
           {history.result && !history.result.ok ? <LoadError result={history.result} /> : null}
-          {history.result?.ok ? <HistoryList items={history.result.data.items} empty="No fee changes recorded yet." /> : null}
+          {history.result?.ok ? <HistoryList items={history.result.data.items} empty="No fee or GST changes recorded yet." /> : null}
         </CardContent>
       </Card>
     </div>

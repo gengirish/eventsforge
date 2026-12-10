@@ -118,6 +118,8 @@ export function generateSettlementReference(): string {
 export type SettlementTotals = {
   grossPaise: number;
   platformFeePaise: number;
+  /** GST on those platform fees — IntelliForge's tax, deducted beside the fee. */
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise: number;
   netPaise: number;
@@ -166,6 +168,7 @@ type ClaimedOrderRow = {
   id: string;
   totalPaise: number;
   platformFeePaise: number;
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise: number;
 };
@@ -215,6 +218,7 @@ export async function cutSettlement(
         reference: generateSettlementReference(),
         grossPaise: 0,
         platformFeePaise: 0,
+        feeGstPaise: 0,
         gatewayFeePaise: 0,
         refundedPaise: 0,
         netPaise: 0,
@@ -296,7 +300,7 @@ export async function cutSettlement(
           SELECT 1 FROM "Refund" r
           WHERE r."orderId" = "Order"."id" AND r."status" = 'PENDING'
         )
-      RETURNING "id", "totalPaise", "platformFeePaise", "gatewayFeePaise", "refundedPaise"
+      RETURNING "id", "totalPaise", "platformFeePaise", "feeGstPaise", "gatewayFeePaise", "refundedPaise"
     `);
 
     // Nothing claimed on either side. Roll the empty batch back rather than leaving a row
@@ -338,6 +342,7 @@ export async function cutSettlement(
         createdAt: true,
         grossPaise: true,
         platformFeePaise: true,
+        feeGstPaise: true,
         gatewayFeePaise: true,
         refundedPaise: true,
         netPaise: true,
@@ -373,7 +378,11 @@ class NothingToSettle extends Error {
  * **The five columns are the organizer's ledger and they add up**, which is the property that
  * makes the billing screen readable:
  *
- *     net = gross − platformFee − gatewayFee − refunded
+ *     net = gross − platformFee − feeGst − gatewayFee − refunded
+ *
+ * `feeGst` is GST on the platform fee, IntelliForge's tax, so it leaves with the fee. GST on
+ * *tickets* is the organizer's and stays inside `gross`: it is paid out to them, and remitting it
+ * is theirs to do.
  *
  * Equivalently, `Σ organizerNetPaise(order) − Σ adjustment.amountPaise` — asserted below rather
  * than assumed, because the two expressions drifting apart is exactly the silent failure the
@@ -395,6 +404,7 @@ export function computeSettlementTotals(
 
   const grossPaise = sum(orders.map((o) => o.totalPaise));
   const platformFeePaise = sum(orders.map((o) => o.platformFeePaise));
+  const feeGstPaise = sum(orders.map((o) => o.feeGstPaise));
   const gatewayFeePaise = sum(orders.map((o) => o.gatewayFeePaise));
 
   const refundedWithinOrders = sum(orders.map((o) => o.refundedPaise));
@@ -402,7 +412,7 @@ export function computeSettlementTotals(
   const refundedPaise = refundedWithinOrders + carriedForward;
 
   // May be negative. See the header (D3) and the absent CHECK in the migration.
-  const netPaise = grossPaise - platformFeePaise - gatewayFeePaise - refundedPaise;
+  const netPaise = grossPaise - platformFeePaise - feeGstPaise - gatewayFeePaise - refundedPaise;
 
   // The two derivations must agree. If this ever throws, one of them has been "simplified".
   const viaOrganizerNet = sum(orders.map((o) => organizerNetPaise(o))) - carriedForward;
@@ -412,7 +422,7 @@ export function computeSettlementTotals(
     );
   }
 
-  return { grossPaise, platformFeePaise, gatewayFeePaise, refundedPaise, netPaise };
+  return { grossPaise, platformFeePaise, feeGstPaise, gatewayFeePaise, refundedPaise, netPaise };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -518,6 +528,7 @@ export async function loadSettlements(
       createdAt: true,
       grossPaise: true,
       platformFeePaise: true,
+      feeGstPaise: true,
       gatewayFeePaise: true,
       refundedPaise: true,
       netPaise: true,

@@ -59,6 +59,16 @@ export const PUT = withApiErrors(async (req: NextRequest): Promise<Response> => 
     );
   }
 
+  // GST rates are the operator's too (2026-12-09): an organizer zeroing their own GST is a tax
+  // decision made by the interested party. Refused out loud, like the fee fields. The operator
+  // uses POST /api/admin/gst.
+  if (raw && typeof raw === "object" && ("ticketGstBps" in raw || "feeGstBps" in raw)) {
+    return NextResponse.json<ApiResponse<never>>(
+      { success: false, code: "GST_OPERATOR_ONLY", error: "GST rates are set by IntelliForge, not from organization settings." },
+      { status: 403 }
+    );
+  }
+
   // The operator's block on this org's WhatsApp is not the organizer's to lift — refused out loud
   // for the same reason as the fee fields above. The owner's own switch is `whatsappEnabled`.
   if (raw && typeof raw === "object" && "whatsappBlocked" in raw) {

@@ -361,6 +361,15 @@ model Organization {
   platformFeeFlatPaise Int? // NULL = PlatformSetting.gatewayFeeFlatPaise
   feeBearer            FeeBearer @default(BUYER)
 
+  // GST OVERRIDES of `PlatformSetting.ticketGstBps` / `feeGstBps`, set by the platform operator
+  // only (`POST /api/admin/gst`). Each column is independent: NULL inherits that one platform
+  // rate, so an org exempt from ticket GST (not GST-registered) still follows any later change to
+  // the platform's GST on the fee. `resolveGstRates()` in src/lib/platform-gst.ts is the one
+  // definition of the effective rates. Bounded 0..4000 bps in SQL and Zod. Not writable through
+  // `PUT /api/org` (403 `GST_OPERATOR_ONLY`). New orders only; every order snapshots its rates.
+  ticketGstBps Int? // NULL = PlatformSetting.ticketGstBps
+  feeGstBps    Int? // NULL = PlatformSetting.feeGstBps
+
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.
   //
   // Two destinations, either of which is sufficient on its own: a bank triple
@@ -483,6 +492,8 @@ enum OperatorActionKind {
   SETTLEMENT_PAID
   WHATSAPP_PLATFORM_SET
   WHATSAPP_ORG_BLOCK_SET
+  PLATFORM_GST_SET
+  ORG_GST_SET
 }
 
 /// Append-only record of every operator write: who, when, what it was before and after, and why.
@@ -938,6 +949,22 @@ model Order {
   // Fee settings as they were at order time — never recompute from current org config.
   feeBearerSnapshot      FeeBearer @default(BUYER)
   platformFeeBpsSnapshot Int       @default(0)
+
+  /// GST, added on top of the price (owner's decision, 2026-12-09). Two separate taxes:
+  ///
+  ///   ticketGstPaise  GST on the ticket value (subtotal - discount). The ORGANIZER's tax: always
+  ///                   inside `totalPaise`, on every rail, passed through to the organizer in
+  ///                   settlement and refunded pro rata with each ticket.
+  ///   feeGstPaise     GST on `platformFeePaise`. IntelliForge's tax: follows the fee bearer
+  ///                   exactly like the fee (inside `totalPaise` under BUYER, deducted from the
+  ///                   organizer's net under ORGANIZER) and is returned with the fee on a refund.
+  ///
+  /// The bps snapshots mean "what this order was actually charged" (0 where nothing was), like
+  /// `platformFeeBpsSnapshot`. Default 0 is the backfill for orders written before GST existed.
+  ticketGstPaise       Int @default(0)
+  ticketGstBpsSnapshot Int @default(0)
+  feeGstPaise          Int @default(0)
+  feeGstBpsSnapshot    Int @default(0)
 
   /// The rail this order was placed on, snapshotted from `Event.paymentMode` at order
   /// creation — the same discipline as `feeBearerSnapshot`, and for the same reason: an
@@ -1397,6 +1424,10 @@ model Settlement {
   grossPaise       Int
   platformFeePaise Int
   gatewayFeePaise  Int
+  /// GST on the platform fees of the claimed orders: deducted from the organizer's net beside
+  /// `platformFeePaise` (it is IntelliForge's tax). GST on tickets is not a column here — it is the
+  /// organizer's and is paid out to them inside `grossPaise`.
+  feeGstPaise      Int @default(0)
   refundedPaise    Int
 
   /// What was actually transferred, and **immutable once written** (PLAN-SETTLEMENT.md D3). A
@@ -1797,5 +1828,12 @@ model PlatformSetting {
   /// environment has switched off. Migration default `true`, so shipping it changed nothing at the
   /// platform level (production already had the env switch on).
   whatsappEnabled     Boolean  @default(true)
+  /// Platform GST rates in basis points (1800 = 18%), set by the operator from /admin
+  /// (`POST /api/admin/gst`). `ticketGstBps` is charged on the ticket value of every order on
+  /// every rail; `feeGstBps` on the platform fee (so only where a fee exists). Organizations may
+  /// override either (`Organization.ticketGstBps` / `feeGstBps`). Migration default 0 for both, so
+  /// shipping GST moved no price: the operator turns it on. CHECK 0..4000.
+  ticketGstBps        Int      @default(0)
+  feeGstBps           Int      @default(0)
   updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 }

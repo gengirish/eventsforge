@@ -12,6 +12,7 @@ import { useErrorFocus } from "@/components/use-error-focus";
 import { hasPendingFiles, resolvePendingFiles } from "@/components/public/registration-file-upload";
 import { openRazorpayCheckout, prewarmRazorpay } from "@/components/public/razorpay-checkout";
 import { formatPaise } from "@/components/format";
+import { PriceBreakdown } from "@/components/public/price-breakdown";
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
 import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
@@ -54,6 +55,8 @@ type Money = {
   subtotalPaise: number;
   discountPaise: number;
   platformFeePaise: number;
+  ticketGstPaise: number;
+  feeGstPaise: number;
   totalPaise: number;
   ticketCount: number;
 };
@@ -795,6 +798,12 @@ export function CheckoutForm({
         >
           {error}
         </p>
+      ) : null}
+
+      {/* The aggregated value with fees and GST, re-quoted as the promo code changes. A preview:
+          the hold re-prices, and its number is the one charged. */}
+      {unitPricePaise > 0 ? (
+        <PriceBreakdown eventId={eventId} ticketTypeId={ticketTypeId} quantity={quantity} promoCode={promoCode} />
       ) : null}
 
       <div className="flex flex-wrap gap-3">

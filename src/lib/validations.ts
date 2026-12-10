@@ -931,6 +931,21 @@ export const checkoutHoldSchema = z.object({
 export type CheckoutHoldInput = z.infer<typeof checkoutHoldSchema>;
 
 /**
+ * POST /api/checkout/quote — the live price breakdown. The cart and an optional promo code, and
+ * nothing about the buyer: a quote writes nothing and reserves nothing.
+ */
+export const checkoutQuoteSchema = z.object({
+  eventId: z.string().min(1, "Event is required"),
+  items: z
+    .array(cartItemSchema)
+    .min(1, "Choose at least one ticket")
+    .max(20, "Too many ticket types in one order"),
+  promoCode: z.string().trim().max(64).optional().nullable(),
+});
+
+export type CheckoutQuoteInput = z.infer<typeof checkoutQuoteSchema>;
+
+/**
  * The client fallback. Razorpay's Checkout handler hands back exactly these three fields, in
  * this casing — they are kept snake_case because renaming them at the boundary is one more
  * place a typo goes unnoticed until a real payment fails to confirm.
@@ -1632,6 +1647,44 @@ export const feeSetSchema = z.union([
 
 export type FeeSetInput = z.infer<typeof feeSetSchema>;
 
+/** GST rates in basis points. 4000 covers the highest GST slab (40%) with nothing to spare. */
+export const MAX_GST_BPS = 4000;
+
+const gstBps = z
+  .number()
+  .int("Use a whole number of basis points")
+  .min(0, "Cannot be negative")
+  .max(MAX_GST_BPS, "That is over 40% — enter basis points, where 1800 = 18%");
+
+/**
+ * POST /api/admin/gst. Two shapes:
+ *
+ *   { scope: "PLATFORM", ticketGstBps, feeGstBps }                     the platform rates
+ *   { scope: "ORG", orgSlug | orgId, ticketGstBps?, feeGstBps? }       an org override PATCH
+ *
+ * In the ORG shape each rate is independent: a number overrides it, `null` clears the override
+ * (inherit the platform rate), and an absent key leaves it alone. At least one must be present.
+ */
+export const gstSetSchema = z.union([
+  z
+    .object({ scope: z.literal("PLATFORM"), ticketGstBps: gstBps, feeGstBps: gstBps, reason: operatorReason })
+    .strict(),
+  z
+    .object({
+      scope: z.literal("ORG"),
+      ...orgRef,
+      ticketGstBps: gstBps.nullable().optional(),
+      feeGstBps: gstBps.nullable().optional(),
+    })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF })
+    .refine((v) => v.ticketGstBps !== undefined || v.feeGstBps !== undefined, {
+      message: "Give ticketGstBps, feeGstBps or both (null inherits the platform rate)",
+    }),
+]);
+
+export type GstSetInput = z.infer<typeof gstSetSchema>;
+
 /**
  * POST /api/admin/whatsapp. Two shapes:
  *
@@ -1725,6 +1778,8 @@ export const OPERATOR_ACTION_KINDS = [
   "SETTLEMENT_PAID",
   "WHATSAPP_PLATFORM_SET",
   "WHATSAPP_ORG_BLOCK_SET",
+  "PLATFORM_GST_SET",
+  "ORG_GST_SET",
 ] as const;
 
 /** `GET /api/admin/actions`. `kind` may repeat (`?kind=PLAN_SET&kind=LIMITS_SET`). */

@@ -54,6 +54,7 @@ import {
 } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 import { feeRateForOrder } from "@/lib/platform-fees";
+import { gstRatesForOrder } from "@/lib/platform-gst";
 
 /**
  * Checkout — the money path. BLUEPRINT.md §4.2, §4.6, §4.7, §5.1;
@@ -228,6 +229,16 @@ export type FeeSettings = {
    * e2e helpers — state anything a product default might later move under you.
    */
   paymentMode: PaymentMode;
+  /**
+   * GST in basis points, effective rates from `gstRatesForOrder()` (an org override or the
+   * platform rate). **Required, with no default** — the `paymentMode` lesson again: a caller that
+   * forgets must not silently price a cart without the tax. Pass 0 to charge none.
+   *
+   * `ticketGstBps` is charged on the ticket value on every rail. `feeGstBps` is charged on the
+   * platform fee, so it is effectively GATEWAY-only without a rail check of its own.
+   */
+  ticketGstBps: number;
+  feeGstBps: number;
 };
 
 export type CartLine = {
@@ -247,6 +258,14 @@ export type OrderMoney = {
   totalPaise: number;
   feeBearerSnapshot: FeeBearer;
   platformFeeBpsSnapshot: number;
+  /** GST on the ticket value (subtotal − discount). Always inside `totalPaise`. */
+  ticketGstPaise: number;
+  /** The ticket GST rate actually charged; 0 when nothing was. */
+  ticketGstBpsSnapshot: number;
+  /** GST on `platformFeePaise`. Inside `totalPaise` only under BUYER bearing, like the fee. */
+  feeGstPaise: number;
+  /** The fee GST rate actually charged; 0 when no fee was. */
+  feeGstBpsSnapshot: number;
   /**
    * The flat component actually charged. **Not persisted** — `Order` has no column for it
    * (see ASSUMPTIONS in the phase 5 handoff). `platformFeePaise` is the authoritative stored
@@ -287,8 +306,16 @@ function requireNonNegativeInt(value: number, what: string): number {
  *   discount   = clamp(promo, 0, subtotal)
  *   net        = subtotal − discount
  *   platformFee= net === 0 ? 0 : roundHalfUp(net × bps / 10000) + flat × paidTickets
- *   total      = feeBearer === BUYER ? net + platformFee : net
+ *   ticketGst  = roundHalfUp(net × ticketGstBps / 10000)
+ *   feeGst     = roundHalfUp(platformFee × feeGstBps / 10000)
+ *   total      = net + ticketGst + (feeBearer === BUYER ? platformFee + feeGst : 0)
  * ```
+ *
+ * **GST is added on top, as two taxes with two owners** (owner's decision, 2026-12-09). GST on
+ * tickets is the organizer's: it is charged on every rail, the buyer always pays it, and it passes
+ * through to the organizer. GST on the fee is IntelliForge's and travels with the fee — who bears
+ * the fee bears its GST, and a rail that charges no fee charges no fee GST. Both are computed on
+ * the discounted value, so a 100% promo still produces a ₹0 total and skips the gateway.
  *
  * Four decisions in there are worth stating rather than leaving to be reverse-engineered:
  *
@@ -372,7 +399,17 @@ export function computeOrderMoney(
   const platformFeePaise =
     netPaise === 0 ? 0 : roundHalfUp(netPaise * bps, 10_000) + platformFeeFlatPaise;
 
-  const totalPaise = fees.feeBearer === "BUYER" ? netPaise + platformFeePaise : netPaise;
+  // GST, validated with the other inputs and computed on the discounted amounts. Each snapshot is
+  // what was actually charged: a rate on a zero base charged nothing and records 0.
+  const ticketGstBps = requireNonNegativeInt(fees.ticketGstBps, "ticketGstBps");
+  const feeGstBps = requireNonNegativeInt(fees.feeGstBps, "feeGstBps");
+  const ticketGstPaise = roundHalfUp(netPaise * ticketGstBps, 10_000);
+  const feeGstPaise = roundHalfUp(platformFeePaise * feeGstBps, 10_000);
+
+  const totalPaise =
+    netPaise +
+    ticketGstPaise +
+    (fees.feeBearer === "BUYER" ? platformFeePaise + feeGstPaise : 0);
 
   return {
     subtotalPaise,
@@ -384,6 +421,10 @@ export function computeOrderMoney(
     totalPaise: Math.max(0, totalPaise),
     feeBearerSnapshot: fees.feeBearer,
     platformFeeBpsSnapshot: bps,
+    ticketGstPaise,
+    ticketGstBpsSnapshot: netPaise > 0 ? ticketGstBps : 0,
+    feeGstPaise,
+    feeGstBpsSnapshot: platformFeePaise > 0 ? feeGstBps : 0,
     platformFeeFlatPaise,
     paidTicketCount,
     ticketCount,
@@ -428,15 +469,20 @@ export function splitPlatformFee(order: {
 export function organizerNetPaise(order: {
   totalPaise: number;
   platformFeePaise: number;
+  /** Required, not optional: a caller that forgot it would pay IntelliForge's GST to the organizer. */
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise?: number;
   feeBearerSnapshot?: FeeBearer;
 }): number {
   // Under BUYER bearing the platform fee is *inside* totalPaise; under ORGANIZER it was never
-  // charged to the buyer and still has to come out of the settlement. Both subtract it.
+  // charged to the buyer and still has to come out of the settlement. Both subtract it — and its
+  // GST, which travels with it. GST on *tickets* is not subtracted: it is the organizer's tax,
+  // collected on their behalf, and it is paid out to them with the ticket money.
   return (
     order.totalPaise -
     order.platformFeePaise -
+    order.feeGstPaise -
     order.gatewayFeePaise -
     (order.refundedPaise ?? 0)
   );
@@ -755,6 +801,221 @@ async function loadOptionUsage(
   return { limits, used };
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Pricing — shared by the hold and the live quote
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Every org column that prices an order. Both `createPendingOrder()` and `quoteOrder()` read it. */
+const PRICING_ORG_SELECT = {
+  platformFeeBps: true,
+  platformFeeFlatPaise: true,
+  feeBearer: true,
+  ticketGstBps: true,
+  feeGstBps: true,
+} as const;
+
+type PricingEvent = {
+  id: string;
+  orgId: string;
+  paymentMode: PaymentMode;
+  org: {
+    platformFeeBps: number | null;
+    platformFeeFlatPaise: number | null;
+    feeBearer: FeeBearer;
+    ticketGstBps: number | null;
+    feeGstBps: number | null;
+  };
+};
+
+type CartLinesResult =
+  | { ok: true; lines: CartLine[] }
+  | {
+      ok: false;
+      reason: "INVALID_QUANTITY" | "EMPTY_REQUEST" | "TIER_NOT_FOUND" | "TIER_ARCHIVED";
+      message: string;
+      ticketTypeId?: string;
+    };
+
+/**
+ * Requested items → priced cart lines, from the tier rows read off the event. Duplicate tier ids
+ * are merged exactly as `takeHold()` merges them, so the cart, the hold and the order items cannot
+ * disagree about how many seats were asked for; lines are sorted by tier id.
+ */
+function buildCartLines(
+  tiers: readonly { id: string; name: string; pricePaise: number; archivedAt: Date | null }[],
+  items: CreatePendingOrderInput["items"] | undefined
+): CartLinesResult {
+  const merged = new Map<string, number>();
+  for (const item of items ?? []) {
+    if (!item?.ticketTypeId) continue;
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      return {
+        ok: false,
+        reason: "INVALID_QUANTITY",
+        message: "Ticket quantity must be a whole number greater than zero",
+        ticketTypeId: item.ticketTypeId,
+      };
+    }
+    merged.set(item.ticketTypeId, (merged.get(item.ticketTypeId) ?? 0) + item.quantity);
+  }
+  if (merged.size === 0) {
+    return { ok: false, reason: "EMPTY_REQUEST", message: "Select at least one ticket" };
+  }
+
+  const tiersById = new Map(tiers.map((t) => [t.id, t]));
+  const lines: CartLine[] = [];
+  for (const [ticketTypeId, quantity] of [...merged].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    const tier = tiersById.get(ticketTypeId);
+    if (!tier) {
+      return { ok: false, reason: "TIER_NOT_FOUND", message: "Ticket type not found", ticketTypeId };
+    }
+    if (tier.archivedAt) {
+      return {
+        ok: false,
+        reason: "TIER_ARCHIVED",
+        message: "That ticket type is no longer available",
+        ticketTypeId,
+      };
+    }
+    lines.push({
+      ticketTypeId,
+      quantity,
+      unitPricePaise: tier.pricePaise,
+      tierNameSnapshot: tier.name,
+    });
+  }
+  return { ok: true, lines };
+}
+
+type PriceCartResult =
+  | { ok: true; money: OrderMoney; promo: { id: string; code: string; discountPaise: number } | null }
+  | { ok: false; reason: "PROMO_INVALID"; message: string; promoReason?: PromoFailureReason };
+
+/**
+ * Price a cart: the effective fee rate, the effective GST rates, the promo quote (read-only — it
+ * redeems nothing) and the final `computeOrderMoney()`. Reads only; no transaction, no hold.
+ */
+async function priceCart(
+  event: PricingEvent,
+  lines: readonly CartLine[],
+  promoCode: string | null | undefined,
+  now: Date
+): Promise<PriceCartResult> {
+  // The org's override when it has one, else the platform rate — and the platform row is read
+  // only for a GATEWAY order that needs it. `feeRateForOrder()` / `gstRatesForOrder()` are the one
+  // definitions. Read before any transaction opens, like every other input here.
+  const [rate, gst] = await Promise.all([
+    feeRateForOrder(event.org, event.paymentMode),
+    gstRatesForOrder(event.org),
+  ]);
+  const fees: FeeSettings = {
+    platformFeeBps: rate.bps,
+    platformFeeFlatPaise: rate.flatPaise,
+    feeBearer: event.org.feeBearer,
+    // The event's rail, not the org's default. `Organization.defaultPaymentMode` only seeds new
+    // events; the live rail is per event and is what `paymentModeSnapshot` records.
+    paymentMode: event.paymentMode,
+    ticketGstBps: gst.ticketGstBps,
+    feeGstBps: gst.feeGstBps,
+  };
+
+  const gross = computeOrderMoney(lines, fees, 0);
+
+  let promo: { id: string; code: string; discountPaise: number } | null = null;
+  if (promoCode && promoCode.trim()) {
+    // The SAME `lines` go to both the quote and the recompute below: the promo engine derives
+    // the `minQuantity` gate (`countPaidTickets()`) and the per-line-capped `FLAT_PER_TICKET`
+    // discount from them, so the two can never be measured against different carts. Paid tiers
+    // only, like the flat platform fee — `gross.paidTicketCount` applies the same rule, but the
+    // promo engine owns its definition.
+    const quoted = await validatePromoCode({
+      orgId: event.orgId,
+      eventId: event.id,
+      code: promoCode,
+      subtotalPaise: gross.subtotalPaise,
+      lines,
+      now,
+    });
+    if (!quoted.ok) {
+      return { ok: false, reason: "PROMO_INVALID", message: quoted.message, promoReason: quoted.reason };
+    }
+    promo = {
+      id: quoted.promo.id,
+      code: quoted.promo.code,
+      // Recomputed from the pure function rather than trusted from the quote, so the number
+      // written to the order is derived from the same code path a test can exercise directly.
+      // Whatever the type, the result is one number that `computeOrderMoney()` clamps and
+      // `discountPaise` stores; nothing after this line knows or asks which kind of code it was.
+      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise, lines),
+    };
+  }
+
+  return { ok: true, money: computeOrderMoney(lines, fees, promo?.discountPaise ?? 0), promo };
+}
+
+export type QuoteOrderInput = {
+  eventId: string;
+  items: readonly { ticketTypeId: string; quantity: number }[];
+  promoCode?: string | null;
+  now?: Date;
+};
+
+export type QuoteOrderResult =
+  | { ok: true; money: OrderMoney; promo: { code: string; discountPaise: number } | null }
+  | {
+      ok: false;
+      reason: "NOT_ON_SALE" | "INVALID_CART" | "PROMO_INVALID";
+      message: string;
+      promoReason?: PromoFailureReason;
+    };
+
+/**
+ * The live price breakdown under the tier picker: exactly what `createPendingOrder()` would
+ * charge for this cart, through the same `priceCart()`, **without taking a hold or writing
+ * anything**. It is a preview, not a promise — the hold re-prices and its number is the one
+ * charged — but because both run one function the two can only differ if a rate or price changed
+ * in between.
+ *
+ * Anonymous, so its refusals are deliberately coarse (the `/api/checkout/upload` posture): a
+ * missing event and an unpublished one read the same, and an invite-only tier reads as not found,
+ * so the endpoint is not an oracle for draft events or comp tiers. It checks no availability and
+ * no registration form; those are the hold's business.
+ */
+export async function quoteOrder(input: QuoteOrderInput): Promise<QuoteOrderResult> {
+  const now = input.now ?? new Date();
+  const event = await prisma.event.findUnique({
+    where: { id: input.eventId },
+    select: {
+      id: true,
+      orgId: true,
+      status: true,
+      endsAt: true,
+      paymentMode: true,
+      org: { select: PRICING_ORG_SELECT },
+      ticketTypes: {
+        select: { id: true, name: true, pricePaise: true, archivedAt: true, inviteOnly: true },
+      },
+    },
+  });
+  if (!event || event.status !== "PUBLISHED" || event.endsAt <= now) {
+    return { ok: false, reason: "NOT_ON_SALE", message: "Tickets for this event are not on sale" };
+  }
+
+  const built = buildCartLines(
+    event.ticketTypes.filter((t) => !t.inviteOnly),
+    input.items
+  );
+  if (!built.ok) return { ok: false, reason: "INVALID_CART", message: built.message };
+
+  const priced = await priceCart(event, built.lines, input.promoCode, now);
+  if (!priced.ok) return priced;
+  return {
+    ok: true,
+    money: priced.money,
+    promo: priced.promo ? { code: priced.promo.code, discountPaise: priced.promo.discountPaise } : null,
+  };
+}
+
 export async function createPendingOrder(
   input: CreatePendingOrderInput
 ): Promise<CreatePendingOrderResult> {
@@ -778,9 +1039,7 @@ export async function createPendingOrder(
       paymentMode: true,
       org: {
         select: {
-          platformFeeBps: true,
-          platformFeeFlatPaise: true,
-          feeBearer: true,
+          ...PRICING_ORG_SELECT,
           collectionVpa: true,
         },
       },
@@ -818,52 +1077,9 @@ export async function createPendingOrder(
   // can be well-formed nonsense. The refusal itself is below, once the total is known.
   const canCollectByUpi = isValidVpa(event.org.collectionVpa ?? "");
 
-  // Merge duplicate tier ids exactly as takeHold does, so the cart, the hold and the order
-  // items cannot disagree about how many seats were asked for.
-  const merged = new Map<string, number>();
-  for (const item of input.items ?? []) {
-    if (!item?.ticketTypeId) continue;
-    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-      return {
-        ok: false,
-        reason: "INVALID_QUANTITY",
-        message: "Ticket quantity must be a whole number greater than zero",
-        ticketTypeId: item.ticketTypeId,
-      };
-    }
-    merged.set(item.ticketTypeId, (merged.get(item.ticketTypeId) ?? 0) + item.quantity);
-  }
-  if (merged.size === 0) {
-    return { ok: false, reason: "EMPTY_REQUEST", message: "Select at least one ticket" };
-  }
-
-  const tiersById = new Map(event.ticketTypes.map((t) => [t.id, t]));
-  const lines: CartLine[] = [];
-  for (const [ticketTypeId, quantity] of [...merged].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-    const tier = tiersById.get(ticketTypeId);
-    if (!tier) {
-      return {
-        ok: false,
-        reason: "TIER_NOT_FOUND",
-        message: "Ticket type not found",
-        ticketTypeId,
-      };
-    }
-    if (tier.archivedAt) {
-      return {
-        ok: false,
-        reason: "TIER_ARCHIVED",
-        message: "That ticket type is no longer available",
-        ticketTypeId,
-      };
-    }
-    lines.push({
-      ticketTypeId,
-      quantity,
-      unitPricePaise: tier.pricePaise,
-      tierNameSnapshot: tier.name,
-    });
-  }
+  const built = buildCartLines(event.ticketTypes, input.items);
+  if (!built.ok) return built;
+  const { lines } = built;
 
   // The ticket plan: one entry per admission, in mint order. `validateSubmission`,
   // `buildAnswerRows` and the `createMany` below all index into this same list, which is what
@@ -931,56 +1147,12 @@ export async function createPendingOrder(
     };
   }
 
-  // The org's override when it has one, else the platform rate — and the platform row is read
-  // only for a GATEWAY order that needs it. `feeRateForOrder()` is the one definition; see
-  // src/lib/platform-fees.ts. Read before any transaction opens, like every other input here.
-  const rate = await feeRateForOrder(event.org, event.paymentMode);
-  const fees: FeeSettings = {
-    platformFeeBps: rate.bps,
-    platformFeeFlatPaise: rate.flatPaise,
-    feeBearer: event.org.feeBearer,
-    // The event's rail, not the org's default. `Organization.defaultPaymentMode` only seeds new
-    // events; the live rail is per event and is what `paymentModeSnapshot` records below.
-    paymentMode: event.paymentMode,
-  };
-
-  const gross = computeOrderMoney(lines, fees, 0);
-
-  let promo: { id: string; code: string; discountPaise: number } | null = null;
-  if (input.promoCode && input.promoCode.trim()) {
-    // The SAME `lines` go to both the quote and the recompute below: the promo engine derives
-    // the `minQuantity` gate (`countPaidTickets()`) and the per-line-capped `FLAT_PER_TICKET`
-    // discount from them, so the two can never be measured against different carts. Paid tiers
-    // only, like the flat platform fee — `gross.paidTicketCount` applies the same rule, but the
-    // promo engine owns its definition.
-    const quoted = await validatePromoCode({
-      orgId: event.orgId,
-      eventId: event.id,
-      code: input.promoCode,
-      subtotalPaise: gross.subtotalPaise,
-      lines,
-      now,
-    });
-    if (!quoted.ok) {
-      return {
-        ok: false,
-        reason: "PROMO_INVALID",
-        message: quoted.message,
-        promoReason: quoted.reason,
-      };
-    }
-    promo = {
-      id: quoted.promo.id,
-      code: quoted.promo.code,
-      // Recomputed from the pure function rather than trusted from the quote, so the number
-      // written to the order is derived from the same code path a test can exercise directly.
-      // Whatever the type, the result is one number that `computeOrderMoney()` clamps and
-      // `discountPaise` stores; nothing after this line knows or asks which kind of code it was.
-      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise, lines),
-    };
-  }
-
-  const money = computeOrderMoney(lines, fees, promo?.discountPaise ?? 0);
+  // Fee rate, GST rates, promo quote and the final money — `priceCart()` is the one definition,
+  // shared with the live quote (`quoteOrder()`) so the breakdown a buyer is shown before the hold
+  // and the money written below cannot disagree.
+  const priced = await priceCart(event, lines, input.promoCode, now);
+  if (!priced.ok) return priced;
+  const { money, promo } = priced;
 
   // A UPI_VPA event whose org has no usable collection VPA cannot take money. Refused here
   // rather than after the hold, so a misconfigured event never briefly consumes inventory —
@@ -1114,6 +1286,10 @@ export async function createPendingOrder(
               totalPaise: money.totalPaise,
               feeBearerSnapshot: money.feeBearerSnapshot,
               platformFeeBpsSnapshot: money.platformFeeBpsSnapshot,
+              ticketGstPaise: money.ticketGstPaise,
+              ticketGstBpsSnapshot: money.ticketGstBpsSnapshot,
+              feeGstPaise: money.feeGstPaise,
+              feeGstBpsSnapshot: money.feeGstBpsSnapshot,
               // EXPLICIT, never the column default. The default is `GATEWAY` and that is the
               // *backfill* value for rows written before the rail existed (see the schema note
               // and the upi_vpa_collection migration) — leaning on it would silently record

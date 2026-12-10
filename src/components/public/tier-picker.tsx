@@ -31,6 +31,7 @@ const CheckoutForm = dynamic(
   }
 );
 import { priceLabel, quantityRange, type PublicTier } from "@/components/public/model";
+import { PriceBreakdown } from "@/components/public/price-breakdown";
 import type { FormFieldDef } from "@/lib/registration-forms";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -438,11 +439,15 @@ export function TierPicker({
               </Button>
             </div>
             <p className="text-xs text-[var(--ink-muted)]">
-              {/* The unit price only. The order total is computed server-side at checkout,
-                  along with fees, so there is exactly one place it can be wrong. */}
+              {/* The unit price only. The aggregated total — fees and GST included — is the
+                  server's, rendered by PriceBreakdown from POST /api/checkout/quote. */}
               {priceLabel(selected.pricePaise)} each · up to {range.max} per order
             </p>
           </div>
+
+          {selected.pricePaise > 0 ? (
+            <PriceBreakdown eventId={eventId} ticketTypeId={selected.id} quantity={quantity} />
+          ) : null}
 
           <Button
             type="button"

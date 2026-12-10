@@ -61,6 +61,7 @@ under `src/`:
 | Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |
 | Platform fee config | `PlatformSetting`, nullable `Organization.platformFee*` overrides, `src/lib/platform-fees.ts`, `api/admin/fees`, `gateway-fee-text.ts` — see below |
 | Operator console | `/admin`, `src/components/admin/*`, `src/lib/{operators,operator-log,admin-console}.ts`, `OperatorAction`, `api/admin/{orgs,orgs/[id],actions}` — see below |
+| GST | `PlatformSetting.{ticketGstBps,feeGstBps}`, nullable `Organization.{ticketGstBps,feeGstBps}`, `Order.{ticketGst,feeGst}{Paise,BpsSnapshot}`, `src/lib/{platform-gst,gst-rules}.ts`, `api/admin/gst`, `api/checkout/quote`, `price-breakdown.tsx`, `gst-panel.tsx` — see below |
 | WhatsApp switches | `PlatformSetting.whatsappEnabled`, `Organization.{whatsappEnabled,whatsappBlocked}`, `src/lib/whatsapp-switch{,-rules}.ts`, `api/admin/whatsapp`, `whatsapp-switch-panel.tsx`, the WhatsApp card in `org-form.tsx` — see below |
 
 Both halves are proven in production, not merely built:
@@ -211,6 +212,52 @@ routes insert into `OperatorAction`; the old code never reads it), then set
 `OPERATOR_CLERK_USER_IDS` in Vercel and redeploy. Tests: `tests/unit/operator-console.test.ts`,
 `admin-format.test.ts`, `tests/e2e/admin-console.spec.ts`; the e2e server's allowlist is
 `E2E_OPERATOR_CLERK_ID` in `playwright.config.ts`.
+
+### GST — two taxes, platform rates plus org overrides (2026-12-09)
+
+Owner's decision: GST is **added on top** of the price, as **two separate taxes with two owners**,
+and the buyer sees the itemised total before any seat is held.
+
+```
+ticketGst = roundHalfUp((subtotal − discount) × ticketGstBps / 10000)   the ORGANIZER's tax
+feeGst    = roundHalfUp(platformFee × feeGstBps / 10000)                 IntelliForge's tax
+total     = net + ticketGst + (feeBearer === BUYER ? platformFee + feeGst : 0)
+```
+
+- **Ticket GST is charged on every rail** and always paid by the buyer. On `GATEWAY` it is paid out
+  to the organizer inside settlement gross (`organizerNetPaise()` does not subtract it); on
+  `UPI_VPA` / `RAZORPAY_CONNECT` the buyer pays it straight to the organizer.
+- **Fee GST travels with the fee.** No fee (any non-`GATEWAY` rail) means no fee GST. Under
+  `ORGANIZER` bearing it is deducted from the organizer's net beside the fee
+  (`Settlement.feeGstPaise`). A refund returns it with the fee — `Refund.feePortionPaise` and
+  `fee.chargedPaise` mean "fee **plus its GST**"; ticket GST is allocated across tickets pro rata.
+- **`FeeSettings.ticketGstBps` / `feeGstBps` are required, with no default** — the `paymentMode`
+  lesson. A mocked org row that omits them makes `computeOrderMoney()` throw rather than price
+  without tax, which is how `upi-hold-ttl.test.ts` surfaced it. Fixtures state both.
+- **`src/lib/platform-gst.ts` + `gst-rules.ts` are the one definition of the effective rates.**
+  The two override columns are **independent** (not a pair like the fee override): the realistic
+  override is "not GST-registered: tickets 0" while fee GST keeps following the platform.
+- **Written by the operator only** — `POST /api/admin/gst` (`requireOperator()`), shapes
+  `{scope:"PLATFORM",ticketGstBps,feeGstBps}` and `{scope:"ORG",orgSlug|orgId,ticketGstBps?,feeGstBps?}`
+  (a number overrides, `null` inherits, absent leaves alone). Logged as `PLATFORM_GST_SET` /
+  `ORG_GST_SET`. `PUT /api/org` refuses both fields with 403 `GST_OPERATOR_ONLY`. In `/admin`: the
+  Fees tab (platform rates) and the org panel (overrides).
+- **Snapshotted per order** (`ticketGstPaise`, `ticketGstBpsSnapshot`, `feeGstPaise`,
+  `feeGstBpsSnapshot`); a bps snapshot is 0 where nothing was charged. Change rates between sales.
+- **The live quote and the hold run one function.** `priceCart()` in `checkout.ts` prices both
+  `createPendingOrder()` and `quoteOrder()` (`POST /api/checkout/quote`, public, 60/min/IP, writes
+  nothing, holds nothing). `PriceBreakdown` renders it under the tier picker and above "Confirm and
+  pay" and adds nothing up itself. The quote's refusals are coarse (draft ≡ missing, invite-only
+  tier ≡ not found) for the same oracle reason as `/api/checkout/upload`.
+- Bounds 0..4000 bps (the 40% slab) in SQL (`PlatformSetting_gst_bounds`,
+  `Organization_gst_override_bounds`) and Zod (`MAX_GST_BPS`); `Order_gst_nonnegative`.
+  `verify-constraints.mjs` asserts all three. A missing `PlatformSetting` row reads as **0 / 0**.
+
+Rollout: **migrate `20261212120000_platform_gst` before the deploy** (additive; the new code reads the
+`PlatformSetting` GST columns on every checkout). Both rates are seeded at **0**, so the deploy moves
+no price — GST starts when the operator sets it in `/admin`. Tests: `tests/unit/gst.test.ts`, the
+GST cases in `checkout.test.ts` (DB-gated: quote ≡ hold, snapshot, full refund) and
+`settlements.test.ts`.
 
 ### WhatsApp switches — platform, operator block, organizer (2026-12-09)
 

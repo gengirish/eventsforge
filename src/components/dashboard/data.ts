@@ -618,6 +618,12 @@ export type OrderDetail = {
   platformFeeBpsSnapshot: number;
   /** Who absorbed the fee on this order. Decides whether it sits *inside* `totalPaise`. */
   feeBearerSnapshot: FeeBearer;
+  /** GST on the ticket value — always inside `totalPaise`, the organizer's tax. */
+  ticketGstPaise: number;
+  ticketGstBpsSnapshot: number;
+  /** GST on the platform fee — travels with the fee (inside the total only under BUYER). */
+  feeGstPaise: number;
+  feeGstBpsSnapshot: number;
   totalPaise: number;
   refundedPaise: number;
   paidAt: string | null;
@@ -902,6 +908,10 @@ export async function loadOrder(
     gatewayFeePaise: order.gatewayFeePaise,
     platformFeeBpsSnapshot: order.platformFeeBpsSnapshot,
     feeBearerSnapshot: order.feeBearerSnapshot,
+    ticketGstPaise: order.ticketGstPaise,
+    ticketGstBpsSnapshot: order.ticketGstBpsSnapshot,
+    feeGstPaise: order.feeGstPaise,
+    feeGstBpsSnapshot: order.feeGstBpsSnapshot,
     totalPaise: order.totalPaise,
     refundedPaise: order.refundedPaise,
     paidAt: order.paidAt ? order.paidAt.toISOString() : null,

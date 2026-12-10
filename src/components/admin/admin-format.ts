@@ -2,6 +2,7 @@ import type { OrgPlan } from "@prisma/client";
 import { formatPaise } from "@/components/format";
 import { gatewayFeeRateText } from "@/components/dashboard/gateway-fee-text";
 import { PLAN_LABELS, PLAN_LIMIT_KEYS, type PlanLimitKey, type PlanLimits, type PlanOverrides } from "@/lib/plan-limits";
+import { gstPercentText } from "@/lib/gst-rules";
 import type { OperatorActionDto } from "@/lib/operator-log";
 
 /**
@@ -35,15 +36,18 @@ export function bpsToPercentInput(bps: number): string {
 
 export type BpsParse = { ok: true; bps: number } | { ok: false; error: string };
 
-/** "3", "3.5", "2.75%" → bps. At most two decimals (one bp), 0–25% to match MAX_FEE_BPS. */
-export function percentInputToBps(input: string): BpsParse {
+/**
+ * "3", "3.5", "2.75%" → bps. At most two decimals (one bp). Capped at `maxBps`: 25% by default to
+ * match MAX_FEE_BPS; the GST forms pass MAX_GST_BPS.
+ */
+export function percentInputToBps(input: string, maxBps = 2500, what = "The fee"): BpsParse {
   const cleaned = input.trim().replace(/%$/, "").trim();
   if (cleaned === "") return { ok: false, error: "Enter a percentage, e.g. 3 or 2.5" };
   if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
     return { ok: false, error: "Use a percentage with at most two decimals, e.g. 2.75" };
   }
   const bps = Math.round(Number(cleaned) * 100);
-  if (bps > 2500) return { ok: false, error: "The fee cannot exceed 25%" };
+  if (bps > maxBps) return { ok: false, error: `${what} cannot exceed ${maxBps / 100}%` };
   return { ok: true, bps };
 }
 
@@ -60,6 +64,27 @@ function rateOrInherit(v: unknown): string {
   if (!o || o.inherit === true) return "platform rate";
   if (typeof o.bps === "number" && typeof o.flatPaise === "number") return feeText({ bps: o.bps, flatPaise: o.flatPaise });
   return "unknown";
+}
+
+/** One GST rate from a log row: a percentage, or "platform rate" for a cleared override (null). */
+function gstOrInherit(v: unknown): string {
+  return typeof v === "number" ? gstPercentText(v) : "platform rate";
+}
+
+/** A GST log row's two rates, naming only the ones that moved. */
+function gstChange(before: Json, after: Json, inheritWord: boolean): string {
+  const parts: string[] = [];
+  for (const [key, label] of [
+    ["ticketGstBps", "GST on tickets"],
+    ["feeGstBps", "GST on fee"],
+  ] as const) {
+    const from = before ? before[key] : undefined;
+    const to = after ? after[key] : undefined;
+    if (from === to) continue;
+    const fmt = (v: unknown) => (inheritWord ? gstOrInherit(v) : typeof v === "number" ? gstPercentText(v) : "unset");
+    parts.push(`${label}: ${fmt(from)} → ${fmt(to)}`);
+  }
+  return parts.length > 0 ? parts.join("; ") : "GST rewritten (no effective change)";
 }
 
 function overrideText(key: PlanLimitKey, o: Json): string {
@@ -100,6 +125,10 @@ export function describeAction(a: Pick<OperatorActionDto, "kind" | "before" | "a
       return after?.enabled === true ? "WhatsApp switched on for every organization" : "WhatsApp paused for every organization";
     case "WHATSAPP_ORG_BLOCK_SET":
       return after?.blocked === true ? "WhatsApp blocked for this organization" : "WhatsApp block lifted";
+    case "PLATFORM_GST_SET":
+      return `Platform ${gstChange(before, after, false)}`;
+    case "ORG_GST_SET":
+      return gstChange(before, after, true);
   }
 }
 
