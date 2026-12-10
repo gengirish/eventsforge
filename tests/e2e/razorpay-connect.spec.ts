@@ -9,6 +9,7 @@ import {
 import {
   db,
   disconnect,
+  expectStreamed,
   hasDatabase,
   identity,
   purge,
@@ -657,13 +658,13 @@ test("checkout: a ₹0 cart on the same unconnected event is not refused — the
 
 test("money card: a connected order shows no net, a gateway order in the same org does", async ({ page }) => {
   await openAs(page, live.ownerId, `/dashboard/orders/${connectedOrderId}`);
-  await expect(page.getByText("Paid directly to your Razorpay account.", { exact: false })).toBeVisible();
+  await expectStreamed(page, "Paid directly to your Razorpay account.", { exact: false });
   await expect(page.getByText("Your net", { exact: true })).toHaveCount(0);
 
   // The control: same org, same tier price, the gateway rail. If this failed too, the absence
   // above would be proving only that the card did not render.
   await page.goto(`/dashboard/orders/${gatewayOrderId}`);
-  await expect(page.getByText("Your net", { exact: true })).toBeVisible();
+  await expectStreamed(page, "Your net", { exact: true });
   await expect(page.getByText("Paid directly to your Razorpay account.", { exact: false })).toHaveCount(0);
 });
 

@@ -8,6 +8,7 @@ import {
 import {
   db,
   disconnect,
+  expectStreamed,
   hasDatabase,
   identity,
   purge,
@@ -274,7 +275,7 @@ test("an event that has sold offers no delete button, and says why", async ({ pa
   // Not a disabled button: an organizer who cannot delete needs the reason, and a greyed-out
   // control is not one. The counts come from the page's own load, so they are the same numbers
   // the API would refuse on.
-  await expect(page.getByText(/1 order and 1 ticket/i)).toBeVisible();
+  await expectStreamed(page, /1 order and 1 ticket/i);
   await expect(page.getByRole("button", { name: /^delete event$/i })).toHaveCount(0);
 });
 

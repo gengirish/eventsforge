@@ -632,15 +632,15 @@ CI (`.github/workflows/ci.yml`) runs **two** jobs, and green on one is not green
   `migrate deploy → verify-constraints → unit → e2e`. Without it the DB-gated tests skip
   themselves and CI reports green over the entire inventory concurrency suite.
 
-> **CI has not run since 2026-08-06.** Every push since fails in 3–5 seconds with *"The job was
-> not started because recent account payments have failed or your spending limit needs to be
-> increased"* — both jobs, before checkout. That is a GitHub billing state, not a test failure,
-> and it means **a red check on this repo currently carries no information**. 83 commits and 12
-> migrations have landed behind it.
+> **CI runs again, and a red check means something again.** From 2026-08-06 every push failed in
+> 3–5 seconds on a GitHub billing block (*"recent account payments have failed or your spending
+> limit needs to be increased"*), before checkout. The block lifted when the repository was made
+> public (2026-12-10; public repos get Actions minutes free). The first real runs were not green:
+> `dashboard.spec.ts` was still filling a field #34 had renamed, and six order-page specs failed
+> once and passed on retry — see "A streamed page briefly renders twice" under Testing.
 >
-> Until it is cleared, run the database-backed half locally — see "Running the DB-backed suites
-> locally" below. That was done on 2026-08-31 and everything passed, so the window is verified
-> rather than merely unverified; it is not a substitute for CI running on every commit.
+> `retries: 1` on CI means a test that fails and then passes is reported as **flaky**, and the job
+> still goes green. Read the flaky list in the log; it is where the next real failure starts.
 
 ### Running the DB-backed suites locally
 
@@ -2234,6 +2234,23 @@ response is `application/json`. That works because every handler is wrapped in `
 so a JSON body is proof the route compiled and the wrapper ran — an HTML body proves only that
 Next answered. `registration-file.spec.ts` has the helper; copy it rather than reinventing the
 diagnosis.
+
+**A streamed page briefly renders twice — wait with `expectStreamed()`.** Right after
+`page.goto()` or `page.reload()` of any dashboard page (`dashboard/loading.tsx` wraps every child
+segment that has no boundary of its own), the content first arrives as React's streaming segment:
+`<div hidden id="S:n">` at the end of `<body>`, outside `<main>`. React reveals it into `<main>`
+about 300 ms later, because it batches reveals. A probe recorded that sequence locally, and on CI
+both copies have been seen at once. `getByRole` skips hidden elements; `getByText`, `getByTestId`
+and `getByLabel` do not. A bare `page.getByText(...)` polled in that window fails with *"strict mode violation:
+resolved to 2 elements"*, then passes on retry. The first CI run after the billing block lifted
+lost six order-page specs to it, and a `getByRole` heading wait earlier in the same test did not
+help, because that wait cannot see the hidden copy.
+
+`expectStreamed(page, text)` (or `{ testId }`) in `tests/e2e/helpers.ts` waits for it to be visible inside
+`<main>`, then for the page to hold **exactly one** copy of it. The count wait is what makes the
+page-wide locators after it safe. Call it once after each navigation to a server-rendered
+dashboard page, with text that page always renders. Do not fix this by scoping every locator to
+`main`: toasts render outside it, so a test that asserts on a toast would stop finding it.
 
 ## Conventions
 

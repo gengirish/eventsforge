@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 import { expect, request as playwrightRequest, test, type Page } from "@playwright/test";
-import { db, disconnect, hasDatabase, identity, purge, seedOrg, seedTicket } from "./helpers";
+import { db, disconnect, expectStreamed, hasDatabase, identity, purge, seedOrg, seedTicket } from "./helpers";
 
 /**
  * Regression specs for the QA fix pack of 05/12/2026 (branch `fix/qa-2026-12-05`).
@@ -349,11 +349,10 @@ test("D2: a PENDING UPI order never says money reached the organizer, and a week
   await expect(page.getByRole("heading", { name: `Order ${stale.reference}`, level: 1 })).toBeVisible({
     timeout: 60_000,
   });
-  await expect(
-    page.getByText(
-      "The buyer says they have paid. Nothing is confirmed until you check your bank or UPI app and verify the payment."
-    )
-  ).toBeVisible();
+  await expectStreamed(
+    page,
+    "The buyer says they have paid. Nothing is confirmed until you check your bank or UPI app and verify the payment."
+  );
   await expect(page.getByText(/reached your account/i)).toHaveCount(0);
   await expect(page.getByText("Buyer paid", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Awaiting > 7 days")).toBeVisible();
