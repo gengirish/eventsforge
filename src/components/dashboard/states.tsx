@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { CircleAlert, Lock } from "lucide-react";
-import type { AdminRole, EventStatus, OrderStatus, RefundStatus, TicketStatus } from "@prisma/client";
+import type { AdminRole, OrderStatus, RefundStatus, TicketStatus } from "@prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { HelpLink } from "@/components/help/help-link";
+import type { DisplayEventStatus } from "@/lib/event-display-status";
 import type { HelpArticleId } from "@/lib/help/registry";
 
 /**
@@ -173,20 +174,22 @@ export function TableSkeleton({ rows = 4 }: { rows?: number }) {
  * `--positive` the moment either changed.
  */
 const STATUS_VARIANT: Record<
-  EventStatus,
+  DisplayEventStatus,
   { label: string; variant: "secondary" | "positive" | "destructive" | "outline" }
 > = {
   DRAFT: { label: "Draft", variant: "secondary" },
   PUBLISHED: { label: "Published", variant: "positive" },
   CANCELLED: { label: "Cancelled", variant: "destructive" },
   COMPLETED: { label: "Completed", variant: "outline" },
+  // Derived, never stored — see `displayEventStatus()`.
+  ENDED: { label: "Ended", variant: "outline" },
 };
 
 /**
  * Status as a word plus a colour, never a colour alone — a bare green dot is unreadable to a
  * colour-blind organizer and invisible in a printed manifest.
  */
-export function EventStatusBadge({ status }: { status: EventStatus }) {
+export function EventStatusBadge({ status }: { status: DisplayEventStatus }) {
   const { label, variant } = STATUS_VARIANT[status];
   return <Badge variant={variant}>{label}</Badge>;
 }

@@ -12,6 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { EventListItemDto } from "@/app/api/_dto";
+import { displayEventStatus } from "@/lib/event-display-status";
 import { categoryClass } from "@/lib/categories";
 import { CATEGORY_LABELS, getCity } from "@/lib/constants";
 
@@ -29,9 +30,12 @@ import { CATEGORY_LABELS, getCity } from "@/lib/constants";
 export function EventTable({
   events,
   seats,
+  now,
 }: {
   events: EventListItemDto[];
   seats: Map<string, EventSeatStats>;
+  /** Read once in the server page; a clock read in here would be a hydration hazard. */
+  now: Date;
 }) {
   return (
     // The table scrolls inside its own container, never the page (DESIGN.md §8).
@@ -92,7 +96,12 @@ export function EventTable({
                   </span>
                 </TableCell>
                 <TableCell>
-                  <EventStatusBadge status={event.status} />
+                  <EventStatusBadge status={displayEventStatus(event, now)} />
+                  {event.hiddenFromPublic ? (
+                    <Badge variant="outline" className="mt-1.5">
+                      Hidden
+                    </Badge>
+                  ) : null}
                   {owed && owed.count > 0 ? (
                     <Badge variant="warning" className="mt-1.5">
                       Refunds not started ({owed.count})

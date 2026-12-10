@@ -22,6 +22,7 @@ export type OrgSettlementDto = {
   status: string;
   grossPaise: number;
   platformFeePaise: number;
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise: number;
   netPaise: number;
@@ -50,6 +51,7 @@ export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => 
       status: s.status,
       grossPaise: s.grossPaise,
       platformFeePaise: s.platformFeePaise,
+      feeGstPaise: s.feeGstPaise,
       gatewayFeePaise: s.gatewayFeePaise,
       refundedPaise: s.refundedPaise,
       netPaise: s.netPaise,

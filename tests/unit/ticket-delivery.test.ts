@@ -85,6 +85,14 @@ function defaultEvent() {
   };
 }
 
+/*
+ * The WhatsApp outbox is its own module with its own tests (whatsapp-outbox.test.ts, real Postgres).
+ * Here it is only the one call `deliverOrder()` makes — mocked, so this file stays a pure unit test
+ * and asserts that the call happens once, on the order, and never for a link that cannot be served.
+ */
+const whatsapp = vi.hoisted(() => ({ scheduleOrderWhatsApp: vi.fn() }));
+vi.mock("@/lib/whatsapp-outbox", () => whatsapp);
+
 vi.mock("@/lib/notifications", () => ({
   notify: vi.fn(
     async (
@@ -710,5 +718,41 @@ describe("deliverOrder — the attendees' group link", () => {
     const sent = await deliver(null);
 
     expect(sent.text).toContain(GROUP);
+  });
+});
+
+describe("deliverOrder — the WhatsApp hand-off", () => {
+  beforeEach(() => {
+    state.captured = [];
+    state.event = defaultEvent();
+    state.tickets = [
+      {
+        id: "tkt_1",
+        token: "tok_abcdefghijklmnop",
+        code: "EF-TEST01-01",
+        attendeeName: "Asha Menon",
+        attendeeEmail: "asha@example.com",
+        ticketType: { name: "Registration Event" },
+        transfers: [],
+      },
+    ];
+    whatsapp.scheduleOrderWhatsApp.mockClear();
+  });
+
+  it("hands the order to the outbox exactly once, without waiting on it", async () => {
+    process.env.NEXT_PUBLIC_APP_URL = "https://eventsforge.example.com";
+    await deliver(null);
+    expect(whatsapp.scheduleOrderWhatsApp).toHaveBeenCalledTimes(1);
+    expect(whatsapp.scheduleOrderWhatsApp).toHaveBeenCalledWith(ORDER_ID);
+    // A synchronous call that returns nothing to await: the payment path cannot be held up by it.
+    expect(whatsapp.scheduleOrderWhatsApp.mock.results[0]?.value).toBeUndefined();
+  });
+
+  it("never hands over an order whose ticket links would point at localhost", async () => {
+    process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3000";
+    const { deliverOrder } = await import("@/lib/ticket-delivery");
+    const outcome = await deliverOrder(ctx(null));
+    expect(outcome.ok).toBe(false);
+    expect(whatsapp.scheduleOrderWhatsApp).not.toHaveBeenCalled();
   });
 });

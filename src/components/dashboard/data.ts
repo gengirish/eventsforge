@@ -15,6 +15,8 @@ import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
+import { loadBookingWhatsApp, loadNotificationList, type NotificationListItem } from "@/lib/whatsapp-dashboard";
+import type { BookingWhatsApp } from "@/lib/whatsapp-status";
 import { readEnvelope } from "@/lib/checkout";
 import {
   buildAnswerRows,
@@ -38,6 +40,8 @@ import {
 } from "@/app/api/_dto";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
 import { loadRazorpayConnectDto } from "@/lib/razorpay-connect-dto";
+import { loadGatewayFee } from "@/lib/platform-fees";
+import { loadWhatsAppSwitchView } from "@/lib/whatsapp-switch";
 
 /**
  * Server-side reads for the dashboard.
@@ -107,17 +111,21 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
     return { kind: "needs-bootstrap" };
   }
 
+  const isOwner = session.role === "OWNER";
+  // Concurrent: this loader runs on every dashboard page, and each is a round trip to the database.
+  const [razorpayConnect, gatewayFee, whatsapp] = await Promise.all([
+    loadRazorpayConnectDto(session.orgId, isOwner),
+    isOwner ? loadGatewayFee(session.orgId) : null,
+    isOwner ? loadWhatsAppSwitchView(org) : null,
+  ]);
+
   return {
     kind: "ready",
     session,
     // `finance` is present only for OWNER — the same allowlist GET /api/org applies. The nav
     // reads `org.finance !== null` rather than comparing a role string it assembled itself.
     org: {
-      ...toOrgDto(
-        org,
-        session.role === "OWNER",
-        await loadRazorpayConnectDto(session.orgId, session.role === "OWNER")
-      ),
+      ...toOrgDto(org, isOwner, razorpayConnect, gatewayFee, whatsapp),
       collectionVpa: org.collectionVpa,
       collectionVpaName: org.collectionVpaName,
       defaultPaymentMode: org.defaultPaymentMode,
@@ -126,11 +134,14 @@ export const loadDashboard = cache(async (): Promise<DashboardState> => {
   };
 });
 
+/** The events list reads this many, most recent start first; the page says so when it is hit. */
+export const EVENT_LIST_LIMIT = 100;
+
 export async function loadEvents(session: Session): Promise<EventListItemDto[]> {
   const events = await prisma.event.findMany({
     where: { orgId: session.orgId },
     orderBy: [{ startsAt: "desc" }],
-    take: 100,
+    take: EVENT_LIST_LIMIT,
     include: { _count: { select: { ticketTypes: true } } },
   });
   return events.map(toEventListItemDto);
@@ -553,6 +564,12 @@ export type OrderListItem = {
   /** When an organizer verified the claim. Null while it is still waiting, and stays null on a
    * rejected claim (`upiUtr` is cleared instead — see `verificationNote`, not read here). */
   verifiedAt: string | null;
+  /** The booking-confirmed WhatsApp badge — latest message per ticket, aggregated. Null when no
+   * WhatsApp message was ever written for this booking (no phone, or paid before the rail). */
+  whatsapp: BookingWhatsApp | null;
+  /** Whether the buyer ticked the WhatsApp box on this booking — decides whether Resend is offered. */
+  whatsappOptIn: boolean;
+  hasPhone: boolean;
 };
 
 export type OrderTicketRow = {
@@ -601,6 +618,12 @@ export type OrderDetail = {
   platformFeeBpsSnapshot: number;
   /** Who absorbed the fee on this order. Decides whether it sits *inside* `totalPaise`. */
   feeBearerSnapshot: FeeBearer;
+  /** GST on the ticket value — always inside `totalPaise`, the organizer's tax. */
+  ticketGstPaise: number;
+  ticketGstBpsSnapshot: number;
+  /** GST on the platform fee — travels with the fee (inside the total only under BUYER). */
+  feeGstPaise: number;
+  feeGstBpsSnapshot: number;
   totalPaise: number;
   refundedPaise: number;
   paidAt: string | null;
@@ -615,6 +638,13 @@ export type OrderDetail = {
   eventSlug: string;
   eventTimezone: string;
   tickets: OrderTicketRow[];
+  /** See `OrderListItem.whatsapp`. */
+  whatsapp: BookingWhatsApp | null;
+  whatsappOptIn: boolean;
+  /** When the WhatsApp box was ticked — the consent record, shown beside the badge. */
+  whatsappOptInAt: string | null;
+  /** Every WhatsApp message written for this booking, newest first (capped), with its reason. */
+  whatsappMessages: NotificationListItem[];
   /** See `OrderListItem.paymentMode` — same snapshot column, same reasoning. */
   paymentMode: PaymentMode;
   upiUtr: string | null;
@@ -789,7 +819,14 @@ export async function loadOrders(
     upiUtr: o.upiUtr,
     paymentClaimedAt: o.paymentClaimedAt ? o.paymentClaimedAt.toISOString() : null,
     verifiedAt: o.verifiedAt ? o.verifiedAt.toISOString() : null,
+    whatsapp: null as BookingWhatsApp | null,
+    whatsappOptIn: o.whatsappOptIn,
+    hasPhone: o.buyerPhone !== null,
   }));
+
+  // One query for the whole page, never one per row.
+  const badges = await loadBookingWhatsApp(session.orgId, items.map((i) => i.id));
+  for (const item of items) item.whatsapp = badges.get(item.id) ?? null;
 
   return { items, total, page, pageSize };
 }
@@ -849,8 +886,16 @@ export async function loadOrder(
   const refundExecutor = refundExecutorFor(order, liveAccountId);
 
   const priceByTier = new Map(order.items.map((i) => [i.ticketTypeId, i.unitPricePaise]));
+  const [badges, messages] = await Promise.all([
+    loadBookingWhatsApp(session.orgId, [order.id]),
+    loadNotificationList({ orgId: session.orgId, orderId: order.id, pageSize: 20 }),
+  ]);
 
   return {
+    whatsapp: badges.get(order.id) ?? null,
+    whatsappOptIn: order.whatsappOptIn,
+    whatsappOptInAt: order.whatsappOptInAt ? order.whatsappOptInAt.toISOString() : null,
+    whatsappMessages: messages.items,
     id: order.id,
     reference: order.reference,
     status: order.status,
@@ -863,6 +908,10 @@ export async function loadOrder(
     gatewayFeePaise: order.gatewayFeePaise,
     platformFeeBpsSnapshot: order.platformFeeBpsSnapshot,
     feeBearerSnapshot: order.feeBearerSnapshot,
+    ticketGstPaise: order.ticketGstPaise,
+    ticketGstBpsSnapshot: order.ticketGstBpsSnapshot,
+    feeGstPaise: order.feeGstPaise,
+    feeGstBpsSnapshot: order.feeGstBpsSnapshot,
     totalPaise: order.totalPaise,
     refundedPaise: order.refundedPaise,
     paidAt: order.paidAt ? order.paidAt.toISOString() : null,

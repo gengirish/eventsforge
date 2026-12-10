@@ -9,8 +9,10 @@ import {
 } from "@/components/dashboard/data";
 import { formatDateTime, formatPaise } from "@/components/format";
 import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
+import { WhatsAppPanel } from "@/components/dashboard/whatsapp-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
+import { isAwaitingStale } from "@/lib/order-staleness";
 import { OrderMoneyCard } from "@/components/dashboard/order-money-card";
 import { UpiVerifyPanel } from "@/components/dashboard/upi-verify-panel";
 import { RegistrationAnswersCard } from "@/components/dashboard/registration-answers";
@@ -97,7 +99,13 @@ export default async function OrderDetailPage({ params }: Props) {
         description={order.eventTitle}
         backHref="/dashboard/orders"
         backLabel="Orders"
-        action={<LiveOrderStatusBadge status={order.status} paidAt={order.paidAt} />}
+        action={
+          <LiveOrderStatusBadge
+            status={order.status}
+            paidAt={order.paidAt}
+            awaitingStale={isAwaitingStale(order, new Date())}
+          />
+        }
       />
 
       <Card>
@@ -193,8 +201,13 @@ export default async function OrderDetailPage({ params }: Props) {
       />
 
       <DeliveryPanel order={order} />
+      <WhatsAppPanel order={order} />
 
-      <RefundPanel order={order} isOwner={isOwner} offlineRefunds={offlineRefunds} />
+      {/* A refund needs money taken; the API refuses the rest, and showing the panel there only
+          renders a refusal. Server-side checks are untouched. */}
+      {order.status === "PAID" || order.refundedPaise > 0 ? (
+        <RefundPanel order={order} isOwner={isOwner} offlineRefunds={offlineRefunds} />
+      ) : null}
     </div>
     </OrderLiveProvider>
   );

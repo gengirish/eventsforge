@@ -112,6 +112,29 @@ export function formatDateTime(iso: string, timeZone: string): string {
 }
 
 /**
+ * "hh:mm AM IST" — twelve-hour, zero-padded, with the zone's short name. The WhatsApp templates and
+ * the WhatsApp dashboard screens both print times this way (`hh:mm A IST`), so it is one function.
+ */
+export function formatTime12(iso: string, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(new Date(iso));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const hour = get("hour").padStart(2, "0");
+  const minute = get("minute").padStart(2, "0");
+  const period = get("dayPeriod").toUpperCase();
+  return `${hour}:${minute} ${period} ${zoneLabel(iso, timeZone)}`;
+}
+
+/** "DD/MM/YYYY, hh:mm AM IST" — `formatDate()` plus `formatTime12()`. */
+export function formatDateTime12(iso: string, timeZone: string): string {
+  return `${formatDate(iso, timeZone)}, ${formatTime12(iso, timeZone)}`;
+}
+
+/**
  * The three lines of the date block on an event card — `{ day: "12", month: "AUG",
  * weekday: "SAT" }`.
  *
@@ -292,3 +315,39 @@ export function formatCapacity(n: number): string {
 }
 
 const capacityFormatter = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Date echo — what a native date input's value means, in the app's own format
+// ─────────────────────────────────────────────────────────────────────────────
+
+const ECHO_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/**
+ * `"2026-12-05"` (or `"2026-12-05T18:30"`) → `"Sat, 05/12/2026"` (or `"Sat, 05/12/2026, 18:30"`).
+ *
+ * A native date input renders in the *browser's* locale — MM/DD/YYYY in en-US Chrome — while the
+ * app is DD/MM/YYYY throughout, so `12/05/2026` is 5 December to one and 12 May to the other.
+ * This is the echo shown beside such an input so a misread is visible.
+ *
+ * Pure calendar arithmetic: the weekday comes from `Date.UTC`, which has no zone, so the day
+ * can never shift the way `new Date("2026-12-05")` read back in local time can. Returns `null`
+ * for empty or impossible input (month 13, 31 Feb) — callers render nothing.
+ */
+export function formatDateEcho(value: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(value.trim());
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  // Date.UTC rolls 31 Feb into March; a round trip that does not match means it was impossible.
+  if (
+    y < 1000 ||
+    probe.getUTCFullYear() !== y ||
+    probe.getUTCMonth() !== mo - 1 ||
+    probe.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  if (m[4] !== undefined && (Number(m[4]) > 23 || Number(m[5]) > 59)) return null;
+  const base = `${ECHO_WEEKDAYS[probe.getUTCDay()]}, ${m[3]}/${m[2]}/${m[1]}`;
+  return m[4] !== undefined ? `${base}, ${m[4]}:${m[5]}` : base;
+}

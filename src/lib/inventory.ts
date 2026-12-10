@@ -362,6 +362,12 @@ export type TierAvailability = {
   salesStartAt: Date | null;
   salesEndAt: Date | null;
   archivedAt: Date | null;
+  /**
+   * Whether the public event page lists this tier — not `hidden`, not `inviteOnly`, not archived,
+   * the same predicate as `src/components/public/data.ts`. A public surface must filter on this:
+   * a hidden tier is buyable by anyone holding its id, so publishing the id publishes the tier.
+   */
+  listed: boolean;
   /** Whether a hold could be taken on this tier right now. */
   onSale: boolean;
 };
@@ -769,6 +775,7 @@ function toTierAvailability(
     salesEndAt: Date | null;
     archivedAt: Date | null;
     inviteOnly: boolean;
+    hidden: boolean;
   },
   now: Date,
   eventOpen: boolean
@@ -788,6 +795,7 @@ function toTierAvailability(
     salesStartAt: tier.salesStartAt,
     salesEndAt: tier.salesEndAt,
     archivedAt: tier.archivedAt,
+    listed: !tier.hidden && !tier.inviteOnly && tier.archivedAt === null,
     onSale:
       eventOpen &&
       // `onSale` answers "may somebody buy this", and nobody may buy an invite tier — the
@@ -815,6 +823,7 @@ const TIER_FIELDS = {
   salesEndAt: true,
   archivedAt: true,
   inviteOnly: true,
+  hidden: true,
 } satisfies Prisma.TicketTypeSelect;
 
 /**

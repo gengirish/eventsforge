@@ -13,7 +13,7 @@ import {
 } from "@/lib/razorpay-oauth";
 import { isSecretBoxConfigured } from "@/lib/secret-box";
 import { backToSettings, withRedirectErrors } from "../_redirect";
-import { loadOrgPlan, paymentModeRefusal } from "@/lib/plans";
+import { loadOrgLimits, paymentModeRefusal } from "@/lib/plans";
 
 /**
  * GET /api/org/razorpay/connect — start the Razorpay OAuth flow. OWNER only.
@@ -31,7 +31,7 @@ export const GET = withRedirectErrors(async (req: NextRequest): Promise<Response
   // Plan limit, checked before anything else so a FREE org is never sent to Razorpay's consent
   // screen for a connection it could not sell through. The callback needs this flow's state, so
   // gating the start is gating the connection.
-  if (paymentModeRefusal(await loadOrgPlan(session.orgId), "RAZORPAY_CONNECT")) {
+  if (paymentModeRefusal(await loadOrgLimits(session.orgId), "RAZORPAY_CONNECT")) {
     return backToSettings("plan_limit");
   }
 

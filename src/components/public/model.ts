@@ -163,6 +163,11 @@ export type PublicEvent = PublicEventCard & {
   latitude: number | null;
   longitude: number | null;
   publishedAt: string | null;
+  /**
+   * `Event.hiddenFromPublic`. The page still renders (the link is how the organizer shares it);
+   * this only makes its metadata `noindex` so a search engine does not list it either.
+   */
+  unlisted: boolean;
   updatedAt: string;
   org: PublicOrg;
   tiers: PublicTier[];

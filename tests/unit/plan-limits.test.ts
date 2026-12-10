@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PLAN_LIMITS,
@@ -6,8 +7,12 @@ import {
   fieldTypeRefusal,
   liveEventRefusal,
   paymentModeRefusal,
+  resolveOrgLimits,
   seatRefusal,
 } from "@/lib/plan-limits";
+
+/** A plan's limits with no override — what the pure rules take. */
+const L = (plan: "FREE" | "PARTNER" | "PRO") => resolveOrgLimits(plan, null);
 
 /**
  * Organization plans (2026-12-04). The pure rules first, then each route that enforces one, with
@@ -21,6 +26,7 @@ import {
 const h = vi.hoisted(() => ({
   orgFindUnique: vi.fn(),
   orgUpdate: vi.fn(),
+  actionCreate: vi.fn(),
   eventFindFirst: vi.fn(),
   eventUpdate: vi.fn(),
   eventCount: vi.fn(),
@@ -49,9 +55,10 @@ vi.mock("@/lib/auth", async (importOriginal) => {
     }),
   };
 });
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const client: Record<string, unknown> = {
     organization: { findUnique: h.orgFindUnique, update: h.orgUpdate },
+    operatorAction: { create: h.actionCreate },
     event: { findFirst: h.eventFindFirst, update: h.eventUpdate, count: h.eventCount },
     ticketType: {
       count: h.tierCount,
@@ -66,8 +73,10 @@ vi.mock("@/lib/prisma", () => ({
       aggregate: h.fieldAggregate,
     },
     $executeRaw: h.executeRaw,
-  },
-}));
+  };
+  client.$transaction = async (fn: (tx: unknown) => unknown) => fn(client);
+  return { prisma: client };
+});
 vi.mock("@/lib/razorpay-connect", () => ({ getConnectionStatus: h.getConnectionStatus }));
 vi.mock("@/app/api/_dto", () => ({
   toEventDto: (e: unknown) => e,
@@ -165,40 +174,40 @@ describe("committedSeats", () => {
 
 describe("seatRefusal", () => {
   it("accepts up to the cap and refuses one past it", () => {
-    expect(seatRefusal("FREE", 0, 100)).toBeNull();
-    expect(seatRefusal("FREE", 0, 101)?.kind).toBe("SEATS");
+    expect(seatRefusal(L("FREE"), 0, 100)).toBeNull();
+    expect(seatRefusal(L("FREE"), 0, 101)?.kind).toBe("SEATS");
   });
 
   it("lets an event already over the cap shrink or stay put, never grow", () => {
-    expect(seatRefusal("FREE", 1_000_000, 1_000_000)).toBeNull();
-    expect(seatRefusal("FREE", 1_000_000, 500)).toBeNull();
-    expect(seatRefusal("FREE", 500, 501)?.kind).toBe("SEATS");
+    expect(seatRefusal(L("FREE"), 1_000_000, 1_000_000)).toBeNull();
+    expect(seatRefusal(L("FREE"), 1_000_000, 500)).toBeNull();
+    expect(seatRefusal(L("FREE"), 500, 501)?.kind).toBe("SEATS");
   });
 
   it("never refuses an unlimited plan", () => {
-    expect(seatRefusal("PRO", 0, 1_000_000)).toBeNull();
-    expect(seatRefusal("PARTNER", 0, 1_000_000)).toBeNull();
+    expect(seatRefusal(L("PRO"), 0, 1_000_000)).toBeNull();
+    expect(seatRefusal(L("PARTNER"), 0, 1_000_000)).toBeNull();
   });
 });
 
 describe("fieldTypeRefusal / paymentModeRefusal / liveEventRefusal", () => {
   it("refuses only FILE, only on FREE", () => {
-    expect(fieldTypeRefusal("FREE", "FILE")?.kind).toBe("FILE_QUESTIONS");
-    expect(fieldTypeRefusal("FREE", "TEXT")).toBeNull();
-    expect(fieldTypeRefusal("PRO", "FILE")).toBeNull();
+    expect(fieldTypeRefusal(L("FREE"), "FILE")?.kind).toBe("FILE_QUESTIONS");
+    expect(fieldTypeRefusal(L("FREE"), "TEXT")).toBeNull();
+    expect(fieldTypeRefusal(L("PRO"), "FILE")).toBeNull();
   });
 
   it("refuses Razorpay Connect on no plan while it is open to every plan", () => {
     for (const p of ["FREE", "PARTNER", "PRO"] as const) {
-      expect(paymentModeRefusal(p, "RAZORPAY_CONNECT")).toBeNull();
-      expect(paymentModeRefusal(p, "UPI_VPA")).toBeNull();
+      expect(paymentModeRefusal(L(p), "RAZORPAY_CONNECT")).toBeNull();
+      expect(paymentModeRefusal(L(p), "UPI_VPA")).toBeNull();
     }
   });
 
   it("allows the first live event and refuses the second", () => {
-    expect(liveEventRefusal("FREE", 0)).toBeNull();
-    expect(liveEventRefusal("FREE", 1)?.message).toMatch(/1 published event at a time/);
-    expect(liveEventRefusal("PRO", 40)).toBeNull();
+    expect(liveEventRefusal(L("FREE"), 0)).toBeNull();
+    expect(liveEventRefusal(L("FREE"), 1)?.message).toMatch(/1 published event at a time/);
+    expect(liveEventRefusal(L("PRO"), 40)).toBeNull();
   });
 });
 
@@ -409,5 +418,191 @@ describe("POST /api/admin/orgs/plan", () => {
       )
     );
     expect(res.status).toBe(400);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Per-organization overrides (2026-12-09)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("resolveOrgLimits", () => {
+  it("is the plan unchanged when there is no override, and lists nothing as overridden", () => {
+    for (const p of ["FREE", "PARTNER", "PRO"] as const) {
+      expect(resolveOrgLimits(p, null)).toEqual({ ...PLAN_LIMITS[p], plan: p, overridden: [] });
+    }
+  });
+
+  it("lets a present key win and an absent key inherit", () => {
+    const l = resolveOrgLimits("FREE", { maxSeatsPerEvent: 500 });
+    expect(l.maxSeatsPerEvent).toBe(500);
+    expect(l.maxLiveEvents).toBe(PLAN_LIMITS.FREE.maxLiveEvents);
+    expect(l.fileQuestions).toBe(false);
+    expect(l.overridden).toEqual(["maxSeatsPerEvent"]);
+  });
+
+  it("reads null on a numeric limit as unlimited, not as inherit", () => {
+    const l = resolveOrgLimits("FREE", { maxLiveEvents: null });
+    expect(l.maxLiveEvents).toBeNull();
+    expect(liveEventRefusal(l, 40)).toBeNull();
+  });
+
+  it("can hold a plan tighter than it is", () => {
+    const l = resolveOrgLimits("PRO", { maxLiveEvents: 2, fileQuestions: false });
+    expect(liveEventRefusal(l, 2)?.kind).toBe("LIVE_EVENTS");
+    expect(fieldTypeRefusal(l, "FILE")?.kind).toBe("FILE_QUESTIONS");
+  });
+
+  it("ignores a value that does not parse — whole, not key by key — and so never widens access", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    // One good key beside one bad one: applying the good key alone would hand out 5000 seats on
+    // the strength of a row nobody can vouch for.
+    for (const raw of [{ maxSeatsPerEvent: 5000, maxLiveEvents: -1 }, { bogus: true }, "500", [1], 0]) {
+      expect(resolveOrgLimits("FREE", raw)).toEqual({ ...PLAN_LIMITS.FREE, plan: "FREE", overridden: [] });
+    }
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it("names the override, not the plan, in a refusal it caused", () => {
+    const l = resolveOrgLimits("FREE", { maxSeatsPerEvent: 250 });
+    const msg = seatRefusal(l, 0, 251)?.message ?? "";
+    expect(msg).toMatch(/custom plan allows up to 250 seats/);
+    expect(msg).not.toMatch(/Free plan/);
+    // An inherited limit on the same org still names the plan.
+    expect(liveEventRefusal(l, 1)?.message).toMatch(/The Free plan allows 1 published event/);
+  });
+});
+
+describe("plan overrides reach the routes that enforce them", () => {
+  it("lets a FREE org with 500 seats agreed size a tier at 300, and refuses 501", async () => {
+    h.orgFindUnique.mockResolvedValue({ plan: "FREE", planOverrides: { maxSeatsPerEvent: 500 } });
+    const { POST } = await import("@/app/api/events/[id]/tiers/route");
+    expect((await POST(req("POST", { ...TIER, quantityTotal: 300 }), ctx)).status).toBe(201);
+    const msg = await expectPlanLimit(await POST(req("POST", { ...TIER, quantityTotal: 501 }), ctx));
+    expect(msg).toMatch(/up to 500 seats/);
+  });
+
+  it("lets a FREE org with 3 live events agreed publish a third, and refuses a fourth", async () => {
+    h.eventFindFirst.mockResolvedValue(stored());
+    h.orgFindUnique.mockResolvedValue({
+      plan: "FREE",
+      planOverrides: { maxLiveEvents: 3 },
+      collectionVpa: "organizer@okhdfcbank",
+    });
+    h.tierFindMany.mockResolvedValue([tier({ quantityTotal: 100 })]);
+    const { PATCH } = await import("@/app/api/events/[id]/route");
+    h.eventCount.mockResolvedValue(2);
+    expect((await PATCH(req("PATCH", { status: "PUBLISHED" }), ctx)).status).toBe(200);
+    h.eventCount.mockResolvedValue(3);
+    const msg = await expectPlanLimit(await PATCH(req("PATCH", { status: "PUBLISHED" }), ctx));
+    expect(msg).toMatch(/3 published events at a time/);
+  });
+
+  it("lets a FREE org with file questions enabled add one", async () => {
+    h.orgFindUnique.mockResolvedValue({ plan: "FREE", planOverrides: { fileQuestions: true } });
+    const { POST } = await import("@/app/api/events/[id]/fields/route");
+    const res = await POST(req("POST", { label: "Medical form", type: "FILE" }), ctx);
+    expect(res.status).not.toBe(409);
+  });
+});
+
+describe("/api/admin/orgs/limits", () => {
+  const SECRET = "s3cret-for-tests";
+  const auth = { authorization: `Bearer ${SECRET}` };
+  const row = (planOverrides: unknown) => ({
+    id: "org_A",
+    slug: "club",
+    plan: "FREE",
+    planOverrides,
+    planOverridesUpdatedAt: null,
+  });
+  beforeEach(() => {
+    process.env.ADMIN_SECRET = SECRET;
+    h.orgUpdate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...row(data.planOverrides === Prisma.DbNull ? null : data.planOverrides),
+      planOverridesUpdatedAt: data.planOverridesUpdatedAt,
+    }));
+  });
+
+  it("refuses without the admin secret, on read and on write", async () => {
+    const { GET, POST } = await import("@/app/api/admin/orgs/limits/route");
+    expect((await GET(new NextRequest("http://localhost/api/x?orgSlug=club"))).status).toBe(401);
+    const res = await POST(req("POST", { orgSlug: "club", limits: { maxSeatsPerEvent: 500 } }));
+    expect(res.status).toBe(401);
+    expect(h.orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it("merges a patch onto what is stored, and answers with the effective limits", async () => {
+    h.orgFindUnique.mockResolvedValueOnce({ id: "org_A" }).mockResolvedValueOnce(row({ fileQuestions: true }));
+    const { POST } = await import("@/app/api/admin/orgs/limits/route");
+    const res = await POST(
+      req("POST", { orgSlug: "club", limits: { maxSeatsPerEvent: 500, maxLiveEvents: null } }, auth)
+    );
+    expect(res.status).toBe(200);
+    const update = h.orgUpdate.mock.calls[0][0];
+    expect(update.data.planOverrides).toEqual({ fileQuestions: true, maxSeatsPerEvent: 500, maxLiveEvents: null });
+    expect(update.data.planOverridesUpdatedAt).toBeInstanceOf(Date);
+    const data = (await res.json()).data;
+    expect(data.changed).toBe(true);
+    expect(data.planLimits).toEqual(PLAN_LIMITS.FREE);
+    expect(data.effective).toMatchObject({
+      plan: "FREE",
+      maxSeatsPerEvent: 500,
+      maxLiveEvents: null,
+      fileQuestions: true,
+      razorpayConnect: PLAN_LIMITS.FREE.razorpayConnect,
+    });
+  });
+
+  it('removes one override with "inherit", and stores SQL NULL once none are left', async () => {
+    h.orgFindUnique.mockResolvedValueOnce({ id: "org_A" }).mockResolvedValueOnce(row({ maxSeatsPerEvent: 500 }));
+    const { POST } = await import("@/app/api/admin/orgs/limits/route");
+    const res = await POST(req("POST", { orgSlug: "club", limits: { maxSeatsPerEvent: "inherit" } }, auth));
+    expect(res.status).toBe(200);
+    expect(h.orgUpdate.mock.calls[0][0].data.planOverrides).toBe(Prisma.DbNull);
+    expect((await res.json()).data.effective.maxSeatsPerEvent).toBe(PLAN_LIMITS.FREE.maxSeatsPerEvent);
+  });
+
+  it("clears everything with inherit: true", async () => {
+    h.orgFindUnique
+      .mockResolvedValueOnce({ id: "org_A" })
+      .mockResolvedValueOnce(row({ maxSeatsPerEvent: 500, fileQuestions: true }));
+    const { POST } = await import("@/app/api/admin/orgs/limits/route");
+    const res = await POST(req("POST", { orgSlug: "club", inherit: true }, auth));
+    expect(res.status).toBe(200);
+    expect(h.orgUpdate.mock.calls[0][0].data.planOverrides).toBe(Prisma.DbNull);
+  });
+
+  it("writes nothing when the patch already matches", async () => {
+    h.orgFindUnique.mockResolvedValueOnce({ id: "org_A" }).mockResolvedValueOnce(row({ maxSeatsPerEvent: 500 }));
+    const { POST } = await import("@/app/api/admin/orgs/limits/route");
+    const res = await POST(req("POST", { orgSlug: "club", limits: { maxSeatsPerEvent: 500 } }, auth));
+    expect(res.status).toBe(200);
+    expect((await res.json()).data.changed).toBe(false);
+    expect(h.orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refuses out-of-bounds values, unknown keys and an empty patch before touching the org", async () => {
+    const { POST } = await import("@/app/api/admin/orgs/limits/route");
+    for (const limits of [
+      { maxSeatsPerEvent: 0 },
+      { maxSeatsPerEvent: 2.5 },
+      { maxLiveEvents: 1001 },
+      { fileQuestions: "yes" },
+      { plan: "PRO" },
+      {},
+    ]) {
+      const res = await POST(req("POST", { orgSlug: "club", limits }, auth));
+      expect(res.status, JSON.stringify(limits)).toBe(400);
+    }
+    expect(h.orgFindUnique).not.toHaveBeenCalled();
+    expect(h.orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for an org that does not exist", async () => {
+    h.orgFindUnique.mockResolvedValue(null);
+    const { POST } = await import("@/app/api/admin/orgs/limits/route");
+    const res = await POST(req("POST", { orgSlug: "nope", limits: { fileQuestions: true } }, auth));
+    expect(res.status).toBe(404);
   });
 });

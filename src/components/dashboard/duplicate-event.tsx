@@ -1,5 +1,6 @@
 "use client";
 
+import { DateEcho } from "@/components/dashboard/date-echo";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Copy } from "lucide-react";
@@ -155,6 +156,7 @@ export function DuplicateEvent({
                 min={minDate}
                 disabled={pending}
               />
+              <DateEcho value={date} />
             </Field>
             <Field id="dup-time" label="Start time" required>
               <Input

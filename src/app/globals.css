@@ -4,6 +4,13 @@
 @plugin "@tailwindcss/typography";
 
 /*
+ * `dark:` follows the theme the visitor chose, not the OS. Tailwind's default `dark:` is a
+ * `prefers-color-scheme` media query, which would fire on a dark-OS visitor who picked Light.
+ * next-themes writes `data-theme` on <html> (src/components/theme-provider.tsx).
+ */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/*
  * EventsForge, wearing the IntelliForge brand. The contract is DESIGN.md at the repo root.
  *
  * Every value here was lifted from intelliforge.tech's own stylesheet rather than approximated:
@@ -11,9 +18,11 @@
  * linear-gradient(135deg,#6366f1,#8b5cf6) primary, and the Plus Jakarta Sans / Source Sans 3 /
  * JetBrains Mono trio.
  *
- * **Dark only.** No light mode, no prefers-color-scheme branching. Adopting a parent brand is
- * a decision to have one committed surface; maintaining two half-resolved ones is how a product
- * ends up looking like neither.
+ * **Dark first, light available (2026-12-09).** `:root` is the dark brand surface and stays the
+ * default. `[data-theme="light"]` below re-points the *same* token names, so a component written
+ * against tokens is themed for free, and one written against a literal is not. Never branch on
+ * the theme in a component: add or re-point a token here instead. The door scanner (/scan/*) is
+ * forced dark whatever the visitor chose; its --scan-* palette has no light variant on purpose.
  *
  * Depth here is *light*, not geometry — surfaces lift by brightening and by casting a coloured
  * glow. The previous system's hard offset blocks are gone entirely; mixing the two reads as an
@@ -51,11 +60,54 @@
 
   /* ── Amber: the signature. One per screen. ─────────────────────────────── */
   --forge: oklch(0.7686 0.1647 70.08); /* #f59e0b — their --color-forge */
+  /* Text ON an amber fill (the signature button). Not --canvas: in light, canvas is near-white. */
+  --forge-ink: #0a0b1e; /* 9.06:1 on #f59e0b */
 
   /* ── Status ────────────────────────────────────────────────────────────── */
   --positive: oklch(0.7245 0.2033 149.23); /* #00c758 */
   --warning: oklch(0.7697 0.1689 68.03); /* #f99c00 */
   --critical: oklch(0.7036 0.1881 22.15); /* #ff6568 */
+
+  /* ── Door scanner (/scan/[eventId]) — DESIGN.md §4 "Door scanner" ──────── */
+  /*
+   * The scanner's own palette, from its redesign brief. Scoped by name rather than by selector:
+   * nothing outside src/components/scan/ may use a --scan-* or --verdict-* token. Ratios are
+   * measured, not estimated.
+   */
+  --scan-canvas: #0b0b1a;
+  --scan-surface: #15152b;
+  --scan-line: #2a2a48;
+  --scan-track: #22223d;
+  --scan-ink: #f2f2f8; /* 16.04:1 on scan-surface */
+  --scan-muted: #a3a3c2; /* 7.30:1 on scan-surface, 7.96:1 on scan-canvas */
+  --scan-accent: #6366f1; /* fills, rings, the progress bar. Never under white text: 4.47:1 */
+  --scan-accent-strong: #4f46e5; /* filled controls with white text: 6.29:1 */
+  /* Verdicts: always with an icon and a word, never colour alone. */
+  --verdict-admit: #22c55e;
+  --verdict-admit-ink: #052e16; /* 6.54:1 */
+  --verdict-repeat: #fbbf24;
+  --verdict-repeat-ink: #451a03; /* 8.97:1 */
+  --verdict-refuse: #b91c1c;
+  --verdict-refuse-ink: #ffffff; /* 6.47:1 */
+
+  /* Scanner surfaces and status tones (2026-12 redesign, Phase 3 — were hex in components). */
+  --scan-sunken: #050510; /* behind the camera feed */
+  --scan-bar: #0f0f22; /* the pinned manual-entry bar */
+  --scan-bar-line: #1e1e36; /* its top rule; also the camera buttons' fill */
+  --scan-field-line: #3a3a5e; /* text-field border */
+  --scan-placeholder: #6b6b8a; /* placeholder only — never information */
+  --scan-overlay-ink: #d4d4e6; /* aim hint over the feed, on black/50 */
+  --scan-link: #a5b4fc; /* 8.97:1 on scan-surface */
+  --scan-link-hover: #c7d2fe;
+  --status-ok-bg: #10291c;
+  --status-ok-ink: #86efac; /* 11.03:1 on status-ok-bg */
+  --status-wait-bg: #2b210a;
+  --status-wait-ink: #fcd34d; /* 10.99:1 on status-wait-bg */
+  --status-off-bg: #2a1215;
+  --status-off-ink: #fca5a5; /* 9.25:1 on status-off-bg */
+  --status-off-dot: #f87171;
+  --verdict-repeat-panel: #fde68a; /* evidence box on the amber card; repeat-ink on it is 12.3:1 */
+  --verdict-refuse-panel: #7f1d1d; /* boxed advice on the red card; white on it is 10.2:1 */
 
   /* ── Geometry. Pill is the brand's, and it is not optional. ────────────── */
   --radius-tight: 8px;
@@ -72,6 +124,11 @@
   --shadow-raised: 0 1px 3px oklch(0 0 0 / 50%);
   --shadow-lit: 0 8px 32px -8px var(--violet-glow);
   --shadow-hover: 0 6px 20px -6px var(--violet-glow);
+
+  /* ── Atmosphere: the page grid, the hero bloom, the prose <kbd> bevel ──── */
+  --grid-line: oklch(0.5854 0.2041 277.12 / 4%); /* #6366f10a, the parent site's grid */
+  --bloom-opacity: 0.18;
+  --kbd-shadow: 255 255 255; /* raw RGB channels — see .prose-forge */
 
   /* ── shadcn semantic bridge ────────────────────────────────────────────── */
   /* The ui/* primitives address these names; mapping them means every component inherits the
@@ -115,6 +172,54 @@
   --brand: var(--forge);
 }
 
+/*
+ * ── Light theme ─────────────────────────────────────────────────────────────────────────
+ * DESIGN.md §2.1. Same token names, re-pointed. It must come *after* :root: both selectors
+ * are (0,1,0) and both match <html>, so source order is what makes light win.
+ *
+ * Every ink is measured against all three surfaces (canvas / surface / sunk) and clears 4.5:1
+ * on the worst of them. Unchanged on purpose: the violet gradient (white text on it is 6.29 /
+ * 5.70:1 on any canvas), --violet-glow (rings: 4.15:1 on this canvas, above the 3:1 non-text
+ * floor), the nine category fills (they carry their own fixed dark ink), and every --scan-* /
+ * --verdict-* / --status-* token, which only the force-dark scanner reads.
+ *
+ * Amber and the three status colours drop a long way, because #f59e0b on white is 2.1:1. The
+ * signature button stays legible because its label reads --forge-ink, which flips to white.
+ */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --canvas: #f6f6fb;
+  --surface: #ffffff;
+  --surface-sunk: #eceef5;
+  --surface-raised: oklch(0 0 0 / 3.5%);
+
+  --ink: #111827; /*       16.47 canvas · 17.74 surface · 15.30 sunk */
+  --ink-muted: #4b5263; /*  7.26 · 7.82 · 6.74 */
+  --ink-faint: #5f6678; /*  5.33 · 5.74 · 4.95 */
+
+  --line: oklch(0 0 0 / 9%);
+  --line-strong: oklch(0 0 0 / 16%);
+
+  --violet-text: #6d28d9; /* 6.60 · 7.10 · 6.13 */
+
+  --forge: #a14a06; /*      5.57 · 6.00 · 5.18 */
+  --forge-ink: #ffffff; /*  6.00:1 on --forge */
+
+  --positive: #15703a; /*   5.72 · 6.16 · 5.31 */
+  --warning: #9a4a08; /*    5.81 · 6.26 · 5.40 */
+  --critical: #b91c1c; /*   6.01 · 6.47 · 5.58 */
+
+  /* Light-on-light depth comes from shadow, not luminance steps, so these carry more of it. */
+  --shadow-raised: 0 1px 2px oklch(0 0 0 / 6%), 0 1px 3px oklch(0 0 0 / 8%);
+  --shadow-lit: 0 8px 32px -10px oklch(0.5854 0.2041 277.12 / 45%);
+  --shadow-hover: 0 6px 20px -8px oklch(0.5854 0.2041 277.12 / 50%);
+
+  --grid-line: oklch(0.5854 0.2041 277.12 / 6%);
+  --bloom-opacity: 0.12;
+  --kbd-shadow: 0 0 0;
+}
+
 @theme inline {
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
@@ -129,6 +234,37 @@
   --color-positive: var(--positive);
   --color-warning: var(--warning);
   --color-critical: var(--critical);
+  --color-scan-canvas: var(--scan-canvas);
+  --color-scan-surface: var(--scan-surface);
+  --color-scan-line: var(--scan-line);
+  --color-scan-track: var(--scan-track);
+  --color-scan-ink: var(--scan-ink);
+  --color-scan-muted: var(--scan-muted);
+  --color-scan-accent: var(--scan-accent);
+  --color-scan-accent-strong: var(--scan-accent-strong);
+  --color-verdict-admit: var(--verdict-admit);
+  --color-verdict-admit-ink: var(--verdict-admit-ink);
+  --color-verdict-repeat: var(--verdict-repeat);
+  --color-verdict-repeat-ink: var(--verdict-repeat-ink);
+  --color-verdict-refuse: var(--verdict-refuse);
+  --color-verdict-refuse-ink: var(--verdict-refuse-ink);
+  --color-scan-sunken: var(--scan-sunken);
+  --color-scan-bar: var(--scan-bar);
+  --color-scan-bar-line: var(--scan-bar-line);
+  --color-scan-field-line: var(--scan-field-line);
+  --color-scan-placeholder: var(--scan-placeholder);
+  --color-scan-overlay-ink: var(--scan-overlay-ink);
+  --color-scan-link: var(--scan-link);
+  --color-scan-link-hover: var(--scan-link-hover);
+  --color-status-ok-bg: var(--status-ok-bg);
+  --color-status-ok-ink: var(--status-ok-ink);
+  --color-status-wait-bg: var(--status-wait-bg);
+  --color-status-wait-ink: var(--status-wait-ink);
+  --color-status-off-bg: var(--status-off-bg);
+  --color-status-off-ink: var(--status-off-ink);
+  --color-status-off-dot: var(--status-off-dot);
+  --color-verdict-repeat-panel: var(--verdict-repeat-panel);
+  --color-verdict-refuse-panel: var(--verdict-refuse-panel);
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -192,8 +328,8 @@
      * something that scrolls with the content.
      */
     background-image:
-      linear-gradient(oklch(0.5854 0.2041 277.12 / 4%) 1px, transparent 1px),
-      linear-gradient(90deg, oklch(0.5854 0.2041 277.12 / 4%) 1px, transparent 1px);
+      linear-gradient(var(--grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
     background-size: 32px 32px;
     background-attachment: fixed;
   }
@@ -307,7 +443,7 @@
     position: absolute;
     border-radius: var(--radius-pill);
     background: radial-gradient(circle, var(--violet-glow) 0%, transparent 70%);
-    opacity: 0.18;
+    opacity: var(--bloom-opacity);
     filter: blur(64px);
     pointer-events: none;
   }
@@ -394,7 +530,8 @@
  * Every value is a token from :root. Zero hex literals, and **zero `--forge`** — amber is the
  * signature (§2), and a help article is not the screen to spend it on. Links carry
  * `--violet-text`, which §2 designates as violet *as text* at 6.87:1. No `prose-invert` and no
- * `dark:` variant: this product is dark-only and there is no second theme to invert into.
+ * `dark:` variant: every value is a token, and the light theme re-points the tokens, so this
+ * block is already correct in both themes. `prose-invert` would fight that.
  */
 @layer utilities {
   .prose-forge {
@@ -423,10 +560,11 @@
     /*
      * `--tw-prose-kbd-shadows` is raw RGB *channels*, not a colour: the plugin drops it into a
      * box-shadow and supplies its own alpha. A `var(--ink)` or any `oklch()` here produces an
-     * invalid shadow and the chip renders flat, so this one stays a literal triple.
+     * invalid shadow and the chip renders flat, so `--kbd-shadow` holds a literal triple per
+     * theme (white on dark, black on light) and is substituted as text.
      */
     --tw-prose-kbd: var(--ink);
-    --tw-prose-kbd-shadows: 255 255 255;
+    --tw-prose-kbd-shadows: var(--kbd-shadow);
 
     /*
      * DESIGN.md §5: text columns ≤68ch. The cap lives on the prose class itself rather than on
@@ -570,5 +708,19 @@
    */
   .animate-spin {
     animation-duration: 2.4s;
+  }
+}
+
+/*
+ * The green card's countdown: a bar that empties over `ADMIT_RESUME_MS` (src/lib/scan-resolve.ts).
+ * The duration is set inline from that constant, so the bar and the timer cannot disagree.
+ * Under reduced motion the bar stays full and the sentence beside it carries the information.
+ */
+@keyframes verdict-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
   }
 }

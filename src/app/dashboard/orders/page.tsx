@@ -137,7 +137,7 @@ export default async function OrdersPage({ searchParams }: Props) {
               ? `Showing ${from}–${to} of ${total} ${filtered ? "matching " : ""}orders.`
               : `${total} ${total === 1 ? "order" : "orders"}${filtered ? " matching" : ""}.`}
           </p>
-          <OrderTable orders={items} />
+          <OrderTable orders={items} now={new Date()} />
           <OrdersPager page={page} pageSize={pageSize} total={total} />
         </>
       )}

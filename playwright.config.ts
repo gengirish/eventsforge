@@ -83,6 +83,13 @@ if (hasLiveKeys) {
 export const E2E_WEBHOOK_SECRET = "e2e_webhook_secret";
 
 /**
+ * The one Clerk id the e2e dev server treats as a platform operator (`OPERATOR_CLERK_USER_IDS`),
+ * shared with `admin-console.spec.ts`. Never an id any fixture org's admin carries, so every other
+ * spec's identities stay non-operators — which `admin-console.spec.ts` also asserts.
+ */
+export const E2E_OPERATOR_CLERK_ID = "e2e-platform-operator";
+
+/**
  * Withhold AgentMail for the same reason, and it matters more here than for Razorpay.
  *
  * The checkout spec confirms a free order, which runs `fulfillOrder()` → `notify()` → a real
@@ -131,6 +138,20 @@ for (const name of [
   // An override that lets a production build sell through a TEST-mode connection. Never
   // inherited by a test run: a test that needs it stubs it.
   "ALLOW_TEST_RAZORPAY_IN_PROD",
+]) {
+  if (localEnv[name]) localEnv[name] = "";
+}
+
+/**
+ * WhatsApp via Omnly. No test mode exists — a live authkey sends a real, billed message to a real
+ * phone — so the key, the webhook token and the master switch are all blanked, matching
+ * `tests/setup-env.ts`. A spec that exercises sending points `OMNLY_BASE_URL` at the mock server.
+ */
+for (const name of [
+  "OMNLY_AUTHKEY",
+  "OMNLY_WEBHOOK_TOKEN",
+  "WHATSAPP_NOTIFICATIONS_ENABLED",
+  "WHATSAPP_INBOUND_ENABLED",
 ]) {
   if (localEnv[name]) localEnv[name] = "";
 }
@@ -235,6 +256,7 @@ export default defineConfig({
       // Fixed, never the real one: the specs sign payloads with this exact value.
       RAZORPAY_WEBHOOK_SECRET: E2E_WEBHOOK_SECRET,
       TICKET_SIGNING_SECRET: E2E_TICKET_SIGNING_SECRET,
+      OPERATOR_CLERK_USER_IDS: E2E_OPERATOR_CLERK_ID,
     },
   },
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],

@@ -44,7 +44,9 @@ import {
   classifyConnectedRefusal,
   createConnectedOrder,
   createRazorpayOrder,
+  fetchConnectedOrderPayments,
   fetchConnectedPayment,
+  fetchRazorpayOrderPayments,
   getRazorpayKeyId,
   isRazorpayConfigured,
   type RazorpayPayment,
@@ -57,6 +59,9 @@ import {
   type ConnectCredsFailure,
 } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
+import { feeRateForOrder } from "@/lib/platform-fees";
+import { gstRatesForOrder } from "@/lib/platform-gst";
+import type { GstOverride } from "@/lib/gst-rules";
 
 /**
  * Checkout — the money path. BLUEPRINT.md §4.2, §4.6, §4.7, §5.1;
@@ -216,7 +221,10 @@ const REFERENCE_ATTEMPTS = 6;
 // Fee arithmetic — pure, integer paise
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The `Organization` columns that price an order, read once and snapshotted onto it. */
+/**
+ * What prices an order, read once and snapshotted onto it. The rate is the *effective* one
+ * (`feeRateForOrder()` — an org override or the platform rate), never a raw nullable column.
+ */
 export type FeeSettings = {
   platformFeeBps: number;
   platformFeeFlatPaise: number;
@@ -228,6 +236,16 @@ export type FeeSettings = {
    * e2e helpers — state anything a product default might later move under you.
    */
   paymentMode: PaymentMode;
+  /**
+   * GST in basis points, effective rates from `gstRatesForOrder()` (an org override or the
+   * platform rate). **Required, with no default** — the `paymentMode` lesson again: a caller that
+   * forgets must not silently price a cart without the tax. Pass 0 to charge none.
+   *
+   * `ticketGstBps` is charged on the ticket value on every rail. `feeGstBps` is charged on the
+   * platform fee, so it is effectively GATEWAY-only without a rail check of its own.
+   */
+  ticketGstBps: number;
+  feeGstBps: number;
 };
 
 export type CartLine = {
@@ -247,6 +265,14 @@ export type OrderMoney = {
   totalPaise: number;
   feeBearerSnapshot: FeeBearer;
   platformFeeBpsSnapshot: number;
+  /** GST on the ticket value (subtotal − discount). Always inside `totalPaise`. */
+  ticketGstPaise: number;
+  /** The ticket GST rate actually charged; 0 when nothing was. */
+  ticketGstBpsSnapshot: number;
+  /** GST on `platformFeePaise`. Inside `totalPaise` only under BUYER bearing, like the fee. */
+  feeGstPaise: number;
+  /** The fee GST rate actually charged; 0 when no fee was. */
+  feeGstBpsSnapshot: number;
   /**
    * The flat component actually charged. **Not persisted** — `Order` has no column for it
    * (see ASSUMPTIONS in the phase 5 handoff). `platformFeePaise` is the authoritative stored
@@ -287,8 +313,16 @@ function requireNonNegativeInt(value: number, what: string): number {
  *   discount   = clamp(promo, 0, subtotal)
  *   net        = subtotal − discount
  *   platformFee= net === 0 ? 0 : roundHalfUp(net × bps / 10000) + flat × paidTickets
- *   total      = feeBearer === BUYER ? net + platformFee : net
+ *   ticketGst  = roundHalfUp(net × ticketGstBps / 10000)
+ *   feeGst     = roundHalfUp(platformFee × feeGstBps / 10000)
+ *   total      = net + ticketGst + (feeBearer === BUYER ? platformFee + feeGst : 0)
  * ```
+ *
+ * **GST is added on top, as two taxes with two owners** (owner's decision, 2026-12-09). GST on
+ * tickets is the organizer's: it is charged on every rail, the buyer always pays it, and it passes
+ * through to the organizer. GST on the fee is IntelliForge's and travels with the fee — who bears
+ * the fee bears its GST, and a rail that charges no fee charges no fee GST. Both are computed on
+ * the discounted value, so a 100% promo still produces a ₹0 total and skips the gateway.
  *
  * Four decisions in there are worth stating rather than leaving to be reverse-engineered:
  *
@@ -372,7 +406,17 @@ export function computeOrderMoney(
   const platformFeePaise =
     netPaise === 0 ? 0 : roundHalfUp(netPaise * bps, 10_000) + platformFeeFlatPaise;
 
-  const totalPaise = fees.feeBearer === "BUYER" ? netPaise + platformFeePaise : netPaise;
+  // GST, validated with the other inputs and computed on the discounted amounts. Each snapshot is
+  // what was actually charged: a rate on a zero base charged nothing and records 0.
+  const ticketGstBps = requireNonNegativeInt(fees.ticketGstBps, "ticketGstBps");
+  const feeGstBps = requireNonNegativeInt(fees.feeGstBps, "feeGstBps");
+  const ticketGstPaise = roundHalfUp(netPaise * ticketGstBps, 10_000);
+  const feeGstPaise = roundHalfUp(platformFeePaise * feeGstBps, 10_000);
+
+  const totalPaise =
+    netPaise +
+    ticketGstPaise +
+    (fees.feeBearer === "BUYER" ? platformFeePaise + feeGstPaise : 0);
 
   return {
     subtotalPaise,
@@ -384,6 +428,10 @@ export function computeOrderMoney(
     totalPaise: Math.max(0, totalPaise),
     feeBearerSnapshot: fees.feeBearer,
     platformFeeBpsSnapshot: bps,
+    ticketGstPaise,
+    ticketGstBpsSnapshot: netPaise > 0 ? ticketGstBps : 0,
+    feeGstPaise,
+    feeGstBpsSnapshot: platformFeePaise > 0 ? feeGstBps : 0,
     platformFeeFlatPaise,
     paidTicketCount,
     ticketCount,
@@ -428,15 +476,20 @@ export function splitPlatformFee(order: {
 export function organizerNetPaise(order: {
   totalPaise: number;
   platformFeePaise: number;
+  /** Required, not optional: a caller that forgot it would pay IntelliForge's GST to the organizer. */
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise?: number;
   feeBearerSnapshot?: FeeBearer;
 }): number {
   // Under BUYER bearing the platform fee is *inside* totalPaise; under ORGANIZER it was never
-  // charged to the buyer and still has to come out of the settlement. Both subtract it.
+  // charged to the buyer and still has to come out of the settlement. Both subtract it — and its
+  // GST, which travels with it. GST on *tickets* is not subtracted: it is the organizer's tax,
+  // collected on their behalf, and it is paid out to them with the ticket money.
   return (
     order.totalPaise -
     order.platformFeePaise -
+    order.feeGstPaise -
     order.gatewayFeePaise -
     (order.refundedPaise ?? 0)
   );
@@ -755,6 +808,298 @@ async function loadOptionUsage(
   return { limits, used };
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Cart → lines → money. Shared by createPendingOrder() and quoteOrder().
+// ─────────────────────────────────────────────────────────────────────────────
+
+type CartLineFailure = {
+  ok: false;
+  reason: Extract<CreateOrderFailureReason, "INVALID_QUANTITY" | "EMPTY_REQUEST" | "TIER_NOT_FOUND" | "TIER_ARCHIVED">;
+  message: string;
+  ticketTypeId?: string;
+};
+
+/**
+ * The requested items as priced cart lines: duplicates merged exactly as `takeHold()` merges
+ * them, sorted by tier id, each priced from the tier row and never from the request.
+ *
+ * Pure. Extracted from `createPendingOrder()` so `quoteOrder()` builds the cart the hold builds —
+ * a quote assembled from a second copy of this loop is a quote that can disagree with the charge.
+ */
+function buildCartLines(
+  ticketTypes: readonly { id: string; name: string; pricePaise: number; archivedAt: Date | null }[],
+  items: readonly { ticketTypeId: string; quantity: number }[] | undefined
+): { ok: true; lines: CartLine[] } | CartLineFailure {
+  const merged = new Map<string, number>();
+  for (const item of items ?? []) {
+    if (!item?.ticketTypeId) continue;
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      return {
+        ok: false,
+        reason: "INVALID_QUANTITY",
+        message: "Ticket quantity must be a whole number greater than zero",
+        ticketTypeId: item.ticketTypeId,
+      };
+    }
+    merged.set(item.ticketTypeId, (merged.get(item.ticketTypeId) ?? 0) + item.quantity);
+  }
+  if (merged.size === 0) {
+    return { ok: false, reason: "EMPTY_REQUEST", message: "Select at least one ticket" };
+  }
+
+  const tiersById = new Map(ticketTypes.map((t) => [t.id, t]));
+  const lines: CartLine[] = [];
+  for (const [ticketTypeId, quantity] of [...merged].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    const tier = tiersById.get(ticketTypeId);
+    if (!tier) {
+      return {
+        ok: false,
+        reason: "TIER_NOT_FOUND",
+        message: "Ticket type not found",
+        ticketTypeId,
+      };
+    }
+    if (tier.archivedAt) {
+      return {
+        ok: false,
+        reason: "TIER_ARCHIVED",
+        message: "That ticket type is no longer available",
+        ticketTypeId,
+      };
+    }
+    lines.push({
+      ticketTypeId,
+      quantity,
+      unitPricePaise: tier.pricePaise,
+      tierNameSnapshot: tier.name,
+    });
+  }
+  return { ok: true, lines };
+}
+
+type PricedCart =
+  | {
+      ok: true;
+      money: OrderMoney;
+      promo: { id: string; code: string; discountPaise: number } | null;
+    }
+  | { ok: false; reason: "PROMO_INVALID"; message: string; promoReason: PromoFailureReason };
+
+/**
+ * The org columns `priceCart()` reads: the fee override, the fee bearer and the GST overrides.
+ * Spread into both `createPendingOrder()`'s and `quoteOrder()`'s selects so the two cannot drift.
+ */
+const PRICING_ORG_SELECT = {
+  platformFeeBps: true,
+  platformFeeFlatPaise: true,
+  feeBearer: true,
+  ticketGstBps: true,
+  feeGstBps: true,
+} as const;
+
+/**
+ * Fee rate, GST rates, promo quote and `computeOrderMoney()` — the whole of how a cart is priced.
+ *
+ * **Reads only.** `validatePromoCode()` checks a code against its cap without claiming a
+ * redemption; the claim is `redeemPromoCode()`'s conditional UPDATE inside
+ * `createPendingOrder()`'s transaction, and nothing here may move it. That is what lets
+ * `quoteOrder()` call this freely: a quote that redeemed would let a page reload burn a capped
+ * code.
+ */
+async function priceCart(args: {
+  orgId: string;
+  eventId: string;
+  org: Parameters<typeof feeRateForOrder>[0] & GstOverride & { feeBearer: FeeBearer };
+  paymentMode: PaymentMode;
+  lines: readonly CartLine[];
+  promoCode?: string | null;
+  now: Date;
+}): Promise<PricedCart> {
+  const { lines, now } = args;
+
+  // The org's override when it has one, else the platform rate — and the platform row is read
+  // only for a GATEWAY order that needs it. `feeRateForOrder()` is the one definition; see
+  // src/lib/platform-fees.ts. Read before any transaction opens, like every other input here.
+  // GST likewise: the org's overrides, else the platform rates (src/lib/platform-gst.ts), read
+  // beside the fee rate rather than after it.
+  const [rate, gst] = await Promise.all([
+    feeRateForOrder(args.org, args.paymentMode),
+    gstRatesForOrder(args.org),
+  ]);
+  const fees: FeeSettings = {
+    platformFeeBps: rate.bps,
+    platformFeeFlatPaise: rate.flatPaise,
+    feeBearer: args.org.feeBearer,
+    // The event's rail, not the org's default. `Organization.defaultPaymentMode` only seeds new
+    // events; the live rail is per event and is what `paymentModeSnapshot` records.
+    paymentMode: args.paymentMode,
+    ticketGstBps: gst.ticketGstBps,
+    feeGstBps: gst.feeGstBps,
+  };
+
+  const gross = computeOrderMoney(lines, fees, 0);
+
+  let promo: { id: string; code: string; discountPaise: number } | null = null;
+  if (args.promoCode && args.promoCode.trim()) {
+    // The SAME `lines` go to both the quote and the recompute below: the promo engine derives
+    // the `minQuantity` gate (`countPaidTickets()`) and the per-line-capped `FLAT_PER_TICKET`
+    // discount from them, so the two can never be measured against different carts. Paid tiers
+    // only, like the flat platform fee — `gross.paidTicketCount` applies the same rule, but the
+    // promo engine owns its definition.
+    const quoted = await validatePromoCode({
+      orgId: args.orgId,
+      eventId: args.eventId,
+      code: args.promoCode,
+      subtotalPaise: gross.subtotalPaise,
+      lines,
+      now,
+    });
+    if (!quoted.ok) {
+      return {
+        ok: false,
+        reason: "PROMO_INVALID",
+        message: quoted.message,
+        promoReason: quoted.reason,
+      };
+    }
+    promo = {
+      id: quoted.promo.id,
+      code: quoted.promo.code,
+      // Recomputed from the pure function rather than trusted from the quote, so the number
+      // written to the order is derived from the same code path a test can exercise directly.
+      // Whatever the type, the result is one number that `computeOrderMoney()` clamps and
+      // `discountPaise` stores; nothing after this line knows or asks which kind of code it was.
+      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise, lines),
+    };
+  }
+
+  return { ok: true, promo, money: computeOrderMoney(lines, fees, promo?.discountPaise ?? 0) };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// quoteOrder — the price before "Confirm and pay", writing nothing
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type QuoteFailureReason =
+  | Extract<
+      CreateOrderFailureReason,
+      | "EVENT_NOT_FOUND"
+      | "EVENT_NOT_PUBLISHED"
+      | "EMPTY_REQUEST"
+      | "INVALID_QUANTITY"
+      | "TIER_NOT_FOUND"
+      | "TIER_ARCHIVED"
+      | "TIER_INVITE_ONLY"
+      | "PROMO_INVALID"
+    >;
+
+export type OrderQuote = {
+  money: OrderMoney;
+  items: (CartLine & { lineTotalPaise: number })[];
+  promo: { code: string; discountPaise: number } | null;
+  paymentMode: PaymentMode;
+  /** `false` only for a ₹0 total — the same rule `createPendingOrder()` reports. */
+  requiresPayment: boolean;
+};
+
+export type QuoteOrderResult =
+  | { ok: true; quote: OrderQuote }
+  | {
+      ok: false;
+      reason: QuoteFailureReason;
+      message: string;
+      ticketTypeId?: string;
+      promoReason?: PromoFailureReason;
+    };
+
+/**
+ * What this cart would cost, priced by `createPendingOrder()`'s own `buildCartLines()` and
+ * `priceCart()` — and **nothing written**: no hold, no order, no promo redemption, no counter.
+ *
+ * Advisory by construction. `/api/checkout/hold` re-prices from scratch and its numbers are the
+ * ones charged; a quote can be stale by the time the buyer submits (a capped code ran out, the
+ * operator moved the platform rate), and the hold's answer wins. That is why the quote carries no
+ * token and the hold accepts no quoted amount.
+ *
+ * It deliberately does not check sales windows, per-order limits or availability. Those are
+ * `takeHold()`'s, evaluated inside its conditional UPDATE, and a second read-side copy here
+ * would be a check that can pass while the real one refuses.
+ *
+ * Refuses an unpublished event and an invite-only tier with the same reasons `/hold` gives them,
+ * so this endpoint is no better an enumeration oracle than that one.
+ */
+export async function quoteOrder(input: {
+  eventId: string;
+  items: readonly { ticketTypeId: string; quantity: number }[];
+  promoCode?: string | null;
+  now?: Date;
+}): Promise<QuoteOrderResult> {
+  const now = input.now ?? new Date();
+
+  const event = await prisma.event.findUnique({
+    where: { id: input.eventId },
+    select: {
+      id: true,
+      orgId: true,
+      status: true,
+      paymentMode: true,
+      org: { select: PRICING_ORG_SELECT },
+      ticketTypes: {
+        select: { id: true, name: true, pricePaise: true, archivedAt: true, inviteOnly: true },
+      },
+    },
+  });
+  if (!event) return { ok: false, reason: "EVENT_NOT_FOUND", message: "Event not found" };
+  if (event.status !== "PUBLISHED") {
+    return {
+      ok: false,
+      reason: "EVENT_NOT_PUBLISHED",
+      message: "Tickets for this event are not on sale",
+    };
+  }
+
+  const built = buildCartLines(event.ticketTypes, input.items);
+  if (!built.ok) return built;
+
+  // `takeHold()` refuses an invite-only tier from public checkout; a quote for one would price a
+  // comp tier nobody outside the organizer can buy. Same 404-shaped reason as `/hold`.
+  const inviteOnly = event.ticketTypes.find(
+    (t) => t.inviteOnly && built.lines.some((l) => l.ticketTypeId === t.id)
+  );
+  if (inviteOnly) {
+    return {
+      ok: false,
+      reason: "TIER_INVITE_ONLY",
+      message: "Ticket type not found",
+      ticketTypeId: inviteOnly.id,
+    };
+  }
+
+  const priced = await priceCart({
+    orgId: event.orgId,
+    eventId: event.id,
+    org: event.org,
+    paymentMode: event.paymentMode,
+    lines: built.lines,
+    promoCode: input.promoCode,
+    now,
+  });
+  if (!priced.ok) return priced;
+
+  return {
+    ok: true,
+    quote: {
+      money: priced.money,
+      items: built.lines.map((l) => ({ ...l, lineTotalPaise: l.unitPricePaise * l.quantity })),
+      promo: priced.promo
+        ? { code: priced.promo.code, discountPaise: priced.promo.discountPaise }
+        : null,
+      paymentMode: event.paymentMode,
+      requiresPayment: priced.money.totalPaise > 0,
+    },
+  };
+}
+
 export async function createPendingOrder(
   input: CreatePendingOrderInput
 ): Promise<CreatePendingOrderResult> {
@@ -778,9 +1123,7 @@ export async function createPendingOrder(
       paymentMode: true,
       org: {
         select: {
-          platformFeeBps: true,
-          platformFeeFlatPaise: true,
-          feeBearer: true,
+          ...PRICING_ORG_SELECT,
           collectionVpa: true,
         },
       },
@@ -819,51 +1162,10 @@ export async function createPendingOrder(
   const canCollectByUpi = isValidVpa(event.org.collectionVpa ?? "");
 
   // Merge duplicate tier ids exactly as takeHold does, so the cart, the hold and the order
-  // items cannot disagree about how many seats were asked for.
-  const merged = new Map<string, number>();
-  for (const item of input.items ?? []) {
-    if (!item?.ticketTypeId) continue;
-    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-      return {
-        ok: false,
-        reason: "INVALID_QUANTITY",
-        message: "Ticket quantity must be a whole number greater than zero",
-        ticketTypeId: item.ticketTypeId,
-      };
-    }
-    merged.set(item.ticketTypeId, (merged.get(item.ticketTypeId) ?? 0) + item.quantity);
-  }
-  if (merged.size === 0) {
-    return { ok: false, reason: "EMPTY_REQUEST", message: "Select at least one ticket" };
-  }
-
-  const tiersById = new Map(event.ticketTypes.map((t) => [t.id, t]));
-  const lines: CartLine[] = [];
-  for (const [ticketTypeId, quantity] of [...merged].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-    const tier = tiersById.get(ticketTypeId);
-    if (!tier) {
-      return {
-        ok: false,
-        reason: "TIER_NOT_FOUND",
-        message: "Ticket type not found",
-        ticketTypeId,
-      };
-    }
-    if (tier.archivedAt) {
-      return {
-        ok: false,
-        reason: "TIER_ARCHIVED",
-        message: "That ticket type is no longer available",
-        ticketTypeId,
-      };
-    }
-    lines.push({
-      ticketTypeId,
-      quantity,
-      unitPricePaise: tier.pricePaise,
-      tierNameSnapshot: tier.name,
-    });
-  }
+  // items cannot disagree about how many seats were asked for. Shared with `quoteOrder()`.
+  const built = buildCartLines(event.ticketTypes, input.items);
+  if (!built.ok) return built;
+  const lines = built.lines;
 
   // The ticket plan: one entry per admission, in mint order. `validateSubmission`,
   // `buildAnswerRows` and the `createMany` below all index into this same list, which is what
@@ -931,52 +1233,19 @@ export async function createPendingOrder(
     };
   }
 
-  const fees: FeeSettings = {
-    platformFeeBps: event.org.platformFeeBps,
-    platformFeeFlatPaise: event.org.platformFeeFlatPaise,
-    feeBearer: event.org.feeBearer,
-    // The event's rail, not the org's default. `Organization.defaultPaymentMode` only seeds new
-    // events; the live rail is per event and is what `paymentModeSnapshot` records below.
+  // Fee rate + promo quote + money, in one helper that `quoteOrder()` also calls, so the number a
+  // buyer is shown before "Confirm and pay" is produced by exactly the code that prices the order.
+  const priced = await priceCart({
+    orgId: event.orgId,
+    eventId: event.id,
+    org: event.org,
     paymentMode: event.paymentMode,
-  };
-
-  const gross = computeOrderMoney(lines, fees, 0);
-
-  let promo: { id: string; code: string; discountPaise: number } | null = null;
-  if (input.promoCode && input.promoCode.trim()) {
-    // The SAME `lines` go to both the quote and the recompute below: the promo engine derives
-    // the `minQuantity` gate (`countPaidTickets()`) and the per-line-capped `FLAT_PER_TICKET`
-    // discount from them, so the two can never be measured against different carts. Paid tiers
-    // only, like the flat platform fee — `gross.paidTicketCount` applies the same rule, but the
-    // promo engine owns its definition.
-    const quoted = await validatePromoCode({
-      orgId: event.orgId,
-      eventId: event.id,
-      code: input.promoCode,
-      subtotalPaise: gross.subtotalPaise,
-      lines,
-      now,
-    });
-    if (!quoted.ok) {
-      return {
-        ok: false,
-        reason: "PROMO_INVALID",
-        message: quoted.message,
-        promoReason: quoted.reason,
-      };
-    }
-    promo = {
-      id: quoted.promo.id,
-      code: quoted.promo.code,
-      // Recomputed from the pure function rather than trusted from the quote, so the number
-      // written to the order is derived from the same code path a test can exercise directly.
-      // Whatever the type, the result is one number that `computeOrderMoney()` clamps and
-      // `discountPaise` stores; nothing after this line knows or asks which kind of code it was.
-      discountPaise: computeDiscountPaise(quoted.promo, gross.subtotalPaise, lines),
-    };
-  }
-
-  const money = computeOrderMoney(lines, fees, promo?.discountPaise ?? 0);
+    lines,
+    promoCode: input.promoCode,
+    now,
+  });
+  if (!priced.ok) return priced;
+  const { promo, money } = priced;
 
   // A UPI_VPA event whose org has no usable collection VPA cannot take money. Refused here
   // rather than after the hold, so a misconfigured event never briefly consumes inventory —
@@ -1114,6 +1383,10 @@ export async function createPendingOrder(
               totalPaise: money.totalPaise,
               feeBearerSnapshot: money.feeBearerSnapshot,
               platformFeeBpsSnapshot: money.platformFeeBpsSnapshot,
+              ticketGstPaise: money.ticketGstPaise,
+              ticketGstBpsSnapshot: money.ticketGstBpsSnapshot,
+              feeGstPaise: money.feeGstPaise,
+              feeGstBpsSnapshot: money.feeGstBpsSnapshot,
               // EXPLICIT, never the column default. The default is `GATEWAY` and that is the
               // *backfill* value for rows written before the rail existed (see the schema note
               // and the upi_vpa_collection migration) — leaning on it would silently record
@@ -2999,7 +3272,10 @@ export async function rejectUpiClaim(input: {
 export type UpiPaymentInstruction = {
   intentUri: string;
   vpa: string;
+  /** The account holder, as the organizer entered it — what travels as `pn=` in the intent. */
   payeeName: string;
+  /** The organization's own name — the headline the buyer sees above the QR (U8, 2026-12-09). */
+  organizerName: string;
   amountPaise: number;
   reference: string;
 };
@@ -3029,8 +3305,11 @@ export type UpiPaymentInstructionResult =
  * is that this one writes nothing: there is no gateway order to create and no id to store, so
  * it is a pure read plus a string build and is safe to call as often as a page reloads.
  *
- * `payeeName` prefers `Organization.collectionVpaName` and falls back to the organization's own
- * name. It is advisory either way — the buyer's UPI app shows the name the bank has registered
+ * Two names, on purpose (U8, 2026-12-09). `organizerName` is the organization the buyer bought
+ * from and is the headline on the page. `payeeName` prefers `Organization.collectionVpaName` (the
+ * account holder) and is what travels as `pn=`: the only real-money proof of this rail
+ * (2026-08-18) ran with that value, and some UPI apps warn when `pn` disagrees with the
+ * bank-registered name, so the intent keeps the name that matches the account. It is advisory either way — the buyer's UPI app shows the name the bank has registered
  * against the handle, which is the one that matters — and it exists so the page can say who is
  * being paid before the app opens, since a bare handle is not something a buyer can reasonably
  * be asked to trust.
@@ -3078,7 +3357,12 @@ export async function getUpiPaymentInstruction(
   }
 
   const vpa = order.org.collectionVpa?.trim() ?? "";
+  // `pn=` stays the account holder the organizer entered — the value the 2026-08-18 real payment
+  // ran with, and the one a UPI app can match against the bank-registered name. The page headline
+  // is the organization instead (`organizerName`): a stranger's first name ("rakesh", live test
+  // 2026-12-09) alone above a payment QR reads as fraud. `buildUpiIntentUri()` percent-encodes it.
   const payeeName = order.org.collectionVpaName?.trim() || order.org.name;
+  const organizerName = order.org.name.trim() || payeeName;
 
   const intentUri = buildUpiIntentUri({
     vpa,
@@ -3106,6 +3390,7 @@ export async function getUpiPaymentInstruction(
       intentUri,
       vpa,
       payeeName,
+      organizerName,
       amountPaise: order.totalPaise,
       reference: order.reference,
     },
@@ -3769,9 +4054,25 @@ export type CancelOrderResult = {
  */
 export async function cancelPendingOrder(
   orderId: string,
-  opts: { status?: Extract<OrderStatus, "CANCELLED" | "FAILED">; reason?: string } = {}
+  opts: {
+    status?: Extract<OrderStatus, "CANCELLED" | "FAILED">;
+    reason?: string;
+    /**
+     * Only cancel a direct-UPI order nobody has claimed to have paid — enforced **in the flip's
+     * WHERE clause** (`paymentModeSnapshot = 'UPI_VPA' AND paymentClaimedAt IS NULL AND upiUtr
+     * IS NULL`), not by a read above it, so a claim committing between a caller's read and this
+     * write still wins. When set, the seats go back **only if this call won the flip**: a lost
+     * flip here can mean "the buyer just reported a payment", and releasing that order's hold is
+     * the 2026-08-18 incident (money in the organizer's VPA, seats handed to somebody else).
+     *
+     * Set by `cancelOrderByBuyer()`. Off by default, so every existing caller issues the
+     * statement it always has.
+     */
+    requireUnclaimedUpi?: boolean;
+  } = {}
 ): Promise<CancelOrderResult> {
   const target = opts.status ?? "CANCELLED";
+  const guarded = opts.requireUnclaimedUpi === true;
 
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -3780,16 +4081,56 @@ export async function cancelPendingOrder(
   if (!order) return { cancelled: false, status: null, seatsReturned: 0, promoReleased: false };
 
   const claimed = await prisma.order.updateMany({
-    where: { id: orderId, status: "PENDING" },
+    where: {
+      id: orderId,
+      status: "PENDING",
+      ...(guarded
+        ? { paymentModeSnapshot: "UPI_VPA" as const, paymentClaimedAt: null, upiUtr: null }
+        : {}),
+    },
     data: {
       status: target,
       ...(opts.reason ? { deliveryError: opts.reason } : {}),
     },
   });
 
-  // The seats go back whether or not this call won the flip — releaseHold is a no-op on a hold
-  // that is no longer ACTIVE, and leaving seats reserved for an order nobody will pay for is
-  // the more expensive mistake.
+  // Unguarded: the seats go back whether or not this call won the flip — releaseHold is a no-op
+  // on a hold that is no longer ACTIVE, and leaving seats reserved for an order nobody will pay
+  // for is the more expensive mistake. Guarded: only after a won flip (see `requireUnclaimedUpi`).
+  if (guarded && claimed.count === 0) {
+    const current = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: { status: true },
+    });
+    return {
+      cancelled: false,
+      status: current?.status ?? order.status,
+      seatsReturned: 0,
+      promoReleased: false,
+    };
+  }
+  if (guarded) {
+    // The flip above is committed: this order IS cancelled whatever happens next. A throw in the
+    // release steps must not surface as a failure, because the buyer's page reads a failure as
+    // "your seats are still held" and invites them to pay a cancelled order (review, 2026-12-09).
+    // A hold left ACTIVE is returned by the reaper at its `expiresAt`; a promo redemption left
+    // claimed is the one residue, logged so it can be returned by hand.
+    let seatsReturned = 0;
+    let promoReleased = false;
+    try {
+      seatsReturned = (await releaseHoldForOrder(orderId)).seatsReturned;
+      if (order.promoCodeId) {
+        promoReleased = (await releasePromoRedemption(order.promoCodeId)).released;
+      }
+    } catch (err) {
+      console.error(
+        "[checkout] buyer cancel committed but a release step failed; hold returns at expiry",
+        { orderId, promoCodeId: order.promoCodeId, seatsReturned, promoReleased, err }
+      );
+    }
+    return { cancelled: true, status: target, seatsReturned, promoReleased };
+  }
+
   const released = await releaseHoldForOrder(orderId);
   if (released.seatsReturned > 0) {
     await revalidateEventPageForOrder(orderId, { seatsReturned: true });
@@ -3807,4 +4148,259 @@ export async function cancelPendingOrder(
     seatsReturned: released.seatsReturned,
     promoReleased,
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Buyer-initiated release — "Release seats and start over"
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type BuyerCancelFailureReason =
+  | "ORDER_NOT_FOUND"
+  /** Already PAID, CANCELLED, FAILED or refunded. Nothing to give back from here. */
+  | "ORDER_NOT_PENDING"
+  /** A gateway or Connect order. See `cancelOrderByBuyer()` for why those are refused. */
+  | "NOT_UPI_ORDER"
+  /** The buyer has reported a UTR; the order is in front of a human and must stay there. */
+  | "PAYMENT_CLAIMED";
+
+export type BuyerCancelResult =
+  | { ok: true; orderId: string; reference: string; seatsReturned: number; promoReleased: boolean }
+  | { ok: false; reason: BuyerCancelFailureReason; message: string };
+
+/**
+ * The buyer abandons a PENDING direct-UPI order from the payment step and gets the seats (and
+ * any promo redemption) back on sale at once, instead of leaving them held for up to
+ * `VPA_HOLD_TTL_MINUTES` and taking a second hold on the retry (live test 2026-12-09, B4).
+ *
+ * The write is `cancelPendingOrder()` — the one definition of "give this order's resources
+ * back" — with `requireUnclaimedUpi`, so every refusal that matters is decided by the conditional
+ * UPDATE, not by the read below. The read only produces a message a buyer can act on.
+ *
+ * **Refusals, and why each must change nothing:**
+ *
+ *  - **Not PENDING.** A PAID order is unwound by a refund, never here; a CANCELLED one has
+ *    nothing left to give.
+ *  - **A claimed order** (`paymentClaimedAt` / `upiUtr` set). The buyer said they paid. Cancelling
+ *    drops them out of the verification queue `auditUpiClaims()` exists to surface, with their
+ *    money already in the organizer's VPA — the 2026-08-18 shape. Same refusal
+ *    `releaseAbandonedPromos()` makes.
+ *  - **Any rail but `UPI_VPA`.** A Razorpay-rail order may have a payment in flight that this
+ *    server cannot see: the buyer can close our page with Checkout's UPI collect request still
+ *    pending on their phone, and the capture lands seconds later. Cancelling first turns that
+ *    capture into `markOrderPaid()`'s closed-order escalation — money taken, refund queued, no
+ *    ticket. A gateway hold is ten minutes, so the cost of refusing is small, and the gateway
+ *    form already tells a buyer who dismissed Checkout that their seats are held briefly. The UPI
+ *    rail is the one with a three-hour hold and a payment step this page itself renders, which is
+ *    where the stranded seats were observed.
+ *
+ * **What it cannot know:** whether the buyer paid in their UPI app and has not typed the UTR yet.
+ * Nothing on this rail calls back, so the UI must say so before offering the button; a payment
+ * arriving after this is the organizer's to refund by hand, exactly as for an expired hold.
+ *
+ * The orderId is the capability, as on `/api/checkout/claim`: it is returned only to the buyer
+ * who took the hold, and the worst a leaked one does here is what an expired TTL already does.
+ */
+export async function cancelOrderByBuyer(orderId: string): Promise<BuyerCancelResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      reference: true,
+      status: true,
+      paymentModeSnapshot: true,
+      paymentClaimedAt: true,
+      upiUtr: true,
+    },
+  });
+  if (!order) return { ok: false, reason: "ORDER_NOT_FOUND", message: "Order not found" };
+
+  const refusal = buyerCancelRefusal(order);
+  if (refusal) return refusal;
+
+  const result = await cancelPendingOrder(order.id, {
+    status: "CANCELLED",
+    requireUnclaimedUpi: true,
+  });
+
+  if (!result.cancelled) {
+    // Lost the conditional flip: something moved between the read and the write — a claim, a
+    // verification, a reaper-driven cancel. Nothing was released. Re-read and say which.
+    const now = await prisma.order.findUnique({
+      where: { id: order.id },
+      select: {
+        id: true,
+        reference: true,
+        status: true,
+        paymentModeSnapshot: true,
+        paymentClaimedAt: true,
+        upiUtr: true,
+      },
+    });
+    return (
+      (now && buyerCancelRefusal(now)) || {
+        ok: false,
+        reason: "ORDER_NOT_PENDING",
+        message: "This order changed while we were releasing it. Refresh to see where it stands.",
+      }
+    );
+  }
+
+  return {
+    ok: true,
+    orderId: order.id,
+    reference: order.reference,
+    seatsReturned: result.seatsReturned,
+    promoReleased: result.promoReleased,
+  };
+}
+
+function buyerCancelRefusal(order: {
+  status: OrderStatus;
+  paymentModeSnapshot: PaymentMode;
+  paymentClaimedAt: Date | null;
+  upiUtr: string | null;
+}): Extract<BuyerCancelResult, { ok: false }> | null {
+  if (order.status !== "PENDING") {
+    return {
+      ok: false,
+      reason: "ORDER_NOT_PENDING",
+      message:
+        order.status === "CANCELLED" || order.status === "FAILED"
+          ? "This order is already closed and its seats have been released."
+          : "This order is already confirmed, so its seats cannot be released here.",
+    };
+  }
+  if (order.paymentModeSnapshot !== "UPI_VPA") {
+    return {
+      ok: false,
+      reason: "NOT_UPI_ORDER",
+      message: "This order's seats are released automatically in a few minutes.",
+    };
+  }
+  if (order.paymentClaimedAt || order.upiUtr) {
+    return {
+      ok: false,
+      reason: "PAYMENT_CLAIMED",
+      message:
+        "You have already submitted a payment reference for this order, so it stays open until the organizer checks it.",
+    };
+  }
+  return null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Buyer-initiated release — "change my order" on the review step
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ReleaseCheckoutResult =
+  | { ok: true; released: boolean; seatsReturned: number; promoReleased: boolean }
+  | {
+      ok: false;
+      reason: "NOT_FOUND" | "ALREADY_PAID" | "NOT_PENDING" | "PAYMENT_IN_PROGRESS";
+      message: string;
+    };
+
+/**
+ * The buyer, on the checkout review step, abandons the order they were about to pay for —
+ * because they changed the quantity, or went back to edit their details — and wants its seats and
+ * promo redemption back *now*, so the replacement hold can take them.
+ *
+ * Without this, every "add a ticket" on the review step would strand the previous hold for its
+ * full TTL, and its promo redemption until `releaseAbandonedPromos()` next runs — which is daily.
+ * On a single-use code that is a buyer locked out of their own discount by their own edit.
+ *
+ * **The binding is the pair `orderId` + `razorpayOrderId`, matched exactly.** Both arrive only in
+ * the `/hold` response to the browser that created the order, and the Razorpay id is gateway-random,
+ * so knowing an order's cuid alone (which appears in nothing public, but is not a secret either)
+ * cannot cancel somebody else's checkout. That also confines the route to the two Razorpay rails,
+ * which is its whole scope: a direct-UPI order can carry a claim from a buyer who has already paid
+ * a human, and cancelling that drops them out of the queue `auditUpiClaims()` watches.
+ *
+ * **It asks the gateway first.** A payment that is `authorized` or `captured` against the order
+ * means money is moving, and the release is refused. If the lookup itself fails the release goes
+ * ahead: a capture that later lands on the CANCELLED order is recorded and refunded by
+ * `escalateCapturedPaymentOnClosedOrder()` (every gateway caller passes `paymentCaptured: true`),
+ * so the worst case is a refund, never lost money — whereas refusing would leave the stale hold
+ * blocking the buyer's corrected cart.
+ *
+ * The write itself is `cancelPendingOrder()`, the one definition of "give this order's resources
+ * back"; its conditional flip makes a replay a no-op (`released: false`).
+ */
+export async function releaseCheckoutHold(input: {
+  orderId: string;
+  razorpayOrderId: string;
+}): Promise<ReleaseCheckoutResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: input.orderId },
+    select: {
+      id: true,
+      orgId: true,
+      status: true,
+      razorpayOrderId: true,
+      razorpayAccountId: true,
+      paymentModeSnapshot: true,
+    },
+  });
+
+  const rail = order?.paymentModeSnapshot;
+  if (
+    !order ||
+    !order.razorpayOrderId ||
+    order.razorpayOrderId !== input.razorpayOrderId ||
+    (rail !== "GATEWAY" && rail !== "RAZORPAY_CONNECT")
+  ) {
+    // One answer for "no such order" and "wrong pair": this route is anonymous, and telling the
+    // two apart is an oracle for which cuids are live orders.
+    return { ok: false, reason: "NOT_FOUND", message: "Order not found" };
+  }
+
+  if (order.status === "PAID") {
+    // The webhook beat the buyer's click. The client must collect the tickets (`/confirm` answers
+    // a PAID order with them) and must never take a second hold on top of a paid order.
+    return { ok: false, reason: "ALREADY_PAID", message: "This order has already been paid." };
+  }
+  if (order.status !== "PENDING") {
+    // FAILED or CANCELLED — `payment.failed` already gave the seats back. Nothing to release, and
+    // the client may go on to a fresh hold.
+    return { ok: false, reason: "NOT_PENDING", message: "This order is no longer open." };
+  }
+
+  const payments = await lookupOrderPayments(order.orgId, rail, order.razorpayOrderId, order.razorpayAccountId);
+  if (payments?.some((p) => p.status === "authorized" || p.status === "captured")) {
+    return {
+      ok: false,
+      reason: "PAYMENT_IN_PROGRESS",
+      message:
+        "A payment for this order is already being processed. Wait a moment — if it completes, your tickets will arrive by email.",
+    };
+  }
+
+  const result = await cancelPendingOrder(order.id, {
+    status: "CANCELLED",
+    reason: "Buyer changed their order before paying",
+  });
+  return {
+    ok: true,
+    released: result.cancelled,
+    seatsReturned: result.seatsReturned,
+    promoReleased: result.promoReleased,
+  };
+}
+
+/** Every payment Razorpay holds against the order, or `null` when it could not be asked. */
+async function lookupOrderPayments(
+  orgId: string,
+  rail: "GATEWAY" | "RAZORPAY_CONNECT",
+  razorpayOrderId: string,
+  razorpayAccountId: string | null
+): Promise<RazorpayPayment[] | null> {
+  if (rail === "GATEWAY") {
+    const lookup = await fetchRazorpayOrderPayments(razorpayOrderId);
+    return lookup.ok ? lookup.value : null;
+  }
+  const creds = await getConnectCreds(orgId);
+  // A reconnected, different account does not hold this order; asking it answers nothing.
+  if (!creds.ok || creds.accountId !== razorpayAccountId) return null;
+  const lookup = await fetchConnectedOrderPayments(creds, razorpayOrderId);
+  return lookup.ok ? lookup.value : null;
 }

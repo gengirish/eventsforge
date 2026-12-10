@@ -36,7 +36,7 @@ export const HELP_ARTICLE_TITLES: Record<HelpArticleId, string> = {
   "organizers/ticket-types-and-capacity": "Ticket types and capacity",
   "organizers/setting-the-door-pin": "Setting the door PIN",
   "organizers/choosing-how-buyers-pay": "Choosing how buyers pay",
-  "organizers/getting-paid-through-razorpay": "The retired Razorpay gateway",
+  "organizers/getting-paid-through-razorpay": "Getting paid through IntelliForge Razorpay",
   "organizers/connect-razorpay": "Connect your Razorpay account",
   "organizers/getting-paid-to-your-upi-id": "Getting paid to your own UPI id",
   "organizers/verifying-a-upi-payment": "Verifying a UPI payment",
@@ -60,6 +60,6 @@ export const HELP_ARTICLE_TITLES: Record<HelpArticleId, string> = {
 
   "door/install-the-scanner-and-sign-in": "Install the scanner and sign in",
   "door/download-the-list-and-scan-offline": "Download the list and scan offline",
-  "door/entry-vs-food-mode": "ENTRY mode and FOOD mode",
+  "door/entry-vs-food-mode": "Entry and Food coupon modes",
   "door/what-each-verdict-means": "What each scan verdict means",
 };

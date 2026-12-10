@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
+import { HeaderAccount } from "@/components/public/header-account";
 import { Wordmark } from "@/components/public/wordmark";
-import { PRIMARY_CTA } from "@/lib/constants";
+import { ThemeSwitcher, ThemeToggle } from "@/components/theme-switcher";
 import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
 /**
@@ -38,8 +38,10 @@ export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) 
         </Link>
 
         {/*
-          Sign in and the organizer CTA, rendered **unconditionally** — this header does not read auth
-          state, and that is deliberate.
+          Sign in and the organizer CTA, rendered **unconditionally on the server** — this header does
+          not read auth state during render, and that is deliberate. `HeaderAccount` is a client
+          island that swaps them for a "Dashboard" link after hydration, from Clerk's
+          `__client_uat` cookie, so the page stays static.
           
           `/`, `/e/[slug]`, `/o/[orgSlug]` and every `/help` page are statically generated or ISR.
           Calling `auth()` here to swap the labels would turn all of them dynamic, and CLAUDE.md
@@ -79,20 +81,10 @@ export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) 
           >
             Got a ticket?
           </Link>
-          <Link
-            href="/sign-in"
-            className="inline-flex min-h-11 items-center rounded-[var(--radius-tight)] text-sm font-semibold text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
-          >
-            Sign in
-          </Link>
-          <Button
-            asChild
-            variant={quietCta ? "outline" : "default"}
-            size="sm"
-            className={`${quietCta ? "hidden sm:inline-flex " : ""}h-11 px-3 text-[13px] sm:px-4 sm:text-sm`}
-          >
-            <Link href={PRIMARY_CTA.href}>{PRIMARY_CTA.label}</Link>
-          </Button>
+          {/* The compact theme toggle (2026-12-09): one 44px icon button that cycles. The
+              footer keeps the full three-button switcher. */}
+          <ThemeToggle />
+          <HeaderAccount quietCta={quietCta} />
         </nav>
       </div>
     </header>
@@ -137,17 +129,26 @@ export function PublicFooter() {
           </p>
         </div>
 
-        <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
-          {FOOTER_LINKS.map((link) => (
-            <Link
-              key={link.href}
-              href={link.href}
-              className="rounded-[var(--radius-tight)] text-sm text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
-            >
-              {link.label}
-            </Link>
-          ))}
-        </nav>
+        {/*
+          The full theme switcher: three labelled buttons, every state visible. The header carries
+          the compact `ThemeToggle` (one icon that cycles), because three buttons do not fit a
+          phone header. The dashboard and the operator console carry the full switcher in their
+          own headers.
+        */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
+            {FOOTER_LINKS.map((link) => (
+              <Link
+                key={link.href}
+                href={link.href}
+                className="rounded-[var(--radius-tight)] text-sm text-[var(--ink-muted)] transition-colors duration-[var(--dur)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+              >
+                {link.label}
+              </Link>
+            ))}
+          </nav>
+          <ThemeSwitcher className="self-start sm:self-auto" />
+        </div>
       </div>
     </footer>
   );
@@ -172,7 +173,7 @@ export function PublicChrome({
     <div className="flex min-h-dvh flex-col bg-[var(--canvas)]">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border focus:border-[var(--line-strong)] focus:bg-[var(--violet-glow)] focus:px-4 focus:py-2 focus:font-semibold focus:text-[var(--ink)]"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:rounded-[var(--radius-base)] focus:border focus:border-[var(--line-strong)] focus:bg-[var(--violet-from)] focus:px-4 focus:py-2 focus:font-semibold focus:text-white"
       >
         Skip to content
       </a>

@@ -3,7 +3,8 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarDays, CircleHelp, Receipt, ScanLine, Settings, Wallet } from "lucide-react";
+import { CalendarDays, CircleHelp, MessageCircle, Receipt, ScanLine, Settings, Wallet } from "lucide-react";
+import { ThemeSwitcher } from "@/components/theme-switcher";
 import { cn } from "@/lib/utils";
 
 /**
@@ -26,6 +27,8 @@ type NavItem = {
 const ITEMS: readonly NavItem[] = [
   { href: "/dashboard", label: "Events", icon: CalendarDays },
   { href: "/dashboard/orders", label: "Orders", icon: Receipt },
+  // MANAGER+ like Orders; a SCANNER who opens it gets the page's no-access panel (UX, not security).
+  { href: "/dashboard/notifications", label: "WhatsApp", icon: MessageCircle },
   /*
    * Not `ownerOnly`, and deliberately not below MANAGER either — a SCANNER account is exactly
    * who needs the door, and `/dashboard/scan` is the one page in here written for them.
@@ -114,7 +117,10 @@ export function DashboardNav({
           </ul>
         </nav>
 
-        {accountSlot ? <div className="ml-auto">{accountSlot}</div> : null}
+        <div className="ml-auto flex items-center gap-3">
+          <ThemeSwitcher />
+          {accountSlot}
+        </div>
       </div>
     </header>
   );

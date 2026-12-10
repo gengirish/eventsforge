@@ -108,7 +108,8 @@ async function seedDoor(request: APIRequestContext, attendeeName: string): Promi
  * Sign in exactly as a volunteer does, and wait until the list is on the phone.
  *
  * "1 on the list" is the precondition QA had, and it is waited for rather than assumed: a scan
- * typed before the manifest lands is refused "No attendee list", which is a different test.
+ * typed before the manifest lands is refused "No attendee list", which is a different test. Since
+ * the 2026-12 redesign that fact is the progress bar's maximum of 1.
  */
 async function signInAtDoor(page: Page, door: Door): Promise<void> {
   await page.goto("/scan");
@@ -117,29 +118,46 @@ async function signInAtDoor(page: Page, door: Door): Promise<void> {
   await page.getByLabel(/Your name/).fill(LABEL);
   await page.getByRole("button", { name: "Start scanning" }).click();
   await page.waitForURL(`**/scan/${door.eventId}`);
-  await expect(page.locator("header").getByText("1 on the list")).toBeVisible({ timeout: 30_000 });
-  await expect(syncLine(page)).toHaveText(/^Online · all synced/, { timeout: 15_000 });
+  await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuemax", "1", { timeout: 30_000 });
+  await expect(syncLine(page)).toHaveText(/^Synced$/, { timeout: 15_000 });
 }
 
-/** The status line under the count: "Online · all synced", "Offline · 1 waiting to sync". */
+/** The sync chip in the top bar: "Synced", "1 waiting", "Offline · 1 waiting". */
 function syncLine(page: Page) {
-  return page.locator("header").getByText(/^(Online|Offline)\b/);
+  return page.getByTestId("sync-chip");
 }
 
+/** The full-screen verdict card. (Not a role="status" since Phase 4 — the announcer is.) */
 function verdict(page: Page) {
-  return page.getByRole("status");
+  return page.getByTestId("verdict-card");
+}
+
+/**
+ * The card's tone — `admit` / `repeat` / `refuse` / `info`. Asserted as well as the words, because
+ * the word is drawn in capitals by CSS and `innerText` reports it transformed ("ADMIT"), while
+ * the tone is what the card actually is.
+ */
+function verdictTone(page: Page) {
+  return page.getByTestId("verdict-card");
+}
+
+/** The card's text as written (not as CSS-uppercased), for substring checks. */
+async function verdictText(page: Page): Promise<string> {
+  return ((await verdict(page).textContent()) ?? "").trim();
 }
 
 /** Type a code into the camera-denied fallback, which is exactly what QA did. */
 async function typeCode(page: Page, code: string): Promise<void> {
-  // The form is labelled "Check in by ticket code" too, so a bare getByLabel is ambiguous.
-  await page.getByRole("textbox", { name: "Ticket code", exact: true }).fill(code);
+  // The form is labelled "Check in by ticket code" too, so a bare getByLabel is ambiguous. The
+  // field shows a fixed "EF-" in front; a filled-in leading "EF-" is dropped from the box and the
+  // resolver normalises it back, so the full printed code is what a volunteer may type.
+  await page.getByRole("textbox", { name: /type the ticket code/i }).fill(code);
   await page.getByRole("button", { name: "Check in", exact: true }).click();
 }
 
 /**
  * Let the previous verdict clear before the next scan, so the next assertion cannot be satisfied
- * by the card that is already on screen. It auto-clears after ~3.2 s.
+ * by the card that is already on screen. It auto-clears after `ADMIT_RESUME_MS` (2 s).
  */
 async function waitForVerdictToClear(page: Page): Promise<void> {
   await expect(verdict(page)).toBeHidden({ timeout: 10_000 });
@@ -184,20 +202,18 @@ function wallClock(at: Date): string {
 }
 
 /**
- * The amber card must name *when* and *by whom*, in one of the two contracted shapes:
- * "Checked in at HH:MM by <who>" or (time unknown) "Already checked in by <who>".
- * When a time is shown it must be the recorded one, give or take the minute boundary a
- * locally-remembered scan time may straddle.
+ * The amber card must name *when* and *by whom*: its evidence rows read "First check-in" with
+ * `HH:mm · <relative>` (omitted when the time is unknown) and "Scanned by <who>". When a time is
+ * shown it must be the recorded one, give or take the minute boundary a locally-remembered scan
+ * time may straddle.
  */
 function assertAttribution(text: string, who: string, recordedAt: Date): void {
-  const timed = text.match(/Checked in at (\d{2}:\d{2}) by /);
+  expect.soft(text, "the amber card must name the scanner").toContain(`Scanned by${who}`);
+  const timed = text.match(/First check-in\s*(\d{2}:\d{2})/);
   if (timed) {
     const allowed = [-60_000, 0, 60_000].map((d) => wallClock(new Date(recordedAt.getTime() + d)));
     expect.soft(allowed, `the amber time ${timed[1]} must be the recorded check-in time`).toContain(timed[1]);
-    expect.soft(text, "the amber card must name the scanner").toContain(`Checked in at ${timed[1]} by ${who}`);
-    return;
   }
-  expect.soft(text, "the amber card must say when and by whom").toContain(`Already checked in by ${who}`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -214,21 +230,23 @@ test("scan then rescan at production latency: the rescan is amber, and the ticke
   await slowCheckins(page, PROD_LATENCY_MS);
 
   await typeCode(page, door.code);
-  await expect(verdict(page)).toContainText("Let them in", { timeout: 10_000 });
+  await expect(verdict(page)).toContainText("Admit", { timeout: 10_000 });
+  await expect(verdictTone(page)).toHaveAttribute("data-tone", "admit");
   await waitForVerdictToClear(page);
 
   await typeCode(page, door.code);
-  // The bug: this read "Let them in" a second time.
+  // The bug: this read green a second time.
   await expect(verdict(page)).toBeVisible({ timeout: 10_000 });
-  const second = (await verdict(page).innerText()).trim();
-  expect.soft(second, "a rescan must never be green").not.toContain("Let them in");
-  expect.soft(second).toContain("Already checked in");
+  await expect(verdictTone(page), "a rescan must be amber").toHaveAttribute("data-tone", "repeat");
+  const second = await verdictText(page);
+  expect.soft(second, "a rescan must never be green").not.toMatch(/^Admit|Saved on this phone/);
+  expect.soft(second).toContain("Already in");
 
   // Header: never "waiting to sync" while online and the server is answering. Checked BEFORE the
   // database poll on purpose — the client's 30 s backstop drain eventually clears the queue, so
   // asserting this after waiting on the database would pass over exactly the state QA saw.
   await expect(syncLine(page), "an online scanner must not sit on unsynced scans").toHaveText(
-    /^Online · all synced/,
+    /^Synced$/,
     { timeout: 10_000 }
   );
 
@@ -256,15 +274,17 @@ test("scan then rescan with no added latency: amber, naming the time and the sca
   await signInAtDoor(page, door);
 
   await typeCode(page, door.code);
-  await expect(verdict(page)).toContainText("Let them in", { timeout: 10_000 });
+  await expect(verdict(page)).toContainText("Admit", { timeout: 10_000 });
+  await expect(verdictTone(page)).toHaveAttribute("data-tone", "admit");
   const firstAt = await waitForCheckin(door.ticketId, 15_000);
   await waitForVerdictToClear(page);
 
   await typeCode(page, door.code);
   await expect(verdict(page)).toBeVisible({ timeout: 10_000 });
-  const amber = (await verdict(page).innerText()).trim();
-  expect.soft(amber, "a rescan must never be green").not.toContain("Let them in");
-  expect.soft(amber).toContain("Already checked in");
+  await expect(verdictTone(page), "a rescan must be amber").toHaveAttribute("data-tone", "repeat");
+  const amber = await verdictText(page);
+  expect.soft(amber, "a rescan must never be green").not.toMatch(/^Admit|Saved on this phone/);
+  expect.soft(amber).toContain("Already in");
   assertAttribution(amber, LABEL, firstAt);
 
   const row = await ticketRow(door.ticketId);
@@ -284,11 +304,9 @@ test("an unknown code is refused, never green, and changes nothing", async ({ pa
   const FAKE = "EF-ZZZZZZ-01";
   await typeCode(page, FAKE);
   await expect(verdict(page)).toBeVisible({ timeout: 10_000 });
-  const text = (await verdict(page).innerText()).trim();
-  expect(text, "an unknown code must never read green").not.toContain("Let them in");
-  expect(text, "a refusal must be a refusal, with a reason").toMatch(
-    /Do not admit|Not on (this device's|the) list/
-  );
+  await expect(verdictTone(page), "an unknown code must never read green").toHaveAttribute("data-tone", "refuse");
+  const text = await verdictText(page);
+  expect(text, "a refusal must be a refusal, with a reason").toMatch(/Do not admit|Not on this list/);
 
   expect(await db().ticket.count({ where: { code: FAKE } }), "no ticket may exist for a fake code").toBe(0);
   const row = await ticketRow(door.ticketId);
@@ -315,25 +333,27 @@ test("offline: green-but-unsynced, a rescan is amber, and reconnecting flushes w
   await expect(syncLine(page)).toHaveText(/^Offline/, { timeout: 10_000 });
 
   await typeCode(page, door.code);
-  await expect(verdict(page)).toContainText("Let them in", { timeout: 10_000 });
+  await expect(verdict(page)).toContainText("Admit", { timeout: 10_000 });
+  await expect(verdictTone(page)).toHaveAttribute("data-tone", "admit");
   await expect(verdict(page)).toContainText("Saved on this phone · not yet synced");
-  await expect(syncLine(page)).toHaveText(/^Offline · 1 waiting to sync/, { timeout: 10_000 });
+  await expect(syncLine(page)).toHaveText(/^Offline · 1 waiting$/, { timeout: 10_000 });
   await waitForVerdictToClear(page);
 
   // Same person, still no signal: this phone's own record is the only evidence, and it is enough.
   await typeCode(page, door.code);
   await expect(verdict(page)).toBeVisible({ timeout: 10_000 });
-  const amber = (await verdict(page).innerText()).trim();
-  expect.soft(amber, "an offline rescan must never be green").not.toContain("Let them in");
-  expect.soft(amber).toContain("Already checked in");
+  await expect(verdictTone(page), "a rescan must be amber").toHaveAttribute("data-tone", "repeat");
+  const amber = await verdictText(page);
+  expect.soft(amber, "an offline rescan must never be green").not.toMatch(/^Admit|Saved on this phone/);
+  expect.soft(amber).toContain("Already in");
   expect(await ticketRow(door.ticketId).then((r) => r.checkedInAt), "nothing reached the server offline").toBeNull();
   await expect(syncLine(page), "the rescan must not queue a second entry").toHaveText(
-    /^Offline · 1 waiting to sync/
+    /^Offline · 1 waiting$/
   );
 
   await context.setOffline(false);
   // No click: the reconnect itself must drain the queue.
-  await expect(syncLine(page)).toHaveText(/^Online · all synced/, { timeout: 15_000 });
+  await expect(syncLine(page)).toHaveText(/^Synced$/, { timeout: 15_000 });
   const row = await ticketRow(door.ticketId);
   expect(row.checkedInAt, "the flushed check-in must reach the database").not.toBeNull();
   expect(row.checkInSource).toBe(`pin:${LABEL}`);
@@ -359,7 +379,7 @@ test("a sync failure is shown with a Sync now button, and Sync now recovers", as
 
   await typeCode(page, door.code);
   await expect(verdict(page)).toBeVisible({ timeout: 10_000 });
-  await expect(syncLine(page)).toHaveText(/^Online · 1 waiting to sync/, { timeout: 10_000 });
+  await expect(syncLine(page)).toHaveText(/^1 waiting$/, { timeout: 10_000 });
 
   // "Online · 1 waiting to sync" alone is what QA stared at with no idea anything was wrong.
   const syncError = page.getByTestId("sync-error");
@@ -371,7 +391,7 @@ test("a sync failure is shown with a Sync now button, and Sync now recovers", as
 
   await page.unroute(failing);
   await syncNow.click();
-  await expect(syncLine(page)).toHaveText(/^Online · all synced/, { timeout: 15_000 });
+  await expect(syncLine(page)).toHaveText(/^Synced$/, { timeout: 15_000 });
   await expect(syncError).toBeHidden();
   const row = await ticketRow(door.ticketId);
   expect(row.checkedInAt).not.toBeNull();

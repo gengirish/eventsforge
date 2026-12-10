@@ -3,7 +3,7 @@
 **For the beta testing team.** You do not need to know the codebase. You do need to read §1,
 because two of the rules there protect real money.
 
-- **Live site:** https://eventsforge.intelliforge.tech
+- **Live site:** https://www.eventsforge.app
 - **Round:** Beta 1
 - **Report bugs to:** gen.girish@gmail.com
 

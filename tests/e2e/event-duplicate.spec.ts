@@ -8,10 +8,10 @@ import { db, disconnect, hasDatabase, identity, purge, seedAdmin, seedOrg, seedT
  * What only this layer can decide:
  *
  *   - **The prefill is wall-clock arithmetic in the event's own zone.** The London fixture starts
- *     on 21 March 2027 at 09:30 GMT; a week later is 28 March, the morning the UK clocks go
- *     forward. A prefill done on instants instead of calendar days lands on 10:30 local, and the
- *     copy that saves from it starts an hour late. Both the dialog value and the stored instant
- *     are asserted.
+ *     at 09:30 GMT exactly one week before the next UK spring clock change (the last Sunday of
+ *     March, 01:00 UTC), so a week later is the morning the clocks go forward. A prefill done on
+ *     instants instead of calendar days lands on 10:30 local, and the copy that saves from it
+ *     starts an hour late. Both the dialog value and the stored instant are asserted.
  *   - **What the copy does NOT carry.** Orders, sold/held counters, the door PIN, the join link
  *     and the holder-only group link are all asserted absent on the stored row, not just on the
  *     screen — a copied PIN hash is invisible in the UI and lets last run's volunteers scan this
@@ -37,10 +37,64 @@ let tierAId = "";
 let tierBId = "";
 
 const SOURCE_TITLE = `Weekly Trek ${TAG}`;
-// 09:30 IST on Sun 10 Jan 2027.
-const SOURCE_STARTS = new Date("2027-01-10T04:00:00.000Z");
-// 09:30 GMT on Sun 21 Mar 2027. +7 days is Sun 28 Mar, the day BST starts at 01:00 UTC.
-const LONDON_STARTS = new Date("2027-03-21T09:30:00.000Z");
+
+/*
+ * Every date here is computed from the clock, never written as a literal.
+ *
+ * The duplicate route refuses a copy that starts in the past (`START_IN_PAST_MESSAGE`), and the
+ * dialog prefills source + 7 days. Literal dates therefore turn this whole file red the week they
+ * pass — it used to hardcode January and March 2027. What must stay fixed is the *shape*: a source
+ * comfortably in the future, and a London source exactly one week before a UK clock change.
+ */
+const DAY_MS = 86_400_000;
+
+/** `YYYY-MM-DD` of an instant's UTC calendar day. Only used on instants built with `Date.UTC`. */
+function utcDate(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** The calendar date `days` from now in Asia/Kolkata, as `[year, monthIndex, day]`. */
+function istDayFromNow(days: number): [number, number, number] {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(Date.now() + days * DAY_MS));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)!.value);
+  return [get("year"), get("month") - 1, get("day")];
+}
+
+/** UK summer time starts at 01:00 UTC on the last Sunday of March. */
+function ukDstStart(year: number): Date {
+  const lastOfMarch = new Date(Date.UTC(year, 2, 31, 1, 0));
+  return new Date(lastOfMarch.getTime() - lastOfMarch.getUTCDay() * DAY_MS);
+}
+
+// 09:30 IST (04:00 UTC) on a day about two months out. IST has no DST, so +7 days is exactly
+// 7 × 24h and the copy keeps 09:30.
+const [srcY, srcM, srcD] = istDayFromNow(60);
+const SOURCE_STARTS = new Date(Date.UTC(srcY, srcM, srcD, 4, 0));
+/** What the dialog prefills: the source's IST calendar date plus seven days. */
+const SOURCE_COPY_DATE = utcDate(new Date(Date.UTC(srcY, srcM, srcD + 7)));
+const SOURCE_COPY_STARTS_ISO = new Date(SOURCE_STARTS.getTime() + 7 * DAY_MS).toISOString();
+/** A start for API-driven copies that is safely in the future whenever this runs. */
+const FUTURE_COPY_STARTS_ISO = new Date(SOURCE_STARTS.getTime() + 14 * DAY_MS).toISOString();
+
+// The first UK spring clock change whose preceding Sunday is still comfortably ahead of now.
+let dstYear = new Date().getUTCFullYear();
+while (ukDstStart(dstYear).getTime() - 7 * DAY_MS < Date.now() + 2 * DAY_MS) dstYear += 1;
+const UK_DST_START = ukDstStart(dstYear);
+// 09:30 GMT (= 09:30 UTC) on the Sunday exactly one week before the clocks go forward.
+const LONDON_STARTS = new Date(
+  Date.UTC(dstYear, 2, UK_DST_START.getUTCDate() - 7, 9, 30)
+);
+/** +7 calendar days: the very Sunday BST starts. */
+const LONDON_COPY_DATE = utcDate(UK_DST_START);
+/** 09:30 BST on that Sunday is 08:30 UTC. 09:30 UTC would read 10:30 on the wall clock. */
+const LONDON_COPY_STARTS_ISO = new Date(
+  Date.UTC(dstYear, 2, UK_DST_START.getUTCDate(), 8, 30)
+).toISOString();
 
 /**
  * A label matched from its start. A required field's label also carries an aria-hidden "*" and a
@@ -112,9 +166,9 @@ test.beforeAll(async ({ baseURL }) => {
         status: "DRAFT",
         tiers: [{ name: "GA", pricePaise: 0, quantityTotal: 10 }],
       },
-      // The two live rails. Only GATEWAY is rewritten on copy (retired 2026-12-04); a copy that
-      // forced *every* rail to UPI_VPA would pass the UPI case, so the Connect case is the one
-      // that can tell "rewrite the retired rail" from "always UPI".
+      // The other two rails. A copy keeps its source's rail whichever it is; a copy that forced
+      // *every* rail to UPI_VPA would pass the UPI case, so the Connect and GATEWAY cases are
+      // the ones that can tell "keep the rail" from "always UPI".
       {
         slug: "upi",
         title: `Upi Draft ${TAG}`,
@@ -249,8 +303,8 @@ test("the dialog opens with every control labelled and the date a week on, same 
   for (const label of ["New start date", "Start time", "Title"]) {
     await expect(dialog.getByLabel(labelled(label))).toBeVisible();
   }
-  // 09:30 IST on 10 Jan → 17 Jan, still 09:30.
-  await expect(dialog.getByLabel(labelled("New start date"))).toHaveValue("2027-01-17");
+  // 09:30 IST on the source day → seven calendar days later, still 09:30.
+  await expect(dialog.getByLabel(labelled("New start date"))).toHaveValue(SOURCE_COPY_DATE);
   await expect(dialog.getByLabel(labelled("Start time"))).toHaveValue("09:30");
   await expect(dialog.getByLabel(labelled("Title"))).toHaveValue(SOURCE_TITLE);
 });
@@ -258,7 +312,7 @@ test("the dialog opens with every control labelled and the date a week on, same 
 test("a London event keeps 09:30 local across the spring clock change, in the prefill and in the copy", async ({ page }) => {
   const dialog = await openDialog(page, londonId);
 
-  await expect(dialog.getByLabel(labelled("New start date"))).toHaveValue("2027-03-28");
+  await expect(dialog.getByLabel(labelled("New start date"))).toHaveValue(LONDON_COPY_DATE);
   await expect(dialog.getByLabel(labelled("Start time"))).toHaveValue("09:30");
   await expect(dialog.getByText("Local time in Europe/London.")).toBeVisible();
 
@@ -273,8 +327,12 @@ test("a London event keeps 09:30 local across the spring clock change, in the pr
     where: { orgId, title },
     select: { startsAt: true, endsAt: true, timezone: true, status: true },
   });
-  // 09:30 BST on 28 Mar 2027 is 08:30 UTC. 09:30 UTC would be 10:30 on the wall clock.
-  expect(copy.startsAt.toISOString()).toBe("2027-03-28T08:30:00.000Z");
+  // 09:30 BST on the day the clocks go forward is 08:30 UTC. 09:30 UTC would be 10:30 on the
+  // wall clock.
+  expect(copy.startsAt.toISOString()).toBe(LONDON_COPY_STARTS_ISO);
+  // The fixture really does straddle the change: a week on the calendar, an hour short of a
+  // week on the clock. If this ever fails the fixture, not the product, has drifted.
+  expect(copy.startsAt.getTime() - LONDON_STARTS.getTime()).toBe(7 * DAY_MS - 3_600_000);
   // The source's three-hour duration is kept.
   expect(copy.endsAt.getTime() - copy.startsAt.getTime()).toBe(3 * 3_600_000);
   expect(copy.timezone).toBe("Europe/London");
@@ -325,13 +383,12 @@ test("submitting copies configuration into a DRAFT and none of the history", asy
   expect(copy.publishedAt).toBeNull();
   // Default title: unchanged in the dialog, so the server keeps the source's.
   expect(copy.title).toBe(SOURCE_TITLE);
-  expect(copy.startsAt.toISOString()).toBe("2027-01-17T04:00:00.000Z");
+  expect(copy.startsAt.toISOString()).toBe(SOURCE_COPY_STARTS_ISO);
   expect(copy.slug).not.toBe(`${TAG}-src`);
 
-  // The source sells on the retired gateway (a straggler); a copy is a NEW event, and no new
-  // event may land on GATEWAY (`GATEWAY_RETIRED`, 2026-12-04). It lands on Direct UPI — as a
-  // DRAFT, so publishing it still has to clear the collection-VPA check.
-  expect(copy.paymentMode).toBe("UPI_VPA");
+  // The source sells on the IntelliForge gateway. GATEWAY is a live choice again (2026-12-06),
+  // so the copy keeps the rail — as a DRAFT, so publishing it is still a deliberate step.
+  expect(copy.paymentMode).toBe("GATEWAY");
 
   // Tiers: same configuration, counters from zero.
   expect(copy.ticketTypes.map((t) => [t.name, t.pricePaise, t.quantityTotal])).toEqual([
@@ -378,7 +435,7 @@ test("submitting copies configuration into a DRAFT and none of the history", asy
     include: { promoCodes: true, ticketTypes: true },
   });
   expect(source.status).toBe("PUBLISHED");
-  // Duplicating must not migrate the straggler itself — it keeps selling where it was.
+  // Duplicating must not touch the source — it keeps selling where it was.
   expect(source.paymentMode).toBe("GATEWAY");
   expect(source.promoCodes[0].active).toBe(true);
   expect(source.ticketTypes.find((t) => t.id === tierAId)!.quantitySold).toBe(3);
@@ -439,7 +496,7 @@ test("a copy keeps a live rail: UPI_VPA stays UPI_VPA, RAZORPAY_CONNECT stays RA
     const title = `Rail copy ${rail} ${TAG}`;
     const res = await request.post(`/api/events/${sourceEventId}/duplicate`, {
       headers: identity(ownerId),
-      data: { startsAt: "2027-02-01T04:00:00.000Z", title },
+      data: { startsAt: FUTURE_COPY_STARTS_ISO, title },
     });
     expect(res.status(), await res.text()).toBe(201);
 
@@ -458,7 +515,7 @@ test("a copy keeps a live rail: UPI_VPA stays UPI_VPA, RAZORPAY_CONNECT stays RA
 // ─────────────────────────────────────────────────────────────────────────────
 
 test("the duplicate route: SCANNER 403, another org's event 404, nobody 401", async ({ request }) => {
-  const body = { data: { startsAt: "2027-02-01T04:00:00.000Z" } };
+  const body = { data: { startsAt: FUTURE_COPY_STARTS_ISO } };
   const before = await db().event.count({ where: { slug: { startsWith: TAG } } });
 
   const asScanner = await request.post(`/api/events/${sourceId}/duplicate`, {

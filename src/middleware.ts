@@ -35,6 +35,7 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
  */
 const isProtectedRoute = createRouteMatcher([
   "/dashboard(.*)",
+  "/admin(.*)",
   "/api/org(.*)",
   "/api/events(.*)",
   "/api/orders(.*)",
@@ -46,6 +47,8 @@ const isProtectedRoute = createRouteMatcher([
  * Public and self-verifying. Listed for documentation and to make the boundary greppable —
  * these paths never reach `isProtectedRoute`:
  *   /api/webhooks/*          — Razorpay HMAC against RAZORPAY_WEBHOOK_SECRET
+ *   /api/webhooks/omnly/*    — ?token= against OMNLY_WEBHOOK_TOKEN, constant-time (Omnly does
+ *                              not sign its callbacks); see webhooks/omnly/_receive.ts
  *   /api/checkout/*          — public + rateLimitAsync()
  *   /api/cron/*              — Authorization: Bearer ${CRON_SECRET}
  *   /api/admin/*             — ADMIN_SECRET

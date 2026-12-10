@@ -1,4 +1,4 @@
-{/* Sources: src/components/dashboard/scanner-pin-card.tsx, src/components/dashboard/scanner-link.tsx, src/app/dashboard/scan/page.tsx, src/components/dashboard/scanner-event-list.tsx, src/app/api/events/[id]/scanner-pin/route.ts, src/app/api/scan/[eventId]/auth/route.ts */}
+{/* Sources: src/components/dashboard/scanner-pin-card.tsx, src/components/dashboard/scanner-link.tsx, src/app/dashboard/scan/page.tsx, src/components/dashboard/scanner-event-list.tsx, src/lib/event-display-status.ts, src/app/api/events/[id]/scanner-pin/route.ts, src/app/api/scan/[eventId]/auth/route.ts */}
 
 Door staff do not get EventsForge accounts. They open the scanner with two things: your event's
 id, and a PIN you set.
@@ -30,6 +30,7 @@ open on their phone.
 
 Live and upcoming events are listed first, then finished ones — a PIN keeps working after the
 last guest leaves, because the scanner is keyed on the event id and not on the event's status.
+Finished events do not carry the orange "No PIN set" warning, since nobody is about to open them.
 
 ## Replacing and clearing
 

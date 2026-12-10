@@ -11,6 +11,11 @@
 //   - Order_connect_account      (razorpay_connect) rejects a connected Razorpay order with no account
 //   - RazorpayConnection_*       (razorpay_connect) reject a live row without tokens, a bad mode or
 //                                issue, a half-written issue, and one account live on two orgs
+//   - NotificationLog_* / NotificationPreference_whatsapp_consent_dated / Order_whatsapp_consent_dated /
+//     Organization_notification_phone_e164
+//                                (whatsapp_omnly_outbox) reject an unschedulable outbox row, an
+//                                undated WhatsApp consent and a non-E.164 alert number; one
+//                                idempotencyKey cannot be queued twice
 //   - every DateTime column      (migration 0004) is timestamptz, not zoneless timestamp
 //   - the indexes the two crons' query paths depend on still exist
 //
@@ -462,6 +467,71 @@ try {
   check("RazorpayConnection_live_account is UNIQUE and partial on revokedAt IS NULL",
     /UNIQUE/.test(liveDef) && /WHERE \("revokedAt" IS NULL\)/.test(liveDef), liveDef || "MISSING");
 
+  // 10c. WhatsApp outbox (whatsapp_omnly_outbox). Each CHECK guards a state the dispatcher or the
+  //      consent record cannot recover from on its own.
+  const outboxChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('NotificationLog_queued_is_scheduled', 'NotificationLog_attempts_nonnegative',
+                      'NotificationPreference_whatsapp_consent_dated',
+                      'Organization_notification_phone_e164', 'Order_whatsapp_consent_dated')`;
+  check("the five WhatsApp outbox CHECKs exist", outboxChecks.length === 5,
+    `${outboxChecks.length}/5 present: ${outboxChecks.map((r) => r.conname).join(", ") || "none"}`);
+
+  const outboxRefusals = [
+    ["a QUEUED notification with no scheduledFor is rejected", "NotificationLog_queued_is_scheduled",
+      () => prisma.$executeRaw`
+        INSERT INTO "NotificationLog" (id, "orgId", channel, type, status)
+        VALUES (${`${tag}-nl1`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'QUEUED')`],
+    ["negative attempts is rejected", "NotificationLog_attempts_nonnegative",
+      () => prisma.$executeRaw`
+        INSERT INTO "NotificationLog" (id, "orgId", channel, type, status, attempts)
+        VALUES (${`${tag}-nl2`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'FAILED', -1)`],
+    ["WhatsApp consent with no timestamp is rejected", "NotificationPreference_whatsapp_consent_dated",
+      () => prisma.$executeRaw`
+        INSERT INTO "NotificationPreference" (id, phone, "whatsappOptIn", "updatedAt")
+        VALUES (${`${tag}-np1`}, ${"+919000000001"}, true, now())`],
+    ["a non-E.164 organizer notification phone is rejected", "Organization_notification_phone_e164",
+      () => prisma.$executeRaw`
+        UPDATE "Organization" SET "notificationPhone" = ${"9876543210"} WHERE id = ${org.id}`],
+    ["a booking's WhatsApp consent with no timestamp is rejected", "Order_whatsapp_consent_dated",
+      () => prisma.$executeRaw`
+        UPDATE "Order" SET "whatsappOptIn" = true, "whatsappOptInAt" = NULL
+        WHERE id = (SELECT id FROM "Order" WHERE "orgId" = ${org.id} LIMIT 1)`],
+  ];
+  for (const [name, constraint, run] of outboxRefusals) {
+    try {
+      await run();
+      check(name, false, "write succeeded — constraint is NOT enforcing");
+    } catch (e) {
+      check(name, new RegExp(constraint).test(e.message), errDetail(e));
+    }
+  }
+
+  await prisma.$executeRaw`
+    INSERT INTO "NotificationLog" (id, "orgId", channel, type, status, "scheduledFor", "idempotencyKey")
+    VALUES (${`${tag}-nl3`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'QUEUED', now(), ${`${tag}-key`})`;
+  check("a QUEUED notification with scheduledFor is allowed", true, "outbox row accepted");
+  try {
+    await prisma.$executeRaw`
+      INSERT INTO "NotificationLog" (id, "orgId", channel, type, status, "scheduledFor", "idempotencyKey")
+      VALUES (${`${tag}-nl4`}, ${org.id}, 'WHATSAPP', 'TICKET_ISSUED', 'QUEUED', now(), ${`${tag}-key`})`;
+    check("a duplicate idempotencyKey is rejected", false, "INSERT succeeded — a replay would send twice");
+  } catch (e) {
+    check("a duplicate idempotencyKey is rejected", uniqueViolationOn(e, "idempotencyKey"), errDetail(e));
+  }
+  await prisma.$executeRaw`
+    INSERT INTO "NotificationPreference" (id, phone, "whatsappOptIn", "whatsappOptInAt", "updatedAt")
+    VALUES (${`${tag}-np2`}, ${"+919000000002"}, true, now(), now())`;
+  check("dated WhatsApp consent is allowed", true, "consent row accepted");
+  await prisma.$executeRaw`
+    UPDATE "NotificationPreference" SET "whatsappOptIn" = false, "whatsappOptOutAt" = now()
+    WHERE id = ${`${tag}-np2`}`;
+  check("opting out keeps the original consent timestamp", true, "opt-out accepted");
+  await prisma.$executeRaw`DELETE FROM "NotificationPreference" WHERE id = ${`${tag}-np2`}`;
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "notificationPhone" = ${"+919876543210"} WHERE id = ${org.id}`;
+  check("an E.164 organizer notification phone is allowed", true, "E.164 accepted");
+
   // 11. the indexes the crons actually query on. Adding an index is cheap; discovering a
   //     missing one from a sequential scan on a 500k-row table at 3am is not.
   const wanted = [
@@ -474,12 +544,139 @@ try {
     ["Order_razorpayOrderId_key", "both Razorpay webhooks find the order by razorpayOrderId"],
     ["RazorpayConnection_accountId_idx", "the partner revoke webhook names an account"],
     ["RazorpayConnection_live_account", "one Razorpay account live on one org (D5)"],
+    ["NotificationLog_status_scheduledFor_idx", "the WhatsApp dispatcher's claim"],
+    ["NotificationLog_providerMessageId_idx", "delivery receipts find a send by Log ID"],
+    ["NotificationLog_idempotencyKey_key", "one notification per idempotency key"],
   ];
   const rows = await prisma.$queryRaw`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()`;
   const have = new Set(rows.map((r) => r.indexname));
   for (const [name, why] of wanted) {
     check(`index ${name} exists`, have.has(name), why);
   }
+
+  // ── Platform fee settings (migration 20261207120000_platform_fee_settings) ───────────
+  //
+  // The GATEWAY take rate: one platform row, plus a nullable per-org override. Only the operator
+  // writes either (POST /api/admin/fees), and these CHECKs are what stop a hand-written UPDATE
+  // or a later route from leaving a half-inherited rate or a 300% fee behind.
+  const feeChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('PlatformSetting_singleton', 'PlatformSetting_fee_bounds',
+                      'Organization_fee_override_complete', 'Organization_fee_override_bounds')`;
+  check("platform fee CHECKs exist", feeChecks.length === 4, `${feeChecks.length}/4 found`);
+
+  const platformRows = await prisma.$queryRaw`SELECT id FROM "PlatformSetting"`;
+  check("PlatformSetting holds exactly the 'default' row",
+    platformRows.length === 1 && platformRows[0].id === "default",
+    JSON.stringify(platformRows));
+  try {
+    await prisma.$executeRaw`
+      INSERT INTO "PlatformSetting" (id, "gatewayFeeBps", "gatewayFeeFlatPaise", "updatedAt")
+      VALUES (${`${tag}-second`}, 0, 0, now())`;
+    check("a second PlatformSetting row is rejected", false, "INSERT succeeded");
+  } catch (e) {
+    check("a second PlatformSetting row is rejected", /PlatformSetting_singleton/.test(e.message), errDetail(e));
+  }
+
+  const feeOrg = await prisma.organization.create({ data: { name: `${tag}-fee`, slug: `${tag}-fee` } });
+  check("a new org inherits the platform rate (NULL override)",
+    feeOrg.platformFeeBps === null && feeOrg.platformFeeFlatPaise === null,
+    `${feeOrg.platformFeeBps}/${feeOrg.platformFeeFlatPaise}`);
+  for (const [label, bps, flat, name] of [
+    ["half-set override (bps only) is rejected", 100, null, "Organization_fee_override_complete"],
+    ["half-set override (flat only) is rejected", null, 100, "Organization_fee_override_complete"],
+    ["override over 25% is rejected", 2501, 0, "Organization_fee_override_bounds"],
+    ["override over Rs 100 per ticket is rejected", 0, 10001, "Organization_fee_override_bounds"],
+  ]) {
+    try {
+      await prisma.$executeRaw`
+        UPDATE "Organization" SET "platformFeeBps" = ${bps}, "platformFeeFlatPaise" = ${flat}
+        WHERE id = ${feeOrg.id}`;
+      check(label, false, "UPDATE succeeded");
+    } catch (e) {
+      check(label, new RegExp(name).test(e.message), errDetail(e));
+    }
+  }
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "platformFeeBps" = 0, "platformFeeFlatPaise" = 0 WHERE id = ${feeOrg.id}`;
+  check("a complete zero override is allowed", true, "0/0 accepted");
+
+  // ── GST (migration 20261212120000_platform_gst) ───────────────────────────────────────
+  //
+  // Platform GST rates seeded at 0 (shipping GST moved no price), independent nullable per-org
+  // overrides, all bounded 0..4000 bps, and order GST columns that can never go negative.
+  const gstChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('PlatformSetting_gst_bounds', 'Organization_gst_override_bounds', 'Order_gst_nonnegative')`;
+  check("GST CHECKs exist", gstChecks.length === 3, `${gstChecks.length}/3 found`);
+  check("a new org inherits both GST rates (NULL overrides)",
+    feeOrg.ticketGstBps === null && feeOrg.feeGstBps === null,
+    `${feeOrg.ticketGstBps}/${feeOrg.feeGstBps}`);
+  try {
+    await prisma.$executeRaw`UPDATE "PlatformSetting" SET "ticketGstBps" = 4001 WHERE id = 'default'`;
+    check("a platform GST rate over 40% is rejected", false, "UPDATE succeeded");
+  } catch (e) {
+    check("a platform GST rate over 40% is rejected", /PlatformSetting_gst_bounds/.test(e.message), errDetail(e));
+  }
+  try {
+    await prisma.$executeRaw`UPDATE "Organization" SET "feeGstBps" = -1 WHERE id = ${feeOrg.id}`;
+    check("a negative org GST override is rejected", false, "UPDATE succeeded");
+  } catch (e) {
+    check("a negative org GST override is rejected", /Organization_gst_override_bounds/.test(e.message), errDetail(e));
+  }
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "ticketGstBps" = 0, "feeGstBps" = NULL WHERE id = ${feeOrg.id}`;
+  check("one GST override set and the other inherited is allowed", true, "0/NULL accepted");
+
+  // ── Plan-limit overrides (migration 20261209120000_org_plan_overrides) ────────────────
+  //
+  // resolveOrgLimits() validates the shape with Zod and ignores anything that does not parse;
+  // this CHECK only guarantees the column is an object, so a scalar or array written by hand can
+  // never be read as "no overrides" without anyone noticing.
+  check("a new org has no plan overrides", feeOrg.planOverrides === null,
+    JSON.stringify(feeOrg.planOverrides));
+  for (const [label, json] of [
+    ["a scalar planOverrides is rejected", "500"],
+    ["an array planOverrides is rejected", "[1]"],
+  ]) {
+    try {
+      await prisma.$executeRaw`
+        UPDATE "Organization" SET "planOverrides" = ${json}::jsonb WHERE id = ${feeOrg.id}`;
+      check(label, false, "UPDATE succeeded");
+    } catch (e) {
+      check(label, /Organization_plan_overrides_object/.test(e.message), errDetail(e));
+    }
+  }
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "planOverrides" = '{"maxSeatsPerEvent":500}'::jsonb WHERE id = ${feeOrg.id}`;
+  check("an object planOverrides is allowed", true, "accepted");
+
+  // ── Operator change log (migration 20261210120000_operator_actions) ─────────────────
+  //
+  // A Clerk actor always names the user and the shared secret never claims to be anyone, and the
+  // log survives the deletion of the org it describes (SET NULL, slug snapshot).
+  for (const [label, kind, actorId] of [
+    ["a CLERK operator action with no actorId is rejected", "CLERK", null],
+    ["an ADMIN_SECRET operator action with an actorId is rejected", "ADMIN_SECRET", "user_x"],
+  ]) {
+    try {
+      await prisma.$executeRaw`
+        INSERT INTO "OperatorAction" ("id", "kind", "actorKind", "actorId", "orgSlug")
+        VALUES (${`verify-${kind}`}, 'PLAN_SET', ${kind}::"OperatorActorKind", ${actorId}, 'verify')`;
+      check(label, false, "INSERT succeeded");
+    } catch (e) {
+      check(label, /OperatorAction_actor_complete/.test(e.message), errDetail(e));
+    }
+  }
+  const logRow = await prisma.operatorAction.create({
+    data: { kind: "PLAN_SET", actorKind: "ADMIN_SECRET", orgId: feeOrg.id, orgSlug: "verify-log" },
+    select: { id: true },
+  });
+  await prisma.organization.delete({ where: { id: feeOrg.id } });
+  const orphaned = await prisma.operatorAction.findUnique({ where: { id: logRow.id } });
+  check("deleting an org keeps its operator history, unlinked", orphaned !== null && orphaned.orgId === null,
+    JSON.stringify(orphaned));
+  await prisma.operatorAction.delete({ where: { id: logRow.id } });
 
   // ── Timestamps (migration 0004) ──────────────────────────────────────────────────────
   //
@@ -567,6 +764,9 @@ try {
   const orphanConnections = await prisma.razorpayConnection.count({ where: { orgId: org.id } });
   check("deleting an org cascades its Razorpay connection", orphanConnections === 0,
     `connections left: ${orphanConnections} (an orphaned OAuth credential)`);
+  const orphanNotifications = await prisma.notificationLog.count({ where: { orgId: org.id } });
+  check("deleting an org cascades its notification outbox", orphanNotifications === 0,
+    `notifications left: ${orphanNotifications} (attendee phone numbers outliving their organizer)`);
 } finally {
   // startsWith, not equals: the UTR org-scoping check creates a second organization at
   // `${tag}-b`, and an exact-match cleanup would leave it behind on every run.

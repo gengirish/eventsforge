@@ -9,34 +9,31 @@ import { Button } from "@/components/ui/button";
 import type { OrderWhatsappDto } from "@/app/api/_dto";
 
 /**
- * Send-to-WhatsApp for one order — `POST /api/orders/[id]/whatsapp`, mirroring
- * `ResendButton`'s posture exactly:
+ * "Resend ticket on WhatsApp" for one booking — `POST /api/orders/[id]/whatsapp`, which since the
+ * Omnly work queues a fresh booking-confirmed message per ticket the buyer still holds.
  *
- *   1. No confirmation dialog. The cost of a misclick is bounded (someone gets a second copy
- *      of their own ticket link) and a modal on every legitimate send would make the screen
- *      worse at the one job it has.
- *   2. **The toast names the numbers the server actually sent to (`toPhones`), never
- *      re-derived.** CLAUDE.md is explicit that a panel naming a recipient the send skipped is
- *      worse than no panel — the organizer chasing "she never got it" checks the wrong phone.
- *      This component has nothing to derive from anyway: which number is WhatsApp-reachable,
- *      and which ticket's number that even is once a ticket has changed hands, is decided
- *      server-side, the same as `groupByCurrentHolder()` already decides for email.
+ * Same posture as `ResendButton`:
+ *   1. No confirmation dialog. A misclick costs the buyer a second copy of their own ticket, and
+ *      the server allows one resend per booking per 10 minutes regardless.
+ *   2. **The toast names the number the server queued to (`toPhone`), never a number derived
+ *      here.** A panel naming a recipient the send skipped is worse than no panel.
+ *   3. **"Queued", not "sent".** Queued is all this request knows; the badge beside the button
+ *      shows what happened next once the page refreshes, and the delivery receipt moves it on.
  *
- * `POST /api/orders/[id]/whatsapp`'s own doc comment is explicit that an empty `toPhones` is a
- * normal outcome, not a failure — nobody on the order may be WhatsApp-reachable (no opt-in, no
- * number on file, or the hub itself unconfigured) and that is still a 2xx. This button matches:
- * an empty list gets a neutral toast, never a red error one, for exactly that reason.
+ * Refusals (no consent on this booking, resent less than 10 minutes ago, WhatsApp switched off)
+ * arrive as the server's own sentence and are shown verbatim.
  */
 export function WhatsappButton({
   orderId,
   buyerName,
   size = "sm",
+  label = "WhatsApp",
 }: {
   orderId: string;
-  /** Only used to tell one row's button from the next in its accessible name — never assumed
-   *  to be the number the message actually reaches, which the toast reports separately. */
+  /** Only tells one row's button from the next in its accessible name. */
   buyerName: string;
   size?: "sm" | "default";
+  label?: string;
 }) {
   const router = useRouter();
   const [sending, setSending] = useState(false);
@@ -56,16 +53,14 @@ export function WhatsappButton({
       return;
     }
 
-    // A 2xx with an empty `toPhones` is a real, ordinary outcome (route's own doc comment) —
-    // not styled as an error, but not styled as a success either, since nobody actually
-    // received anything.
-    if (res.data.toPhones.length > 0) {
-      toast.success(`WhatsApp message sent to ${res.data.toPhones.join(", ")}`);
+    if (res.data.queued > 0) {
+      toast.success(
+        `Ticket${res.data.queued === 1 ? "" : "s"} queued on WhatsApp to ${res.data.toPhone}`
+      );
     } else {
-      toast("No WhatsApp-reachable number is on file for this order");
+      // A racing press already queued this resend — nothing new was written, nothing is wrong.
+      toast("Already queued on WhatsApp — check the badge in a moment");
     }
-    // Brings any server-rendered delivery state on the page back in step, the same as
-    // ResendButton / DeliveryPanel do after a ticket-email send.
     router.refresh();
   }
 
@@ -77,14 +72,14 @@ export function WhatsappButton({
       onClick={() => void send()}
       disabled={sending}
       aria-busy={sending}
-      aria-label={`Send the ticket link over WhatsApp for the order bought by ${buyerName}`}
+      aria-label={`Resend the ticket on WhatsApp for the booking by ${buyerName}`}
     >
       {sending ? (
         <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
       ) : (
         <MessageCircle aria-hidden="true" className="size-3.5" />
       )}
-      WhatsApp
+      {label}
     </Button>
   );
 }

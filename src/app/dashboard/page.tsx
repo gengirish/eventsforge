@@ -1,8 +1,15 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
-import { loadDashboard, loadEvents, loadSeatCounts } from "@/components/dashboard/data";
+import {
+  EVENT_LIST_LIMIT,
+  loadDashboard,
+  loadEvents,
+  loadSeatCounts,
+} from "@/components/dashboard/data";
 import { EventTable } from "@/components/dashboard/event-table";
 import { EmptyState, NoAccessPanel, PageHeader, ROLE_LABELS } from "@/components/dashboard/states";
+import { EventViewFilter } from "@/components/dashboard/event-view-filter";
+import { filterAndSortEvents, parseEventView } from "@/lib/event-display-status";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -12,7 +19,9 @@ import { Button } from "@/components/ui/button";
  * rather than an empty table that implies the organization has no events.
  */
 
-export default async function DashboardPage() {
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+export default async function DashboardPage({ searchParams }: Props) {
   const state = await loadDashboard();
   // The layout has already redirected or rendered the bootstrap form; this is belt and braces.
   if (state.kind !== "ready") return null;
@@ -31,11 +40,21 @@ export default async function DashboardPage() {
     loadSeatCounts(state.session),
   ]);
 
+  const raw = (await searchParams).view;
+  const view = parseEventView(Array.isArray(raw) ? raw[0] : raw);
+  const now = new Date();
+  const shown = filterAndSortEvents(events, view, now);
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Events"
-        description={`${events.length} event${events.length === 1 ? "" : "s"} in ${state.org.name}.`}
+        description={
+          // Review L5: the views filter what was loaded, so name the cap rather than imply "all".
+          events.length >= EVENT_LIST_LIMIT
+            ? `Your ${EVENT_LIST_LIMIT} most recent events in ${state.org.name}. Older ones are not shown here.`
+            : `${events.length} event${events.length === 1 ? "" : "s"} in ${state.org.name}.`
+        }
         action={
           events.length > 0 ? (
             // The one accent on this screen. The primary button means "the action that creates
@@ -66,7 +85,17 @@ export default async function DashboardPage() {
           }
         />
       ) : (
-        <EventTable events={events} seats={seats} />
+        <>
+          <EventViewFilter view={view} />
+          {shown.length === 0 ? (
+            <EmptyState
+              title="No events in this view"
+              description="Pick another view above to see the rest of your events."
+            />
+          ) : (
+            <EventTable events={shown} seats={seats} now={now} />
+          )}
+        </>
       )}
     </div>
   );

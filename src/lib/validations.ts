@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_LIVE_EVENTS_OVERRIDE, MAX_SEATS_PER_EVENT_OVERRIDE } from "@/lib/plan-limits";
 import { isValidVpa } from "@/lib/upi";
 import {
   DEFAULT_PHONE_COUNTRY_CODE,
@@ -174,30 +175,13 @@ const optionalUrl = z
 const optionalText = (max: number) => z.string().trim().max(max).optional().nullable();
 
 /**
- * Every rail that can appear in the database. Mirrors `PaymentMode` in prisma/schema.prisma
- * exactly. `GATEWAY` is LEGACY: IntelliForge stopped collecting buyer money into its own Razorpay
- * account on 2026-12-04 and it is retired for every NEW choice, but historical orders and a few
- * still-selling stragglers carry it, so this full enum is for reading/echoing stored values only.
+ * Every rail. Mirrors `PaymentMode` in prisma/schema.prisma exactly.
+ *
+ * `GATEWAY` (IntelliForge's own Razorpay merchant account) was retired for new choices on
+ * 2026-12-04 and **re-opened on 2026-12-06** beside Direct UPI and Razorpay Connect. It is the
+ * only rail that charges a platform fee; the rate is the operator's (src/lib/platform-fees.ts).
  */
 export const paymentModeSchema = z.enum(["UPI_VPA", "GATEWAY", "RAZORPAY_CONNECT"]);
-
-/**
- * Refusal copy and code for the retired rail. Shared by the routes so the dashboard and e2e
- * assert one wording.
- */
-export const GATEWAY_RETIRED_MESSAGE =
-  'The IntelliForge payment gateway is retired. Choose "Direct UPI" or "Your Razorpay account" instead.';
-export const GATEWAY_RETIRED_PUBLISH_MESSAGE =
-  'This event is still on the retired IntelliForge gateway and cannot be published. Choose "Direct UPI" or "Your Razorpay account" as its payment method first.';
-export const GATEWAY_RETIRED_CODE = "GATEWAY_RETIRED";
-
-/*
- * Both input schemas below (`orgUpdateSchema.defaultPaymentMode`, `eventBase.paymentMode`) accept
- * the literal `GATEWAY` on purpose: the schema cannot see the stored value, and an edit form
- * sends its whole field set, so a straggler still on GATEWAY echoes it back unchanged. The ROUTES
- * decide: event create and org default refuse it outright, event PATCH refuses only a switch
- * ONTO it. All answer 409 `GATEWAY_RETIRED`.
- */
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Organization
@@ -232,6 +216,9 @@ export const orgBootstrapSchema = z.object({
 
 export type OrgBootstrapInput = z.infer<typeof orgBootstrapSchema>;
 
+/** `PUT /api/org/slug` -- the org's public `/o/<slug>` address (QA D10). */
+export const orgSlugUpdateSchema = z.object({ slug: slugSchema }).strict();
+
 export const orgUpdateSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
@@ -245,28 +232,22 @@ export const orgUpdateSchema = z
      * stores E.164, exactly like the buyer box at checkout. `""` still clears the column.
      */
     supportPhone: optionalPhoneSchema,
-    feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
     /**
-     * The platform take rate, editable by an OWNER.
-     *
-     * Bounded rather than free: bps is capped at 2500 (25%) and the flat component at ₹100,
-     * because these multiply into every order and a fat-fingered `30000` would otherwise be a
-     * silently-accepted 300% fee. `computeOrderMoney()` does the arithmetic in integer paise
-     * and each order snapshots the rate it was priced at, so a change here never rewrites
-     * history.
+     * The organizer's own WhatsApp number for "new booking" notifications — private, OWNER-only,
+     * and never `supportPhone` (which is public). Indian mobiles only: Omnly is configured for +91,
+     * and refusing here beats a notification that fails on every booking. `""` clears it.
      */
-    platformFeeBps: z
-      .number()
-      .int("Use a whole number of basis points")
-      .min(0, "Cannot be negative")
-      .max(2500, "That is over 25% — enter basis points, where 300 = 3%")
-      .optional(),
-    platformFeeFlatPaise: z
-      .number()
-      .int("Use a whole number of paise")
-      .min(0, "Cannot be negative")
-      .max(10_000, "That is over ₹100 per ticket")
-      .optional(),
+    notificationPhone: optionalPhoneSchema.refine(
+      (value) => value == null || value === "" || /^\+91[6-9]\d{9}$/.test(value),
+      "WhatsApp notifications can only go to an Indian mobile number (+91 followed by 10 digits)"
+    ),
+    /**
+     * The organizer's own WhatsApp switch (`Organization.whatsappEnabled`). OWNER-only like every
+     * field here. Its sibling `whatsappBlocked` is the operator's and is refused by the route,
+     * not silently stripped by this schema — see `WHATSAPP_OPERATOR_ONLY` in `PUT /api/org`.
+     */
+    whatsappEnabled: z.boolean().optional(),
+    feeBearer: z.enum(["BUYER", "ORGANIZER"]).optional(),
     payoutAccountName: optionalText(120),
     payoutAccountLast4: z
       .union([z.string().regex(/^\d{4}$/, "Last 4 digits only"), z.literal("")])
@@ -420,6 +401,11 @@ const eventBase = {
    * column default (true)" on create.
    */
   transfersEnabled: z.boolean().optional(),
+  /**
+   * `Event.hiddenFromPublic` -- unlisted from `/` and the org page, and noindex. Not a sales
+   * gate: `/e/<slug>` still sells. Absent means "leave it alone" / the column default (false).
+   */
+  hiddenFromPublic: z.boolean().optional(),
   /**
    * `Event.attendeeGroupUrl` — ticket holders only, see the schema note. **https only**, unlike
    * `optionalUrl`: this is printed as a button in an email and on a page a holder trusts, and a
@@ -934,6 +920,12 @@ export const checkoutHoldSchema = z.object({
    * that sets this is the only thing that may.
    */
   marketingOptIn: z.boolean().default(false),
+  /**
+   * "Send my tickets and event updates on WhatsApp" — for THIS booking, to `buyer.phone`.
+   * Defaults **false**, ships unticked, never derived from `marketingOptIn` or from a phone being
+   * present. Ignored when there is no phone. Written by `recordCheckoutWhatsAppConsent()`.
+   */
+  whatsappOptIn: z.boolean().default(false),
 });
 
 export type CheckoutHoldInput = z.infer<typeof checkoutHoldSchema>;
@@ -984,6 +976,48 @@ export const checkoutClaimSchema = z.object({
 });
 
 export type CheckoutClaimInput = z.infer<typeof checkoutClaimSchema>;
+
+/**
+ * `POST /api/checkout/quote` — what a cart would cost, before any seat is held. Public.
+ *
+ * The cart half of `checkoutHoldSchema`, with the same item and promo bounds, so the quote and
+ * the hold accept exactly the same carts. No buyer, no form, no consent: the quote writes
+ * nothing and needs nothing it would have to store. As with the hold, no price, fee or total is
+ * accepted from the client — every number comes back from the server.
+ */
+export const checkoutQuoteSchema = z.object({
+  eventId: z.string().min(1, "Event is required"),
+  items: z
+    .array(cartItemSchema)
+    .min(1, "Choose at least one ticket")
+    .max(20, "Too many ticket types in one order"),
+  promoCode: z.string().trim().max(64).optional().nullable(),
+});
+
+export type CheckoutQuoteInput = z.infer<typeof checkoutQuoteSchema>;
+
+/**
+ * `POST /api/checkout/cancel` — the buyer releases a PENDING direct-UPI order's seats from the
+ * payment step. Public, like `/claim`: the order id is the capability, returned only to the buyer
+ * who took the hold. Every refusal is `cancelOrderByBuyer()`'s, in `src/lib/checkout.ts`.
+ */
+export const checkoutCancelSchema = z.object({
+  orderId: z.string().trim().min(1, "Order is required").max(64, "That order id is too long"),
+});
+
+export type CheckoutCancelInput = z.infer<typeof checkoutCancelSchema>;
+
+/**
+ * `POST /api/checkout/release` — the buyer abandons an unpaid Razorpay-rail order from the review
+ * step so a corrected cart can take its seats. Both ids are required: the pair is the binding
+ * (see `releaseCheckoutHold()`), and the Razorpay id is the half nobody else can know.
+ */
+export const checkoutReleaseSchema = z.object({
+  orderId: z.string().trim().min(1, "Order is required").max(64),
+  razorpayOrderId: z.string().trim().min(1, "Order is required").max(200),
+});
+
+export type CheckoutReleaseInput = z.infer<typeof checkoutReleaseSchema>;
 
 /**
  * `POST /api/orders/[id]/verify-payment` and `.../reject-payment` — both take an optional free
@@ -1453,9 +1487,17 @@ export type RefundPayoutInput = z.infer<typeof refundPayoutSchema>;
  * `cutoff` is an operator override for the `SETTLEMENT_HOLD_HOURS` default — useful for settling
  * an event that finished long ago, and the thing a test drives to avoid waiting 48 hours.
  */
+/**
+ * Why an operator made a change, recorded in the `OperatorAction` log. Optional in the shape,
+ * because the curl path predates the log; `reasonRefusal()` (src/lib/operators.ts) requires it
+ * of a console (Clerk) caller. Bounded to match CHECK OperatorAction_reason_length.
+ */
+export const operatorReason = z.string().max(500, "Keep the reason under 500 characters").optional();
+
 export const settlementCutSchema = z.object({
   eventId: z.string().trim().min(1, "Choose an event to settle"),
   cutoff: z.iso.datetime({ offset: true }).optional(),
+  reason: operatorReason,
 });
 export type SettlementCutInput = z.infer<typeof settlementCutSchema>;
 
@@ -1481,6 +1523,7 @@ export const settlementSettleSchema = z.object({
     .min(1, "Enter the reference your bank gave you")
     .max(128, "That reference is too long"),
   notes: z.string().trim().max(2000, "That note is too long").optional(),
+  reason: operatorReason,
 });
 export type SettlementSettleInput = z.infer<typeof settlementSettleSchema>;
 
@@ -1535,9 +1578,241 @@ export const orgPlanSetSchema = z
     orgId: z.string().trim().min(1).max(64).optional(),
     orgSlug: z.string().trim().min(1).max(80).optional(),
     plan: z.enum(["FREE", "PARTNER", "PRO"]),
+    reason: operatorReason,
   })
   .refine((v) => (v.orgId === undefined) !== (v.orgSlug === undefined), {
     message: "Name the organization by orgId or orgSlug, not both",
   });
 
 export type OrgPlanSetInput = z.infer<typeof orgPlanSetSchema>;
+
+/**
+ * WhatsApp notification list — `/dashboard/notifications` and `GET /api/admin/notifications`.
+ * Same posture as `orderListQuerySchema`: a malformed param narrows nothing rather than erroring,
+ * and `pageSize` is bounded because it becomes a `take`. `orgSlug` is read only by the admin route;
+ * the dashboard page scopes by the session's org and ignores it.
+ */
+export const NOTIFICATION_FILTER_STATES = [
+  "QUEUED",
+  "SENT",
+  "DELIVERED",
+  "READ",
+  "FAILED",
+  "NO_CONSENT",
+  "OFF",
+  "CANCELLED",
+] as const;
+export const NOTIFICATION_FILTER_TYPES = [
+  "TICKET_ISSUED",
+  "EVENT_REMINDER_24H",
+  "EVENT_REMINDER_2H",
+  "EVENT_UPDATED",
+  "EVENT_CANCELLED",
+  "ORGANIZER_NEW_ORDER",
+] as const;
+
+export const notificationListQuerySchema = z.object({
+  state: z.enum(NOTIFICATION_FILTER_STATES).optional().catch(undefined),
+  type: z.enum(NOTIFICATION_FILTER_TYPES).optional().catch(undefined),
+  eventId: z.string().trim().min(1).max(64).optional().catch(undefined),
+  orgSlug: z.string().trim().min(1).max(80).optional().catch(undefined),
+  page: z.coerce.number().int().min(1).default(1).catch(1),
+  pageSize: z.coerce.number().int().min(10).max(200).default(50).catch(50),
+});
+
+export type NotificationListQuery = z.infer<typeof notificationListQuerySchema>;
+
+/**
+ * The platform take rate on GATEWAY orders, as the operator sets it. Bounded rather than free:
+ * bps is capped at 2500 (25%) and the flat component at ₹100, because these multiply into every
+ * gateway order and a fat-fingered `30000` would otherwise be a silently accepted 300% fee. The
+ * same bounds are CHECKed in SQL (migration 20261207120000_platform_fee_settings).
+ */
+/** Also imported by src/lib/platform-fees.ts — defined here so this client-safe module never
+ *  imports the Prisma-backed one. */
+export const MAX_FEE_BPS = 2500;
+export const MAX_FEE_FLAT_PAISE = 10_000;
+
+const feeBps = z
+  .number()
+  .int("Use a whole number of basis points")
+  .min(0, "Cannot be negative")
+  .max(MAX_FEE_BPS, "That is over 25% — enter basis points, where 300 = 3%");
+const feeFlatPaise = z
+  .number()
+  .int("Use a whole number of paise")
+  .min(0, "Cannot be negative")
+  .max(MAX_FEE_FLAT_PAISE, "That is over ₹100 per ticket");
+
+const orgRef = {
+  orgId: z.string().trim().min(1).max(64).optional(),
+  orgSlug: z.string().trim().min(1).max(80).optional(),
+  reason: operatorReason,
+};
+const oneOrgRef = (v: { orgId?: string; orgSlug?: string }) =>
+  (v.orgId === undefined) !== (v.orgSlug === undefined);
+const ONE_ORG_REF = "Name the organization by orgId or orgSlug, not both";
+
+/**
+ * POST /api/admin/fees. Three shapes:
+ *
+ *   { scope: "PLATFORM", bps, flatPaise }             the platform rate
+ *   { scope: "ORG", orgSlug | orgId, bps, flatPaise }  an org override (always a pair)
+ *   { scope: "ORG", orgSlug | orgId, inherit: true }   clear the override
+ */
+export const feeSetSchema = z.union([
+  z.object({ scope: z.literal("PLATFORM"), bps: feeBps, flatPaise: feeFlatPaise, reason: operatorReason }).strict(),
+  z
+    .object({ scope: z.literal("ORG"), ...orgRef, bps: feeBps, flatPaise: feeFlatPaise })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+  z
+    .object({ scope: z.literal("ORG"), ...orgRef, inherit: z.literal(true) })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+]);
+
+export type FeeSetInput = z.infer<typeof feeSetSchema>;
+
+/** GST rates in basis points. 4000 covers the highest GST slab (40%) with nothing to spare. */
+export const MAX_GST_BPS = 4000;
+
+const gstBps = z
+  .number()
+  .int("Use a whole number of basis points")
+  .min(0, "Cannot be negative")
+  .max(MAX_GST_BPS, "That is over 40% — enter basis points, where 1800 = 18%");
+
+/**
+ * POST /api/admin/gst. Two shapes:
+ *
+ *   { scope: "PLATFORM", ticketGstBps, feeGstBps }                     the platform rates
+ *   { scope: "ORG", orgSlug | orgId, ticketGstBps?, feeGstBps? }       an org override PATCH
+ *
+ * In the ORG shape each rate is independent: a number overrides it, `null` clears the override
+ * (inherit the platform rate), and an absent key leaves it alone. At least one must be present.
+ */
+export const gstSetSchema = z.union([
+  z
+    .object({ scope: z.literal("PLATFORM"), ticketGstBps: gstBps, feeGstBps: gstBps, reason: operatorReason })
+    .strict(),
+  z
+    .object({
+      scope: z.literal("ORG"),
+      ...orgRef,
+      ticketGstBps: gstBps.nullable().optional(),
+      feeGstBps: gstBps.nullable().optional(),
+    })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF })
+    .refine((v) => v.ticketGstBps !== undefined || v.feeGstBps !== undefined, {
+      message: "Give ticketGstBps, feeGstBps or both (null inherits the platform rate)",
+    }),
+]);
+
+export type GstSetInput = z.infer<typeof gstSetSchema>;
+
+/**
+ * POST /api/admin/whatsapp. Two shapes:
+ *
+ *   { scope: "PLATFORM", enabled }              the platform switch, for every organization
+ *   { scope: "ORG", orgSlug | orgId, blocked }  the operator's block on one organization
+ *
+ * There is deliberately no shape that writes an organization's own `whatsappEnabled`: that is the
+ * organizer's switch (`PUT /api/org`), and an operator writing it would be overwritten by the
+ * owner's next save. Blocking is the operator's lever, and it survives whatever the owner does.
+ */
+export const whatsappSwitchSetSchema = z.union([
+  z.object({ scope: z.literal("PLATFORM"), enabled: z.boolean(), reason: operatorReason }).strict(),
+  z
+    .object({ scope: z.literal("ORG"), ...orgRef, blocked: z.boolean() })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+]);
+
+export type WhatsAppSwitchSetInput = z.infer<typeof whatsappSwitchSetSchema>;
+
+/**
+ * POST /api/admin/orgs/limits — per-organization overrides of the plan limits. Two shapes:
+ *
+ *   { orgSlug | orgId, limits: { maxSeatsPerEvent: 500, fileQuestions: true, ... } }
+ *   { orgSlug | orgId, inherit: true }   drop every override; the plan applies again
+ *
+ * In `limits`, each key is optional and a key left out is left as it is. A number or boolean sets
+ * the override, `null` on a numeric limit means unlimited, and `"inherit"` removes that one
+ * override. The bounds are `plan-limits.ts`'s, which also re-validates the stored shape on read.
+ */
+const inheritOr = <T extends z.ZodTypeAny>(t: T) => z.union([t, z.literal("inherit")]);
+const planOverridePatchSchema = z
+  .object({
+    maxLiveEvents: inheritOr(
+      z
+        .number()
+        .int("Use a whole number of events")
+        .min(1, "At least 1 — use \"inherit\" to go back to the plan")
+        .max(MAX_LIVE_EVENTS_OVERRIDE, `At most ${MAX_LIVE_EVENTS_OVERRIDE}; use null for unlimited`)
+        .nullable()
+    ),
+    maxSeatsPerEvent: inheritOr(
+      z
+        .number()
+        .int("Use a whole number of seats")
+        .min(1, "At least 1 — use \"inherit\" to go back to the plan")
+        .max(MAX_SEATS_PER_EVENT_OVERRIDE, `At most ${MAX_SEATS_PER_EVENT_OVERRIDE}; use null for unlimited`)
+        .nullable()
+    ),
+    fileQuestions: inheritOr(z.boolean()),
+    razorpayConnect: inheritOr(z.boolean()),
+  })
+  .partial()
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, { message: "Name at least one limit to change" });
+
+export const orgPlanOverridesSetSchema = z.union([
+  z
+    .object({ ...orgRef, limits: planOverridePatchSchema })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+  z
+    .object({ ...orgRef, inherit: z.literal(true) })
+    .strict()
+    .refine(oneOrgRef, { message: ONE_ORG_REF }),
+]);
+
+export type OrgPlanOverridesSetInput = z.infer<typeof orgPlanOverridesSetSchema>;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The /admin operator console — read queries
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** `GET /api/admin/orgs`. Same posture as the other list queries: a malformed param narrows nothing. */
+export const adminOrgListQuerySchema = z.object({
+  q: z.string().trim().min(1).max(100).optional().catch(undefined),
+  plan: z.enum(["FREE", "PARTNER", "PRO"]).optional().catch(undefined),
+  /** Only orgs with an operator override: of the limits, of the fee, or of either. */
+  custom: z.enum(["limits", "fee", "any"]).optional().catch(undefined),
+  page: z.coerce.number().int().min(1).default(1).catch(1),
+  pageSize: z.coerce.number().int().min(10).max(100).default(25).catch(25),
+});
+export type AdminOrgListQuery = z.infer<typeof adminOrgListQuerySchema>;
+
+export const OPERATOR_ACTION_KINDS = [
+  "PLAN_SET",
+  "LIMITS_SET",
+  "ORG_FEE_SET",
+  "PLATFORM_FEE_SET",
+  "SETTLEMENT_CUT",
+  "SETTLEMENT_PAID",
+  "WHATSAPP_PLATFORM_SET",
+  "WHATSAPP_ORG_BLOCK_SET",
+  "PLATFORM_GST_SET",
+  "ORG_GST_SET",
+] as const;
+
+/** `GET /api/admin/actions`. `kind` may repeat (`?kind=PLAN_SET&kind=LIMITS_SET`). */
+export const adminActionListQuerySchema = z.object({
+  orgId: z.string().trim().min(1).max(64).optional().catch(undefined),
+  kinds: z.array(z.enum(OPERATOR_ACTION_KINDS)).max(OPERATOR_ACTION_KINDS.length).catch([]),
+  cursor: z.string().trim().min(1).max(64).optional().catch(undefined),
+  take: z.coerce.number().int().min(1).max(100).default(30).catch(30),
+});

@@ -185,6 +185,14 @@ export async function seedOrg(options: {
    * `paymentMode` once rerouted specs into the UPI branch. A spec about the limits passes `FREE`.
    */
   plan?: "FREE" | "PARTNER" | "PRO";
+  /**
+   * `Organization.whatsappEnabled` — the owner's own WhatsApp switch. **Defaults to true here,
+   * deliberately not to the column's false**, for the reason `plan` defaults to PRO: WhatsApp is
+   * opt-in per organization (2026-12-09), so an inherited `false` would skip every WhatsApp row one
+   * step before what a spec set out to test. The deployment flag still decides whether anything can
+   * send at all. A spec about the switch passes `false`.
+   */
+  whatsappEnabled?: boolean;
   events?: SeedEvent[];
 }): Promise<{
   orgId: string;
@@ -206,6 +214,7 @@ export async function seedOrg(options: {
       collectionVpaName: options.collectionVpaName,
       ...(options.defaultPaymentMode ? { defaultPaymentMode: options.defaultPaymentMode } : {}),
       plan: options.plan ?? "PRO",
+      whatsappEnabled: options.whatsappEnabled ?? true,
     },
     select: { id: true, slug: true },
   });

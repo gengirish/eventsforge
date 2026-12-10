@@ -4,6 +4,8 @@ import { apiError, apiOk, requireScannerAccess, withApiErrors } from "@/lib/auth
 import { prisma } from "@/lib/prisma";
 import { getSigningKeys, manifestHmacFor } from "@/lib/tickets";
 import { manifestHmacForMeal } from "@/lib/meal-coupons";
+import { checkedInByLabel } from "@/lib/checkin";
+import { MANIFEST_DELTA_LIMIT } from "@/lib/constants";
 import { firstIssueMessage, manifestDeltaQuerySchema } from "@/lib/validations";
 import type {
   EventManifestDeltaDto,
@@ -32,12 +34,24 @@ import type {
 type Ctx = { params: Promise<{ id: string }> };
 
 /** Bounds one response; a `since` far enough in the past to exceed this returns a partial
- * revocation list rather than an unbounded payload. `since` is normally "the last manifest or
- * delta fetch", i.e. recent, so this is a defensive cap, not the expected path. A caller that
- * hits it should re-fetch the full manifest instead of paging a delta. */
-const DELTA_LIMIT = 10_000;
+ * list rather than an unbounded payload. `since` is normally "the last delta, minus an overlap",
+ * i.e. recent, so this is a defensive cap, not the expected path. The scanner treats a list of
+ * exactly this length as truncated and re-fetches the full manifest instead of paging a delta. */
+const DELTA_LIMIT = MANIFEST_DELTA_LIMIT;
 
 const REVOKED_STATUSES = ["REFUNDED", "VOIDED"] as const;
+
+/** What a full `ManifestTicketDto` needs, shared by `renamed` and `added`. */
+const DELTA_TICKET_SELECT = {
+  id: true,
+  code: true,
+  attendeeName: true,
+  ticketType: { select: { name: true } },
+  mealCoupons: { select: { id: true, code: true, redeemedAt: true } },
+  checkedInAt: true,
+  checkInSource: true,
+  checkedInBy: { select: { name: true, email: true } },
+} as const;
 
 export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Response> => {
   const { id: eventId } = await ctx.params;
@@ -56,6 +70,11 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     return apiError(firstIssueMessage(parsed.error), 400);
   }
   const since = new Date(parsed.data.since);
+  // The cut is taken BEFORE any query. Taken after, a check-in stamped just before the reads
+  // but committed just after them is in neither this response nor (being older than the cut)
+  // any later one. The scanner also asks from MANIFEST_DELTA_OVERLAP_MS before this, for
+  // commit latency and clock skew between instances.
+  const issuedAt = new Date().toISOString();
 
   const rows = await prisma.ticket.findMany({
     where: {
@@ -91,13 +110,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
       status: "ISSUED",
       transfers: { some: { status: "CLAIMED", claimedAt: { gt: since } } },
     },
-    select: {
-      id: true,
-      code: true,
-      attendeeName: true,
-      ticketType: { select: { name: true } },
-      mealCoupons: { select: { id: true, code: true } },
-    },
+    select: DELTA_TICKET_SELECT,
     orderBy: { id: "asc" },
     take: DELTA_LIMIT,
   });
@@ -110,6 +123,8 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     code: t.code,
     name: t.attendeeName,
     tierName: t.ticketType.name,
+    checkedInAt: t.checkedInAt?.toISOString() ?? null,
+    checkedInBy: t.checkedInAt ? checkedInByLabel(t) : null,
   }));
 
   /*
@@ -122,13 +137,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
    */
   const addedRows = await prisma.ticket.findMany({
     where: { eventId, status: "ISSUED", createdAt: { gt: since } },
-    select: {
-      id: true,
-      code: true,
-      attendeeName: true,
-      ticketType: { select: { name: true } },
-      mealCoupons: { select: { id: true, code: true } },
-    },
+    select: DELTA_TICKET_SELECT,
     orderBy: { id: "asc" },
     take: DELTA_LIMIT,
   });
@@ -139,6 +148,8 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     code: t.code,
     name: t.attendeeName,
     tierName: t.ticketType.name,
+    checkedInAt: t.checkedInAt?.toISOString() ?? null,
+    checkedInBy: t.checkedInAt ? checkedInByLabel(t) : null,
   }));
 
   /*
@@ -156,6 +167,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
       ticketId: t.id,
       name: t.attendeeName,
       hmac: manifestHmacForMeal(coupon.id, signingKey.version),
+      redeemedAt: coupon.redeemedAt?.toISOString() ?? null,
     }))
   );
 
@@ -177,7 +189,33 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     redeemedAt: c.redeemedAt!.toISOString(),
   }));
 
-  const issuedAt = new Date().toISOString();
+  /*
+   * Check-ins since `since`, from any scanner — mirrors `redeemed` above
+   * (docs/scanner/PROPOSAL-progress.md §A). With it, a ticket admitted at gate 1 refuses amber at
+   * gate 2 even while gate 2 is offline, instead of a provisional green the server overturns on
+   * sync; and every phone's progress bar counts the whole event.
+   *
+   * ISSUED only: a ticket checked in and then refunded is already in `revoked`, which outranks
+   * this. `@@index([eventId, checkedInAt])` makes it a range scan.
+   */
+  const checkedInRows = await prisma.ticket.findMany({
+    where: { eventId, status: "ISSUED", checkedInAt: { gt: since } },
+    select: {
+      id: true,
+      checkedInAt: true,
+      checkInSource: true,
+      checkedInBy: { select: { name: true, email: true } },
+    },
+    orderBy: { checkedInAt: "asc" },
+    take: DELTA_LIMIT,
+  });
+  const checkedIn = checkedInRows.map((t) => ({
+    ticketId: t.id,
+    // Non-null by the `gt` filter, as with `redeemedAt` above.
+    checkedInAt: t.checkedInAt!.toISOString(),
+    by: checkedInByLabel(t),
+  }));
+
   const unsigned = {
     eventId,
     keyVersion: signingKey.version,
@@ -187,6 +225,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
     renamed,
     mealsAdded,
     redeemed,
+    checkedIn,
   };
 
   return apiOk<EventManifestDeltaDto>({

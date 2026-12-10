@@ -132,13 +132,11 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
 
   // ── 2b. Give the org somewhere for buyers' money to go ──────────────────────────────────
   //
-  // **This step exists because the gateway is retired (2026-12-04).** The walkthrough used to
-  // pick "Razorpay gateway" in the composer, since that was the only rail a brand-new org with no
-  // collection VPA could publish on. That option is gone for every new choice
-  // (`GATEWAY_RETIRED`), and Razorpay Connect needs a live OAuth connection this suite cannot
-  // create. So a new organizer's real happy path is now: set a collection UPI id in Settings,
-  // then sell on Direct UPI — and that is what this walkthrough drives. Without it, step 6 is
-  // correctly refused (a `UPI_VPA` event whose org has no `collectionVpa` cannot be published,
+  // **This step exists so the walkthrough sells on Direct UPI, the org default.** Razorpay
+  // Connect needs a live OAuth connection this suite cannot create, and the IntelliForge gateway
+  // (a live choice again since 2026-12-06) is a different path that `gateway-rail.spec.ts` owns.
+  // So this walkthrough drives the realistic UPI happy path: set a collection UPI id in
+  // Settings, then publish on Direct UPI. Without it, step 6 is correctly refused (a `UPI_VPA` event whose org has no `collectionVpa` cannot be published,
   // covered in `upi.spec.ts`).
   await page.getByRole("link", { name: "Settings", exact: true }).first().click();
   const settings = page.getByRole("form", { name: "Organization settings" });
@@ -191,11 +189,11 @@ test("an owner can bootstrap an org, create an event with two tiers, and publish
 
   // **The rail is the org's default, Direct UPI, and step 2b is what makes it publishable.**
   // Asserted rather than assumed: a composer that started on some other rail would make step 6
-  // pass or fail for a reason this walkthrough does not name. And the retired gateway must not
-  // be on offer at all.
+  // pass or fail for a reason this walkthrough does not name. The gateway is on offer too, but
+  // it is not the default.
   const rail = eventForm.getByLabel("How buyers pay");
   await expect(rail).toHaveValue("UPI_VPA");
-  await expect(rail.locator('option[value="GATEWAY"]')).toHaveCount(0);
+  await expect(rail.locator('option[value="GATEWAY"]')).toHaveCount(1);
 
   await eventForm.getByRole("button", { name: "Create event" }).click();
 

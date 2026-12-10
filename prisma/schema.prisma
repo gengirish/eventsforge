@@ -205,6 +205,17 @@ enum NotificationChannel {
   WHATSAPP
 }
 
+/// Synchronous sends (`notify()`, email today) go PENDING → SENT | FAILED in one call.
+/// Outbox sends (WhatsApp via Omnly) start QUEUED and are claimed by the dispatcher:
+///
+///   QUEUED → PENDING → SENT → DELIVERED → READ        (FAILED allowed from SENT)
+///          ↘ CANCELLED                                (a reminder for a cancelled event)
+///   SKIPPED_DISABLED / SKIPPED_NO_CONSENT              (terminal, written at enqueue, never sent)
+///
+/// **PENDING is the outbox's "sending" state, deliberately not a separate SENDING value.** Both
+/// mean the same thing: the row was written or claimed before the provider call, so a crash leaves
+/// a visible "we may have sent this". A second name for it would let two code paths disagree about
+/// which one a half-finished send is in.
 enum NotificationStatus {
   PENDING
   SENT
@@ -212,12 +223,34 @@ enum NotificationStatus {
   READ
   FAILED
   BOUNCED
+  QUEUED
+  SKIPPED_DISABLED
+  SKIPPED_NO_CONSENT
+  CANCELLED
+}
+
+/// Who a notification is addressed to. An organizer alert and an attendee ticket share the log
+/// but never a consent rule: the organizer's number is one they typed into their own settings.
+enum NotificationRecipientRole {
+  ATTENDEE
+  ORGANIZER
+}
+
+/// Where a `NotificationEvent` came from: a delivery receipt, or an inbound reply.
+enum NotificationEventSource {
+  STATUS
+  INBOUND
 }
 
 enum NotificationType {
   ORDER_CONFIRMED
   TICKET_ISSUED
   EVENT_REMINDER_24H
+  /// Scheduled only when `WHATSAPP_REMINDER_OFFSETS_HOURS` includes 2. Off by default: on the
+  /// daily cron tick Hobby allows, a "2 hours before" message cannot be delivered on time.
+  EVENT_REMINDER_2H
+  /// To the organizer's `Organization.notificationPhone` when an order is paid.
+  ORGANIZER_NEW_ORDER
   EVENT_UPDATED
   EVENT_CANCELLED
   REFUND_ISSUED
@@ -260,6 +293,34 @@ model Organization {
   supportEmail String?
   supportPhone String?
 
+  /// Where WhatsApp alerts for THIS organization's own staff go (`ORGANIZER_NEW_ORDER`). E.164.
+  ///
+  /// **Not `supportPhone`.** That one is printed on public pages for buyers to call; this one is a
+  /// private send target. Same string shape, opposite exposure class — the `collectionVpa` /
+  /// `payoutVpa` argument. Reusing `supportPhone` would mean an organizer who publishes a shared
+  /// helpline gets every sale alert on it, and one who wants alerts must publish their own number.
+  ///
+  /// `Organization_notification_phone_e164` (raw SQL) refuses anything but E.164, because this
+  /// column is handed straight to a provider as a recipient.
+  notificationPhone String?
+
+  /// The organizer's own WhatsApp switch: does this organization send WhatsApp messages at all
+  /// (attendee tickets, reminders, event changes, and its own new-booking alerts). Set by an OWNER
+  /// through `PUT /api/org`. **Off by default** — WhatsApp is opt-in per organization (owner's
+  /// decision, 2026-12-09), including for every org that existed when the switch shipped.
+  ///
+  /// One of four gates, all of which must be open (`resolveWhatsAppSwitch()` in
+  /// src/lib/whatsapp-switch.ts is the one definition): the deployment's
+  /// `WHATSAPP_NOTIFICATIONS_ENABLED`, `PlatformSetting.whatsappEnabled`, this column, and
+  /// `whatsappBlocked` below.
+  whatsappEnabled Boolean @default(false)
+
+  /// The platform operator's block on this organization's WhatsApp, set through
+  /// `POST /api/admin/whatsapp` and logged in `OperatorAction`. **A separate column from
+  /// `whatsappEnabled`, never the same one with two writers**: if the operator wrote the owner's
+  /// switch, the owner could simply turn it back on. `PUT /api/org` refuses this field outright.
+  whatsappBlocked Boolean @default(false)
+
   /// The organizer's accent colour, as `#rrggbb`. Rendered on the public event page, the org page,
   /// the wallet page and the ticket email.
   ///
@@ -275,11 +336,16 @@ model Organization {
   /// bearing for readability and user input must not be able to undo them.
   brandColor String?
 
-  // Take rate. Snapshotted onto each Order so historical fees stay reproducible
-  // even after these change.
+  // Take rate on the GATEWAY rail — the only rail that collects one (`computeOrderMoney()`).
+  // Snapshotted onto each Order so historical fees stay reproducible even after these change.
   //
-  // 300 bps + 300 paise = 3% + ₹3 per paid ticket. This is what the fee arithmetic in
-  // src/lib/checkout.ts and its unit tests were written against.
+  // **An org-level OVERRIDE of `PlatformSetting`, set by the platform operator only.** NULL
+  // (the default, and every org that sat on the old 300/300 default when migration
+  // 20261207120000_platform_fee_settings ran) means "use the platform rate".
+  // `resolveGatewayFee()` in src/lib/platform-fees.ts is the one definition of the effective
+  // rate. Both columns are set or cleared together (CHECK Organization_fee_override_complete),
+  // and neither is writable through `PUT /api/org`: an OWNER setting their own take rate is a
+  // self-granted discount. The operator uses `POST /api/admin/fees`.
   //
   // The launch promotion (2026-08-03 → 2026-08-27) set both to 0; migration
   // 20260827090000_restore_platform_fee ended it. It was restored a week ahead of the
@@ -291,9 +357,18 @@ model Organization {
   // platformFeeBpsSnapshot and feeBearerSnapshot, and CLAUDE.md is explicit that a
   // historical fee is never recomputed from current settings — an organizer disputing an
   // old invoice must get the number they were actually charged.
-  platformFeeBps       Int       @default(300) // 3.00%
-  platformFeeFlatPaise Int       @default(300) // ₹3 per paid ticket
+  platformFeeBps       Int? // NULL = PlatformSetting.gatewayFeeBps
+  platformFeeFlatPaise Int? // NULL = PlatformSetting.gatewayFeeFlatPaise
   feeBearer            FeeBearer @default(BUYER)
+
+  // GST OVERRIDES of `PlatformSetting.ticketGstBps` / `feeGstBps`, set by the platform operator
+  // only (`POST /api/admin/gst`). Each column is independent: NULL inherits that one platform
+  // rate, so an org exempt from ticket GST (not GST-registered) still follows any later change to
+  // the platform's GST on the fee. `resolveGstRates()` in src/lib/platform-gst.ts is the one
+  // definition of the effective rates. Bounded 0..4000 bps in SQL and Zod. Not writable through
+  // `PUT /api/org` (403 `GST_OPERATOR_ONLY`). New orders only; every order snapshots its rates.
+  ticketGstBps Int? // NULL = PlatformSetting.ticketGstBps
+  feeGstBps    Int? // NULL = PlatformSetting.feeGstBps
 
   // Manual settlement details for MVP; RazorpayX fund account id lands here later.
   //
@@ -355,6 +430,16 @@ model Organization {
   plan          OrgPlan   @default(FREE)
   /// When the operator last changed `plan`. NULL means never changed since creation.
   planUpdatedAt DateTime? @db.Timestamptz(3)
+  /// Per-organization OVERRIDES of the plan's limits, set by the platform operator only
+  /// (`POST /api/admin/orgs/limits`, behind ADMIN_SECRET — never OWNER, which would be a
+  /// self-granted upgrade). A sparse JSON object, `Partial<PlanLimits>`: an absent key inherits
+  /// the plan, a present key wins, and `null` on a numeric limit means unlimited. NULL column =
+  /// no overrides. `resolveOrgLimits()` in src/lib/plan-limits.ts is the one reader; it ignores a
+  /// value that does not parse rather than widening access. CHECK
+  /// Organization_plan_overrides_object keeps it an object.
+  planOverrides          Json?
+  /// When the operator last changed `planOverrides`. NULL means never.
+  planOverridesUpdatedAt DateTime? @db.Timestamptz(3)
 
   verified  Boolean  @default(false)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
@@ -371,11 +456,96 @@ model Organization {
   verificationEvents OrderVerificationEvent[]
   transfers          TicketTransfer[]
 
+  notificationEvents NotificationEvent[]
+
   /// The org's Razorpay OAuth connection for the RAZORPAY_CONNECT rail, if it ever connected one.
   /// A row with `revokedAt` set is history, not a live connection.
   razorpayConnection RazorpayConnection?
 
+  /// Slugs this org used to have. `/o/<old>` answers a permanent redirect to the current slug.
+  slugHistory OrgSlugHistory[]
+
+  /// What the platform operator changed about this org (plan, limits, fee, settlements).
+  operatorActions OperatorAction[]
+
   @@index([slug])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Operator change log
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Who changed something only the platform operator may change.
+enum OperatorActorKind {
+  /// A signed-in Clerk user on the `OPERATOR_CLERK_USER_IDS` allowlist — the /admin console.
+  CLERK
+  /// A caller holding the shared `ADMIN_SECRET` (curl). Anonymous by construction.
+  ADMIN_SECRET
+}
+
+enum OperatorActionKind {
+  PLAN_SET
+  LIMITS_SET
+  ORG_FEE_SET
+  PLATFORM_FEE_SET
+  SETTLEMENT_CUT
+  SETTLEMENT_PAID
+  WHATSAPP_PLATFORM_SET
+  WHATSAPP_ORG_BLOCK_SET
+  PLATFORM_GST_SET
+  ORG_GST_SET
+}
+
+/// Append-only record of every operator write: who, when, what it was before and after, and why.
+/// Written by `recordOperatorAction()` (src/lib/operators.ts) — in the same transaction as the
+/// change for plan, limits and fees; just after the commit for settlements, whose transactions are
+/// load-bearing and are not widened for a log row. A write that changed nothing writes no row.
+///
+/// Not tenant data: no organizer reads it. `orgId` is SET NULL on org deletion and `orgSlug` is a
+/// snapshot, so the history of a deleted org still says which org it was. Platform-scope actions
+/// (`PLATFORM_FEE_SET`) have no org.
+model OperatorAction {
+  id   String             @id @default(cuid())
+  kind OperatorActionKind
+
+  actorKind  OperatorActorKind
+  /// The Clerk user id for CLERK; NULL for ADMIN_SECRET (CHECK OperatorAction_actor_complete).
+  actorId    String?
+  /// The operator's email when the change was made, for display. Never used to authorize.
+  actorLabel String?
+
+  orgId   String?
+  org     Organization? @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  orgSlug String?
+
+  /// Required from the console; optional over curl, which predates it.
+  reason String?
+  before Json?
+  after  Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([orgId, createdAt(sort: Desc)])
+  @@index([kind, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+}
+
+/// A slug an organization has retired, so links to `/o/<old>` keep working after a rename
+/// (QA D10, 2026-12-06). Written only by `changeOrgSlug()` (`src/lib/org-slug.ts`).
+///
+/// `slug` is unique across all orgs and a retired slug is never reused -- not by another org
+/// (which would capture its old links) and not by its own (a browser-cached 308 back to it would
+/// loop). Both writers of `Organization.slug`, `changeOrgSlug()` and `bootstrapOrganization()`,
+/// check it. Comment-only change: no migration.
+model OrgSlugHistory {
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  slug      String   @unique
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([orgId])
 }
 
 model Admin {
@@ -508,20 +678,38 @@ model Event {
   /// twenty-one edits and twenty-one chances to mistype one.
   registrationClosesAt DateTime? @db.Timestamptz(3)
 
+  /// Bumped by one each time an edit changes what an attendee was told: `startsAt`, `endsAt`,
+  /// `venueName`, `venueAddress` or `isOnline`. Nothing else moves it — a typo fixed in the
+  /// description is not news to anyone holding a ticket.
+  ///
+  /// It is the version half of the `EVENT_UPDATED` idempotency key
+  /// (`EVENT_UPDATED:{eventId}:v{n}:{phone}`). `updatedAt` cannot do that job: it moves on every
+  /// save, so a second unrelated edit would mint a second "your event changed" message for a
+  /// change already announced.
+  scheduleVersion Int @default(0)
+
+  /// Unlisted: kept off `/` and `/o/<orgSlug>`, and its own page is `noindex` (QA D9,
+  /// 2026-12-06). It does **not** close the event. `/e/<slug>` still renders and still sells to
+  /// anyone holding the link, so hiding a live event never strands a buyer mid-checkout or a
+  /// ticket holder's link. To stop sales, unpublish or cancel; this flag only stops discovery.
+  /// `false` is what every event did before the column existed.
+  hiddenFromPublic Boolean @default(false)
+
   publishedAt DateTime? @db.Timestamptz(3)
   cancelledAt DateTime? @db.Timestamptz(3)
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
-  ticketTypes TicketType[]
-  fields      RegistrationField[]
-  orders      Order[]
-  tickets     Ticket[]
-  holds       Hold[]
-  promoCodes  PromoCode[]
-  settlements Settlement[]
-  transfers   TicketTransfer[]
-  mealCoupons MealCoupon[]
+  ticketTypes   TicketType[]
+  fields        RegistrationField[]
+  orders        Order[]
+  tickets       Ticket[]
+  holds         Hold[]
+  promoCodes    PromoCode[]
+  settlements   Settlement[]
+  transfers     TicketTransfer[]
+  mealCoupons   MealCoupon[]
+  notifications NotificationLog[]
 
   @@index([orgId])
   @@index([status, startsAt])
@@ -733,6 +921,16 @@ model Order {
   buyerEmail String
   buyerPhone String? // E.164
 
+  /// The checkout box "Send my tickets and event updates on WhatsApp", ticked for THIS booking.
+  /// Unticked by default and never inferred. An attendee WhatsApp message about this order needs
+  /// this **and** phone-level consent not withdrawn since (`NotificationPreference`, where a STOP
+  /// reply lands) — so a STOP silences every booking, and ticking once never opts a number into
+  /// bookings it was not ticked on. Comp invites and imports leave it false.
+  whatsappOptIn   Boolean   @default(false)
+  /// When it was ticked. Required while `whatsappOptIn` is true (`Order_whatsapp_consent_dated`,
+  /// raw SQL) — the half of a consent record that makes it defensible.
+  whatsappOptInAt DateTime? @db.Timestamptz(3)
+
   // Money, all paise. See BLUEPRINT.md §4.6.
   subtotalPaise    Int
   discountPaise    Int @default(0)
@@ -751,6 +949,22 @@ model Order {
   // Fee settings as they were at order time — never recompute from current org config.
   feeBearerSnapshot      FeeBearer @default(BUYER)
   platformFeeBpsSnapshot Int       @default(0)
+
+  /// GST, added on top of the price (owner's decision, 2026-12-09). Two separate taxes:
+  ///
+  ///   ticketGstPaise  GST on the ticket value (subtotal - discount). The ORGANIZER's tax: always
+  ///                   inside `totalPaise`, on every rail, passed through to the organizer in
+  ///                   settlement and refunded pro rata with each ticket.
+  ///   feeGstPaise     GST on `platformFeePaise`. IntelliForge's tax: follows the fee bearer
+  ///                   exactly like the fee (inside `totalPaise` under BUYER, deducted from the
+  ///                   organizer's net under ORGANIZER) and is returned with the fee on a refund.
+  ///
+  /// The bps snapshots mean "what this order was actually charged" (0 where nothing was), like
+  /// `platformFeeBpsSnapshot`. Default 0 is the backfill for orders written before GST existed.
+  ticketGstPaise       Int @default(0)
+  ticketGstBpsSnapshot Int @default(0)
+  feeGstPaise          Int @default(0)
+  feeGstBpsSnapshot    Int @default(0)
 
   /// The rail this order was placed on, snapshotted from `Event.paymentMode` at order
   /// creation — the same discipline as `feeBearerSnapshot`, and for the same reason: an
@@ -1210,6 +1424,10 @@ model Settlement {
   grossPaise       Int
   platformFeePaise Int
   gatewayFeePaise  Int
+  /// GST on the platform fees of the claimed orders: deducted from the organizer's net beside
+  /// `platformFeePaise` (it is IntelliForge's tax). GST on tickets is not a column here — it is the
+  /// organizer's and is paid out to them inside `grossPaise`.
+  feeGstPaise      Int @default(0)
   refundedPaise    Int
 
   /// What was actually transferred, and **immutable once written** (PLAN-SETTLEMENT.md D3). A
@@ -1264,14 +1482,103 @@ model NotificationLog {
   orderId  String?
   ticketId String?
 
+  /// The provider's id for this send — Omnly's "Log ID" for WhatsApp, AgentMail's message id for
+  /// email. Delivery receipts are matched on it, hence the index.
   providerMessageId String?
+  /// The most recent failure, redacted. On an outbox row it is overwritten per attempt.
   error             String?
   sentAt            DateTime? @db.Timestamptz(3)
   createdAt         DateTime  @default(now()) @db.Timestamptz(3)
 
+  // ── Outbox (WhatsApp via Omnly) ───────────────────────────────────────────────────────────
+  //
+  // A synchronous `notify()` row leaves every column below at its default. An outbox row is
+  // written QUEUED with `scheduledFor` and `idempotencyKey` set, and claimed by the dispatcher with
+  // `FOR UPDATE SKIP LOCKED` on `(status, scheduledFor)`.
+
+  recipientRole NotificationRecipientRole @default(ATTENDEE)
+
+  /// Set on every event-scoped row, so cancelling or rescheduling an event can find its pending
+  /// reminders without joining through orders. `SET NULL`, not cascade: deleting an event must
+  /// not erase the record of what was sent about it.
+  eventId String?
+  event   Event?  @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  /// The Omnly template id (`wid`) actually used, snapshotted — the env var can change between
+  /// enqueue and a delivery receipt arriving days later.
+  templateWid String?
+
+  /// The resolved template variables (`bodyValues`, `headerValues`, `buttonParamValue`), frozen at
+  /// enqueue. The dispatcher sends exactly this, so a retry three hours later says what the first
+  /// attempt would have said. May carry a `/t/<token>` suffix — a bearer credential — which is why
+  /// no DTO may expose this column.
+  payload Json?
+
+  /// The provider's response body, **redacted** before it is written. Omnly's documentation does
+  /// not define a response schema, so this is the only record of what it actually returned.
+  providerResponse Json?
+
+  attempts Int @default(0)
+
+  /// `{TYPE}:{orderId|ticketId|eventId[:vN]}:{e164}`. Unique, nullable: legacy synchronous rows
+  /// carry none, and Postgres lets any number of NULLs share a unique index. A replayed webhook
+  /// that reaches the enqueue twice hits this and gets the existing row back.
+  idempotencyKey String? @unique
+
+  /// When the dispatcher may send it. Required while QUEUED (`NotificationLog_queued_is_scheduled`,
+  /// raw SQL) — a queued row with no time would match no claim and sit there for ever. A retry
+  /// pushes it forward for backoff.
+  scheduledFor DateTime? @db.Timestamptz(3)
+
+  deliveredAt DateTime? @db.Timestamptz(3)
+  readAt      DateTime? @db.Timestamptz(3)
+  /// `@default(now())` as well as `@updatedAt` so the column can be added to a populated table.
+  updatedAt   DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
+
+  events NotificationEvent[]
+
   @@index([orgId, createdAt])
   @@index([orderId])
   @@index([status])
+  /// The dispatcher's claim: `WHERE status = 'QUEUED' AND "scheduledFor" <= now()`.
+  @@index([status, scheduledFor])
+  /// Delivery receipts look rows up by the provider's Log ID.
+  @@index([providerMessageId])
+  /// Cancel or reschedule an event's pending reminders.
+  @@index([eventId, type, status])
+}
+
+/// One delivery receipt or inbound message from a provider, exactly as received (redacted).
+/// Append-only audit; the status transition it caused is applied to `NotificationLog`.
+///
+/// **`orgId` is nullable, unlike every tenant table.** A receipt for a Log ID we do not recognise
+/// belongs to nobody, and it is still worth keeping: it is how a mis-pointed webhook or a
+/// provider-side replay gets noticed. When the receipt matches a row, `orgId` is copied from it
+/// and cascades, so deleting an organization deletes the phone numbers recorded against it.
+model NotificationEvent {
+  id    String        @id @default(cuid())
+  orgId String?
+  org   Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  notificationId String?
+  notification   NotificationLog? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+
+  source   NotificationEventSource
+  provider String                  @default("omnly")
+
+  providerMessageId String?
+  /// The provider's status word as sent (`"delivered"`, `"READ"`, …), before normalisation, so a
+  /// value the parser did not recognise is still on record.
+  providerStatus    String?
+  phone             String?
+  /// The whole body, redacted, with keys as received.
+  payload           Json
+
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([notificationId])
+  @@index([providerMessageId])
+  @@index([orgId, receivedAt])
 }
 
 /// A meal a ticket entitles its holder to collect, redeemed once at a food counter.
@@ -1321,11 +1628,22 @@ model MealCoupon {
 
 /// Opt-out is keyed by contact, not by account — attendees have no accounts.
 model NotificationPreference {
-  id            String  @id @default(cuid())
-  email         String? @unique
-  phone         String? @unique
-  emailOptOut   Boolean @default(false)
-  whatsappOptIn Boolean @default(false)
+  id               String    @id @default(cuid())
+  email            String?   @unique
+  phone            String?   @unique
+  emailOptOut      Boolean   @default(false)
+  /// Transactional WhatsApp consent: tickets, reminders, changes to an event they hold a ticket
+  /// for. Set only by the unticked checkout box ("Send my tickets and event updates on WhatsApp"),
+  /// never inferred from a phone number being present.
+  whatsappOptIn    Boolean   @default(false)
+  /// When they agreed. Required while `whatsappOptIn` is true
+  /// (`NotificationPreference_whatsapp_consent_dated`, raw SQL) — the same rule as
+  /// `marketingOptInAt`, for the same DPDP reason.
+  whatsappOptInAt  DateTime? @db.Timestamptz(3)
+  /// When they withdrew it (a STOP reply, or a future opt-out link). Opting out sets
+  /// `whatsappOptIn = false` and stamps this; `whatsappOptInAt` is left in place as the record of
+  /// what was once agreed. A later checkout tick re-consents explicitly and is honoured.
+  whatsappOptOutAt DateTime? @db.Timestamptz(3)
 
   /// Consent to be told about FUTURE events. Deliberately a third flag rather than a reuse of
   /// `whatsappOptIn`.
@@ -1487,4 +1805,35 @@ model RazorpayConnection {
   lastIssueAt DateTime? @db.Timestamptz(3)
 
   @@index([accountId])
+}
+
+/// Platform-wide settings the operator controls. **Exactly one row, id = 'default'**
+/// (CHECK PlatformSetting_singleton), inserted by migration 20261207120000_platform_fee_settings.
+///
+/// `gatewayFee*` is the take rate on a GATEWAY order for every org whose own
+/// `Organization.platformFeeBps` / `platformFeeFlatPaise` are NULL. Written only through
+/// `POST /api/admin/fees` (`ADMIN_SECRET`), never by an organizer. A change affects new orders
+/// only: each order snapshots the rate it was priced at.
+///
+/// Bounds are CHECKed in SQL (0..2500 bps, 0..10000 paise), matching the Zod bounds, because the
+/// two columns multiply into every gateway order.
+model PlatformSetting {
+  id                  String   @id @default("default")
+  gatewayFeeBps       Int
+  gatewayFeeFlatPaise Int
+  /// The platform-wide WhatsApp switch, set by the operator from /admin (`POST /api/admin/whatsapp`
+  /// `{scope:"PLATFORM"}`), logged in `OperatorAction`. Off here stops every organization at the
+  /// next enqueue *and* the next dispatch, without a redeploy. The deployment's
+  /// `WHATSAPP_NOTIFICATIONS_ENABLED` is still the ceiling above it: this cannot turn on what the
+  /// environment has switched off. Migration default `true`, so shipping it changed nothing at the
+  /// platform level (production already had the env switch on).
+  whatsappEnabled     Boolean  @default(true)
+  /// Platform GST rates in basis points (1800 = 18%), set by the operator from /admin
+  /// (`POST /api/admin/gst`). `ticketGstBps` is charged on the ticket value of every order on
+  /// every rail; `feeGstBps` on the platform fee (so only where a fee exists). Organizations may
+  /// override either (`Organization.ticketGstBps` / `feeGstBps`). Migration default 0 for both, so
+  /// shipping GST moved no price: the operator turns it on. CHECK 0..4000.
+  ticketGstBps        Int      @default(0)
+  feeGstBps           Int      @default(0)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 }

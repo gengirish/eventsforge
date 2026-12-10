@@ -1,4 +1,8 @@
 /**
+ * ── OBSOLETE since 2026-12-06 ── The GATEWAY rail was re-opened for new events two days after it
+ * was retired. Do NOT run `--execute`: it would move live GATEWAY events onto UPI_VPA against the
+ * organizer's choice. The dry run still lists legacy gateway back-office, which is harmless.
+ *
  * Finish retiring the GATEWAY rail — the operator half of migration
  * 20261204120000_retire_gateway_rail (product decision of 2026-12-04: IntelliForge stops
  * collecting buyer money into its own Razorpay merchant account).

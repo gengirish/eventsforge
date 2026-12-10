@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { Prisma, type AdminRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { retiredSlugOwner } from "@/lib/org-slug";
 import type { ApiResponse } from "@/lib/api-response";
 import { getSigningKeys, type SigningKey } from "@/lib/tickets";
 
@@ -58,7 +59,9 @@ export type AuthErrorCode =
   | "NO_ADMIN"
   | "FORBIDDEN"
   /** `/api/admin/*` — a platform operator's shared secret, not an organizer's session. */
-  | "BAD_ADMIN_SECRET";
+  | "BAD_ADMIN_SECRET"
+  /** `/api/admin/*` — signed in, but not on `OPERATOR_CLERK_USER_IDS` (src/lib/operators.ts). */
+  | "NOT_OPERATOR";
 
 /**
  * Thrown by `requireSession()` / `requireRole()`. Handlers do not catch it — `withApiErrors`
@@ -338,6 +341,8 @@ export type BootstrapResult =
  * unique, so two concurrent bootstraps cannot both land, and the loser is reported as a
  * conflict rather than silently creating a second orphan organization.
  */
+class SlugRetired extends Error {}
+
 export async function bootstrapOrganization(
   input: BootstrapInput
 ): Promise<BootstrapResult> {
@@ -359,6 +364,10 @@ export async function bootstrapOrganization(
         data: { name: input.orgName, slug: input.slug },
         select: { id: true, slug: true },
       });
+      // A renamed org's old slug keeps redirecting to it and is never handed to anyone else --
+      // including a brand-new org whose name happens to slugify to it (Phase 3 review H1).
+      // After the write, for the reason on `retiredSlugOwner()`.
+      if (await retiredSlugOwner(tx, org.slug)) throw new SlugRetired();
       const admin = await tx.admin.create({
         data: {
           orgId: org.id,
@@ -382,6 +391,9 @@ export async function bootstrapOrganization(
       },
     };
   } catch (err) {
+    if (err instanceof SlugRetired) {
+      return { ok: false, status: 409, error: "That organization handle is already taken" };
+    }
     if (
       err instanceof Prisma.PrismaClientKnownRequestError &&
       err.code === "P2002"
@@ -572,7 +584,7 @@ function verifyScannerPinToken(token: string, eventId: string): PinTokenClaim {
 }
 
 export type ScannerPinExchangeResult =
-  | { ok: true; token: string; expiresAt: string }
+  | { ok: true; token: string; expiresAt: string; eventTitle: string }
   | { ok: false; reason: "NOT_FOUND" | "NO_PIN_SET" | "INVALID_PIN" | "NOT_CONFIGURED" };
 
 /**
@@ -589,7 +601,10 @@ export async function exchangeScannerPin(
 ): Promise<ScannerPinExchangeResult> {
   const event = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { scannerPinHash: true },
+    // `title` rides along so the scanner can name the event it is signed into — a volunteer who
+    // typed the wrong event id must see the wrong name before admitting anybody. Read only after
+    // the PIN matches, so it is never an oracle for an unauthenticated caller.
+    select: { scannerPinHash: true, title: true },
   });
   if (!event) return { ok: false, reason: "NOT_FOUND" };
   if (!event.scannerPinHash) return { ok: false, reason: "NO_PIN_SET" };
@@ -598,7 +613,7 @@ export async function exchangeScannerPin(
   }
   const signed = signScannerPinToken(eventId, label);
   if (!signed) return { ok: false, reason: "NOT_CONFIGURED" };
-  return { ok: true, token: signed.token, expiresAt: signed.expiresAt };
+  return { ok: true, token: signed.token, expiresAt: signed.expiresAt, eventTitle: event.title };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

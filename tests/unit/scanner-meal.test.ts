@@ -8,6 +8,7 @@ import {
   findLocalCheckin,
   findLocalRedemption,
   loadManifest,
+  markSynced,
   saveManifest,
   verifyAgainstManifest,
   verifyMealAgainstManifest,
@@ -61,6 +62,8 @@ const ticket = (over: Partial<ManifestTicketDto> = {}): ManifestTicketDto => {
     name: "Priya Sharma",
     tierName: "Dinner Pass",
     hmac: "",
+    checkedInAt: null,
+    checkedInBy: null,
     ...over,
   };
   return { ...merged, hmac: over.hmac ?? shipped(merged.id) };
@@ -73,6 +76,7 @@ const meal = (over: Partial<ManifestMealDto> = {}): ManifestMealDto => {
     ticketId: TICKET_ID,
     name: "Priya Sharma",
     hmac: "",
+    redeemedAt: null,
     ...over,
   };
   return { ...merged, hmac: over.hmac ?? shipped(`meal:${merged.couponId}`) };
@@ -562,5 +566,29 @@ describe("the local queue keeps admissions and meals apart", () => {
     expect(redemption.id).not.toBe(checkin.id);
     expect(redemption.couponId).toBe(COUPON_ID);
     expect(redemption.ticketId).toBe(TICKET_ID);
+  });
+});
+
+describe("the delta cursor is stored with what the delta taught (review 2026-12-09)", () => {
+  beforeEach(() => {
+    installFakeIndexedDb();
+  });
+
+  it("a full download starts the cursor at its own cut; deltas move it forward, never back", async () => {
+    await saveManifest(dto({ issuedAt: "2026-08-01T10:00:00.000Z" }));
+    expect((await loadManifest("evt_1"))?.deltaSince).toBe("2026-08-01T10:00:00.000Z");
+
+    await applyDelta("evt_1", [], ["tkt_x"], {}, [], "2026-08-01T11:00:00.000Z");
+    expect((await loadManifest("evt_1"))?.deltaSince).toBe("2026-08-01T11:00:00.000Z");
+
+    await markSynced("evt_1", "2026-08-01T11:05:00.000Z");
+    expect((await loadManifest("evt_1"))?.deltaSince).toBe("2026-08-01T11:05:00.000Z");
+
+    // A slow response from an older request must not rewind it.
+    await markSynced("evt_1", "2026-08-01T10:30:00.000Z");
+    expect((await loadManifest("evt_1"))?.deltaSince).toBe("2026-08-01T11:05:00.000Z");
+
+    // `cachedAt` (the TTL backstop) is untouched by all of it.
+    expect((await loadManifest("evt_1"))?.issuedAt).toBe("2026-08-01T10:00:00.000Z");
   });
 });

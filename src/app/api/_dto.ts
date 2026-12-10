@@ -15,7 +15,9 @@ import type {
 } from "@prisma/client";
 import { seatsAvailable } from "@/lib/seats";
 import type { ForwardTarget } from "@/lib/whatsapp-forward";
-import { planLimits, type PlanLimits } from "@/lib/plan-limits";
+import type { GatewayFee } from "@/lib/platform-fees";
+import type { WhatsAppSwitchView } from "@/lib/whatsapp-switch-rules";
+import { resolveOrgLimits, type OrgLimits } from "@/lib/plan-limits";
 import type {
   OrderRefundSummary,
   ProcessRefundResult,
@@ -87,17 +89,32 @@ export type OrgDto = {
    */
   finance: OrgFinanceDto | null;
   /**
+   * Where the organizer's own WhatsApp notifications go (`Organization.notificationPhone`, e.g.
+   * "New booking for …"). `null` for anyone below OWNER, like `finance`: it is a private number,
+   * deliberately not `supportPhone`, which is printed on public pages.
+   */
+  notifications: {
+    notificationPhone: string | null;
+    /**
+     * Every WhatsApp gate for this org and the verdict (`resolveWhatsAppSwitch()`): the owner's
+     * own switch is `orgEnabled`; the rest are read-only here and explain why the switch alone
+     * may not be enough. `null` when the caller did not load it.
+     */
+    whatsapp: WhatsAppSwitchView | null;
+  } | null;
+  /**
    * The Razorpay Connect rail (PLAN-RAZORPAY-CONNECT.md). NEVER carries a token, encrypted or
    * not - by construction, because the loader selects status columns only.
    */
   razorpayConnect: RazorpayConnectDto;
   /**
-   * The org's plan and what it allows (src/lib/plan-limits.ts). Visible to every admin: a
+   * The org's plan and what it allows, operator overrides applied (`resolveOrgLimits()` in
+   * src/lib/plan-limits.ts). Visible to every admin: a
    * MANAGER sizing a tier or adding a question needs the limit as much as an OWNER does, and it
    * is not finance data. The server enforces it regardless; this is so the UI can say so first.
    */
   plan: OrgPlan;
-  planLimits: PlanLimits;
+  planLimits: OrgLimits;
 };
 
 /**
@@ -119,8 +136,12 @@ export type RazorpayConnectDto = {
 };
 
 export type OrgFinanceDto = {
-  platformFeeBps: number;
-  platformFeeFlatPaise: number;
+  /**
+   * The *effective* take rate on this org's GATEWAY orders (`resolveGatewayFee()`), and whether
+   * it is the org's own override or the platform rate it inherits. Read-only here: only the
+   * operator sets either (`POST /api/admin/fees`). `null` only if the org row vanished mid-request.
+   */
+  gatewayFee: GatewayFee | null;
   feeBearer: FeeBearer;
   payoutAccountName: string | null;
   payoutAccountLast4: string | null;
@@ -136,7 +157,11 @@ export type OrgFinanceDto = {
 export function toOrgDto(
   org: Organization,
   includeFinance: boolean,
-  razorpayConnect: RazorpayConnectDto
+  razorpayConnect: RazorpayConnectDto,
+  /** `loadGatewayFee(orgId)`; read only when `includeFinance`, so pass `null` otherwise. */
+  gatewayFee: GatewayFee | null = null,
+  /** `loadWhatsAppSwitchView(org)`; read only when `includeFinance`, so pass `null` otherwise. */
+  whatsapp: WhatsAppSwitchView | null = null
 ): OrgDto {
   return {
     id: org.id,
@@ -155,8 +180,7 @@ export function toOrgDto(
     brandColor: org.brandColor,
     finance: includeFinance
       ? {
-          platformFeeBps: org.platformFeeBps,
-          platformFeeFlatPaise: org.platformFeeFlatPaise,
+          gatewayFee,
           feeBearer: org.feeBearer,
           payoutAccountName: org.payoutAccountName,
           payoutAccountLast4: org.payoutAccountLast4,
@@ -164,9 +188,10 @@ export function toOrgDto(
           payoutVpa: org.payoutVpa,
         }
       : null,
+    notifications: includeFinance ? { notificationPhone: org.notificationPhone, whatsapp } : null,
     razorpayConnect,
     plan: org.plan,
-    planLimits: planLimits(org.plan),
+    planLimits: resolveOrgLimits(org.plan, org.planOverrides),
   };
 }
 
@@ -268,6 +293,8 @@ export type EventListItemDto = {
    * at checkout — this is the *live* setting, not any particular order's history.
    */
   paymentMode: PaymentMode;
+  /** `Event.hiddenFromPublic`: unlisted from `/` and the org page; `/e/<slug>` still sells. */
+  hiddenFromPublic: boolean;
 };
 
 export type EventDto = EventListItemDto & {
@@ -318,6 +345,7 @@ export function toEventListItemDto(
     tierCount: event._count?.ticketTypes ?? 0,
     createdAt: iso(event.createdAt),
     paymentMode: event.paymentMode,
+    hiddenFromPublic: event.hiddenFromPublic,
   };
 }
 
@@ -569,6 +597,15 @@ export type ManifestTicketDto = {
   code: string;
   name: string;
   tierName: string;
+  /**
+   * When the server latched this ticket in, or null. Lets every phone count the whole event's
+   * progress and refuse a rescan made on *another* phone while offline — docs/scanner/
+   * PROPOSAL-progress.md §A. Advisory: the check-in endpoint's conditional UPDATE is still the
+   * only latch, and a phone treats this as evidence for amber, never as a check-in.
+   */
+  checkedInAt: string | null;
+  /** Who latched it, resolved by `checkedInByLabel()` exactly as the 409 resolves it. */
+  checkedInBy: string | null;
 };
 
 /**
@@ -585,6 +622,8 @@ export type ManifestMealDto = {
   ticketId: string;
   name: string;
   hmac: string;
+  /** When the coupon was collected, or null — the cut-time half of the delta's `redeemed`. */
+  redeemedAt: string | null;
 };
 
 /** GET /api/events/[id]/manifest */
@@ -656,6 +695,11 @@ export type EventManifestDeltaDto = {
    * attribution field; this route sends the richer `{ couponId, redeemedAt }` shape.
    */
   redeemed: { couponId: string; redeemedAt: string }[];
+  /**
+   * Tickets checked in since `since`, from any scanner — mirrors `redeemed` for meals. Upserted by
+   * `ticketId` into the cached manifest. Advisory, like `ManifestTicketDto.checkedInAt`.
+   */
+  checkedIn: { ticketId: string; checkedInAt: string; by: string }[];
   signature: string;
 };
 
@@ -772,15 +816,19 @@ export type OrderStatsDto = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * `POST /api/orders/[id]/whatsapp` success body — the WhatsApp analogue of `OrderResendDto`.
+ * `POST /api/orders/[id]/whatsapp` success body — "Resend ticket on WhatsApp", through Omnly.
  *
- * `toPhones` is reported by the sender (which numbers `notify()` actually delivered to), not
- * re-derived after the fact, for the identical reason `OrderResendDto.toEmails` is — see that
- * type's doc comment and CLAUDE.md's note on `groupByCurrentHolder()`. A list, not one phone,
- * because a transferred ticket reaches its new holder's number and not the buyer's.
+ * `toPhone` is the number the queued messages are addressed to, reported by
+ * `resendOrderTicketsWhatsApp()` rather than re-derived — the same reason `OrderResendDto.toEmails`
+ * is. One number, not a list: WhatsApp goes to the booking's buyer only, and only for tickets they
+ * still hold (a transferred ticket is not resent to the buyer, whose link was rotated away).
+ *
+ * `queued` is how many messages this press wrote; 0 means a racing press already queued the same
+ * resend. Queued is not delivered — the badge on the order shows what happened next.
  */
 export type OrderWhatsappDto = {
-  toPhones: string[];
+  toPhone: string;
+  queued: number;
   resentAt: string;
 };
 
@@ -939,3 +987,6 @@ export type InviteDto = {
   deliveryError: string | null;
   recipients: string[];
 };
+
+/** `PUT /api/org/slug` (QA D10). `changed` is false when the slug submitted was already current. */
+export type OrgSlugDto = { slug: string; previousSlug: string; changed: boolean };

@@ -72,6 +72,7 @@ describe("computeSettlementTotals", () => {
           id: "a",
           totalPaise: 100_000,
           platformFeePaise: 3_000,
+          feeGstPaise: 0,
           gatewayFeePaise: 2_000,
           refundedPaise: 0,
         },
@@ -79,6 +80,7 @@ describe("computeSettlementTotals", () => {
           id: "b",
           totalPaise: 50_000,
           platformFeePaise: 1_500,
+          feeGstPaise: 0,
           gatewayFeePaise: 1_000,
           refundedPaise: 10_000,
         },
@@ -95,6 +97,21 @@ describe("computeSettlementTotals", () => {
       totals.grossPaise - totals.platformFeePaise - totals.gatewayFeePaise - totals.refundedPaise
     );
     expect(totals.netPaise).toBe(132_500);
+  });
+
+  it("deducts GST on the fee beside the fee, and pays ticket GST out inside gross", () => {
+    // ₹1,000 tickets + ₹180 ticket GST (organizer's) + ₹30 fee + ₹5.40 fee GST (IntelliForge's),
+    // BUYER bearing: the buyer paid 1,215.40.
+    const totals = computeSettlementTotals(
+      [{ id: "g", totalPaise: 121_540, platformFeePaise: 3_000, feeGstPaise: 540, gatewayFeePaise: 2_000, refundedPaise: 0 }],
+      []
+    );
+    expect(totals.feeGstPaise).toBe(540);
+    expect(totals.netPaise).toBe(
+      totals.grossPaise - totals.platformFeePaise - totals.feeGstPaise - totals.gatewayFeePaise - totals.refundedPaise
+    );
+    // The organizer receives their tickets AND the GST collected on them, less Razorpay's cut.
+    expect(totals.netPaise).toBe(100_000 + 18_000 - 2_000);
   });
 
   it("goes negative when carried-forward refunds exceed new sales", () => {

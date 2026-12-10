@@ -1,4 +1,4 @@
-{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/event-form.tsx, src/app/t/[token]/page.tsx */}
+{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/event-form.tsx, src/app/t/[token]/page.tsx, src/lib/whatsapp-switch.ts, src/lib/whatsapp-switch-rules.ts, src/components/dashboard/org-form.tsx, src/components/dashboard/whatsapp-button.tsx */}
 
 A ticket is delivered by email as soon as an order is paid. When that does not land, the delivery
 card on the order page is where you fix it.
@@ -44,7 +44,10 @@ what you see is where the mail went.
 
 ## WhatsApp
 
-Two different buttons, and only one of them works today.
+WhatsApp is **off for your organization until you switch it on**: in **Settings**, under
+**WhatsApp**, tick **Send WhatsApp messages for this organization** and save. Even then, a buyer
+gets WhatsApp messages only if they ticked the WhatsApp box at checkout — nobody receives one they
+did not ask for — and email is sent either way.
 
 <Card>
 <CardHeader>
@@ -52,13 +55,21 @@ Two different buttons, and only one of them works today.
 </CardHeader>
 <CardContent>
 
-- **WhatsApp** sends through our messaging service. **It is not configured yet**, so this returns
-  a "not configured" result rather than delivering anything.
-- **Forward myself** is the one that works. It hands you a ready-made WhatsApp link per current
-  holder, which you open in *your own* WhatsApp and send. Nothing is sent by us.
+- **Resend the ticket on WhatsApp** sends the ticket again through our messaging service, to a
+  buyer who ticked the WhatsApp box. If your organization has WhatsApp switched off, the button
+  says so instead of sending, and tells you why.
+- **Forward myself** always works, switch or no switch. It hands you a ready-made WhatsApp link
+  per current holder, which you open in *your own* WhatsApp and send. Nothing is sent by us.
 
 </CardContent>
 </Card>
+
+<Callout tone="note" title="Ticked the box, still nothing sent?">
+The Settings card says when something above your own switch is holding WhatsApp back — for
+example, if IntelliForge has paused it for every organization. Your choice is kept and applies
+again as soon as that is lifted. Messages that come due while WhatsApp is off are skipped, not
+saved up and sent later in a burst.
+</Callout>
 
 The forward button produces **one message per holder**, for the same reason a resend produces one
 email per holder: a transferred ticket's link must never travel in the buyer's message. Where we

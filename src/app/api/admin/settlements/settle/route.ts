@@ -1,5 +1,8 @@
 import type { NextRequest } from "next/server";
-import { apiError, apiOk, requireAdminSecret, withApiErrors } from "@/lib/auth";
+import { apiError, apiOk, withApiErrors } from "@/lib/auth";
+import { settlementsOrg } from "@/lib/admin-console";
+import { reasonRefusal, recordOperatorAction, requireOperator } from "@/lib/operators";
+import { prisma } from "@/lib/prisma";
 import { getClientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { markSettlementsPaid } from "@/lib/settlements";
 import { firstIssueMessage, settlementSettleSchema } from "@/lib/validations";
@@ -41,7 +44,7 @@ const FAILURE_MESSAGE = {
 } as const;
 
 export const POST = withApiErrors(async (req: NextRequest): Promise<Response> => {
-  requireAdminSecret(req);
+  const operator = await requireOperator(req);
 
   if (!(await rateLimitAsync(`admin-settlement-settle:${getClientIp(req)}`, 30, 60_000))) {
     return apiError("Too many requests", 429);
@@ -50,6 +53,8 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
   const raw = await req.json().catch(() => null);
   const parsed = settlementSettleSchema.safeParse(raw);
   if (!parsed.success) return apiError(firstIssueMessage(parsed.error), 400);
+  const noReason = reasonRefusal(operator, parsed.data.reason);
+  if (noReason) return apiError(noReason, 400);
 
   const result = await markSettlementsPaid(parsed.data.ids, {
     utrReference: parsed.data.utrReference,
@@ -58,6 +63,16 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
 
   if (!result.ok) {
     return apiError(FAILURE_MESSAGE[result.reason], FAILURE_STATUS[result.reason]);
+  }
+
+  // After the commit, for the reason the cut route gives. A replay that settled nothing logs nothing.
+  if (result.settled.length > 0) {
+    await recordOperatorAction(prisma, { operator, reason: parsed.data.reason }, {
+      kind: "SETTLEMENT_PAID",
+      org: await settlementsOrg(result.settled),
+      before: null,
+      after: { settlementIds: result.settled, utrReference: parsed.data.utrReference.trim() },
+    });
   }
 
   return apiOk<SettlementSettleDto>({

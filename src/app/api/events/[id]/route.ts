@@ -4,9 +4,6 @@ import { Prisma, type EventStatus, type PaymentMode } from "@prisma/client";
 import { apiError, apiOk, requireRole, withApiErrors } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
-  GATEWAY_RETIRED_CODE,
-  GATEWAY_RETIRED_MESSAGE,
-  GATEWAY_RETIRED_PUBLISH_MESSAGE,
   UNPUBLISH_HAS_TICKETS_CODE,
   unpublishHasTicketsMessage,
   eventUpdateSchema,
@@ -18,8 +15,15 @@ import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 import { toEventDto, type EventDto } from "@/app/api/_dto";
 import { planLimitResponse } from "@/app/api/_plan";
-import { checkPublish, loadOrgPlan, paymentModeRefusal } from "@/lib/plans";
+import { checkPublish, loadOrgLimits, paymentModeRefusal } from "@/lib/plans";
 import { TIER_ORDER_BY } from "@/lib/tier-order";
+import { describeScheduleEdit } from "@/lib/notification-templates";
+import {
+  onEventCancelled,
+  onEventScheduleChanged,
+  scheduleWhatsAppDispatch,
+} from "@/lib/whatsapp-outbox";
+import { revalidatePublicPaths } from "@/lib/revalidate-public";
 
 /**
  * GET    /api/events/[id]  — one event with its tiers. MANAGER+.
@@ -76,6 +80,9 @@ export const PATCH = withApiErrors(
         publishedAt: true,
         paymentMode: true,
         registrationClosesAt: true,
+        venueName: true,
+        venueAddress: true,
+        isOnline: true,
         _count: { select: { ticketTypes: true } },
       },
     });
@@ -113,28 +120,6 @@ export const PATCH = withApiErrors(
     // otherwise whatever it already was. Needed below regardless of whether `status` itself is
     // being changed, since a caller can flip `paymentMode` and `status` in the same request.
     const nextPaymentMode: PaymentMode = input.paymentMode ?? current.paymentMode;
-
-    // GATEWAY is retired for new choices (2026-12-04). A straggler still on it sends
-    // `paymentMode: "GATEWAY"` unchanged with every edit, which is accepted; switching ONTO it is
-    // refused. An already-PUBLISHED straggler stays published and keeps selling.
-    if (input.paymentMode === "GATEWAY" && current.paymentMode !== "GATEWAY") {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_MESSAGE },
-        { status: 409 }
-      );
-    }
-    // Publishing (not already published) onto the retired rail is refused; the organizer must
-    // choose a live rail first. Checked before the tier/VPA checks so the message is the real cause.
-    if (
-      nextStatus === "PUBLISHED" &&
-      current.status !== "PUBLISHED" &&
-      nextPaymentMode === "GATEWAY"
-    ) {
-      return NextResponse.json<ApiResponse<never>>(
-        { success: false, code: GATEWAY_RETIRED_CODE, error: GATEWAY_RETIRED_PUBLISH_MESSAGE },
-        { status: 409 }
-      );
-    }
 
     // Unpublishing removes /e/[slug] (the public loader serves only PUBLISHED/COMPLETED) while
     // every ticket stays valid, so an event with holders needs an explicit acknowledgement.
@@ -177,7 +162,7 @@ export const PATCH = withApiErrors(
     // it echoes the value back unchanged with every edit, and that stays accepted. Publishing
     // checks every limit at once, since it is the moment a draft becomes reachable by buyers.
     if (input.paymentMode !== undefined && input.paymentMode !== current.paymentMode) {
-      const refusal = paymentModeRefusal(await loadOrgPlan(session.orgId), input.paymentMode);
+      const refusal = paymentModeRefusal(await loadOrgLimits(session.orgId), input.paymentMode);
       if (refusal) return planLimitResponse(refusal);
     }
     if (nextStatus === "PUBLISHED" && current.status !== "PUBLISHED") {
@@ -199,9 +184,9 @@ export const PATCH = withApiErrors(
     // CHECK short of a trigger, and a DRAFT event is allowed to have no VPA yet.
     //
     // Checked whenever the event WILL BE live on UPI after this PATCH: publishing one, or moving
-    // an already-PUBLISHED one onto UPI. The second case used to be unchecked, and it is exactly
-    // what a gateway straggler's organizer is told to do (2026-12-04, GATEWAY_RETIRED) — so a
-    // live page could be switched onto a rail that refuses every paid cart.
+    // an already-PUBLISHED one onto UPI. The second case used to be unchecked (found while the
+    // gateway was retired, 2026-12-04 to 2026-12-06), so a live page could be switched onto a
+    // rail that refuses every paid cart.
     const enteringUpiRail =
       nextPaymentMode === "UPI_VPA" &&
       (nextStatus ?? current.status) === "PUBLISHED" &&
@@ -257,6 +242,16 @@ export const PATCH = withApiErrors(
       }
     }
 
+    // What attendees were told: the date, time and venue. Only a real change to one of them bumps
+    // `scheduleVersion`, so fixing a typo in the description never messages anybody.
+    const scheduleChange = describeScheduleEdit(current, {
+      startsAt: input.startsAt ? startsAt : undefined,
+      endsAt: input.endsAt ? endsAt : undefined,
+      venueName: nullable(input.venueName),
+      venueAddress: nullable(input.venueAddress),
+      isOnline: input.isOnline,
+    });
+
     try {
       const event = await prisma.event.update({
         where: { id: current.id },
@@ -281,6 +276,7 @@ export const PATCH = withApiErrors(
           longitude: input.longitude,
           paymentMode: input.paymentMode,
           transfersEnabled: input.transfersEnabled,
+          hiddenFromPublic: input.hiddenFromPublic,
           attendeeGroupUrl: nullable(input.attendeeGroupUrl),
           // `null` clears the deadline; `undefined` leaves it alone. Recomputed above rather
           // than passed straight through, because the check needs the merged value.
@@ -290,11 +286,42 @@ export const PATCH = withApiErrors(
           // POST /api/events and PLAN-REFUNDS-SCANNER.md §S0/§S1.
           status: nextStatus,
           ...statusTimestamps(current.status, nextStatus),
+          ...(scheduleChange ? { scheduleVersion: { increment: 1 } } : {}),
         },
         include: {
           ticketTypes: { orderBy: TIER_ORDER_BY },
+          org: { select: { slug: true } },
         },
       });
+
+      // WhatsApp (src/lib/whatsapp-outbox.ts). Each call is one UPDATE that cancels what is still
+      // queued plus, when the event has bookings, one fan-out job row — never a loop over
+      // attendees. The fan-out runs after this response has gone out. Neither call throws.
+      const cancelledNow = event.status === "CANCELLED" && current.status !== "CANCELLED";
+      if (cancelledNow) {
+        await onEventCancelled({
+          orgId: session.orgId,
+          eventId: event.id,
+          cancelledAt: event.cancelledAt ?? new Date(),
+          scheduleVersion: event.scheduleVersion,
+        });
+        scheduleWhatsAppDispatch(`event ${event.id} cancelled`);
+      } else if (scheduleChange && event.status !== "CANCELLED") {
+        await onEventScheduleChanged({
+          orgId: session.orgId,
+          eventId: event.id,
+          scheduleVersion: event.scheduleVersion,
+          change: scheduleChange,
+        });
+        scheduleWhatsAppDispatch(`event ${event.id} rescheduled`);
+      }
+
+      // QA D9: hiding or listing an event changes what `/` and the org page list, so refresh
+      // them now rather than after their five-minute ISR window. Never throws.
+      if (input.hiddenFromPublic !== undefined) {
+        const orgSlug = event.org?.slug;
+        revalidatePublicPaths(["/", `/e/${event.slug}`, ...(orgSlug ? [`/o/${orgSlug}`] : [])]);
+      }
 
       return apiOk<EventDto>(toEventDto(event));
     } catch (err) {

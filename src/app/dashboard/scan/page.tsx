@@ -35,6 +35,7 @@ export default async function DashboardScanPage() {
   if (state.kind !== "ready") return null;
 
   const { current, past } = await loadScannerEvents(state.session);
+  const now = new Date();
 
   return (
     <div className="space-y-6">
@@ -74,7 +75,7 @@ export default async function DashboardScanPage() {
             <h2 className="text-[19px] tracking-[-0.01em]">Live and upcoming</h2>
             <HelpLink to="organizers/setting-the-door-pin" />
           </div>
-          <ScannerEventList events={current} canManage={state.canManage} />
+          <ScannerEventList events={current} canManage={state.canManage} now={now} />
         </section>
       ) : null}
 
@@ -88,7 +89,7 @@ export default async function DashboardScanPage() {
             event id and not on status. Hiding these would only mean an organizer could not find
             a link that still works.
           */}
-          <ScannerEventList events={past} canManage={state.canManage} muted />
+          <ScannerEventList events={past} canManage={state.canManage} now={now} muted />
         </section>
       ) : null}
     </div>

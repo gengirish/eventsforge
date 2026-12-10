@@ -1,18 +1,18 @@
-{/* Sources: src/components/scan/scan-mode-bar.tsx, src/lib/scan-mode.ts, src/components/scan/scanner-screen.tsx, src/lib/meal-coupons.ts */}
+{/* Sources: src/components/scan/scanner-top-bar.tsx, src/components/scan/verdict-copy.ts, src/components/scan/scan-mode-bar.tsx, src/components/scan/scan-mode.ts, src/components/scan/scanner-screen.tsx, src/components/scan/camera-panel.tsx, src/lib/meal-coupons.ts */}
 
-One scanner, two jobs. The switch is at the top of the screen and it changes what a scan *does*,
-not just what it looks for.
+One scanner, two jobs. The **Entry / Food coupon** switch near the top of the screen changes what a
+scan *does*, not just what it looks for.
 
 ## The two modes
 
 <Card>
 <CardHeader>
-<CardTitle>ENTRY and FOOD</CardTitle>
+<CardTitle>Entry and Food coupon</CardTitle>
 </CardHeader>
 <CardContent>
 
-- **ENTRY** — checks people in at a door. Uses up nobody's meal coupon.
-- **FOOD** — collects meal coupons at a counter. Checks nobody in.
+- **Entry** — checks people in at a door. Uses up nobody's meal coupon.
+- **Food coupon** — collects meal coupons at a counter. Checks nobody in.
 
 </CardContent>
 </Card>
@@ -22,17 +22,19 @@ consume the other.
 
 ## Reading the screen
 
-The mode bar always states what the current mode does in a full sentence — *"Checking people in ·
-no meal coupon is used by these scans"*, or *"Collecting meal coupons · nobody is checked in by
-these scans"*. If you are unsure which mode you are in, read that line rather than the highlight.
+Under the switch, one line says what the current mode does — *"Scans admit people. No meal coupon
+is used."*, or *"Scans use meal coupons. Nobody is checked in."* If you are unsure which mode you are
+in, read that line rather than the highlight. The top bar says it too: **Door** or **Food counter**,
+next to your name.
 
-The aiming frame is tinted differently per mode, and the green verdict changes wording: **"Let them
-in"** in ENTRY, **"Give the meal"** in FOOD.
+The aiming frame is white in Entry and amber in Food coupon, the box at the bottom asks for a ticket
+code or a coupon code, and the green verdict changes wording: **Admit** in Entry, **Give meal** in
+Food coupon. Every verdict card also names the mode in its top corner — *Entry · Gate 2*.
 
 ## The mode sticks
 
 Your choice is remembered on that phone, per event. A phone stationed at a food counter stays in
-FOOD mode across restarts, which is what you want — but it also means a phone handed from the door
+Food coupon mode across restarts, which is what you want — but it also means a phone handed from the door
 to the counter arrives in the wrong mode.
 
 <Callout tone="warning" title="Check the mode when you take over a phone">
@@ -40,24 +42,24 @@ The most common mistake at a multi-station event is a phone that changed job wit
 mode. Ten seconds of reading the mode bar at handover saves a queue.
 </Callout>
 
-## "Wrong scanner mode"
+## "Wrong mode"
 
-Scanning an entry ticket at a food counter, or a meal coupon at a door, produces a violet **Wrong
-scanner mode** verdict.
+Scanning an entry ticket at a food counter, or a meal coupon at a door, produces a dark **Wrong
+mode** card with a violet icon, saying which kind of code it was and *"Nothing was recorded."*
 
 <Callout tone="note" title="Nothing was recorded, and nobody did anything wrong">
 This is the scanner telling you it is in the wrong mode. It is deliberately not shown as a
 refusal: the attendee's code is perfectly valid, and treating an operator's mode mistake as a bad
 ticket would accuse somebody of forgery in front of a queue.
 
-Switch the mode at the top, then scan again.
+Tap **Switch to Food coupon** (or **Switch to Entry**) on the card, then scan again.
 </Callout>
 
-## If FOOD mode shows nothing
+## If Food coupon mode shows nothing
 
-A screen saying *"No meal coupons on this device"* means either the list needs re-downloading, or
-this event has no meal-bearing ticket types at all. It offers both a re-download and a way back to
-ENTRY.
+A camera panel saying *"No meal coupons on this phone"* means either the list needs
+re-downloading, or this event has no meal-bearing ticket types at all. Tap **Re-download the list**
+for the first; for the second, switch back to **Entry**.
 
 Only ticket types the organizer marked as including a meal generate coupons.
 

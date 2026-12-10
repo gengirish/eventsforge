@@ -192,6 +192,7 @@ export const loadPublicEvent = cache(
       latitude: row.latitude,
       longitude: row.longitude,
       publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
+      unlisted: row.hiddenFromPublic,
       updatedAt: row.updatedAt.toISOString(),
       org,
       tiers: row.ticketTypes.map((t) => toPublicTier(t, nowMs, endsAtMs)),
@@ -212,7 +213,8 @@ export async function loadUpcomingEvents(limit = 12): Promise<PublicEventCard[]>
     const prisma = await db();
     const now = new Date();
     const rows = await prisma.event.findMany({
-      where: { status: "PUBLISHED", endsAt: { gte: now } },
+      // `hiddenFromPublic`: unlisted events never reach the landing page (QA D9).
+      where: { status: "PUBLISHED", hiddenFromPublic: false, endsAt: { gte: now } },
       orderBy: [{ startsAt: "asc" }],
       take: limit,
       include: {
@@ -230,6 +232,16 @@ export async function loadUpcomingEvents(limit = 12): Promise<PublicEventCard[]>
     return [];
   }
 }
+
+/**
+ * `/o/<old>` after a rename (QA D10): the org's current slug, or `null` if `orgSlug` was never
+ * retired. Called only after `loadOrgProfile()` has missed, so a slug somebody holds now always
+ * wins over a redirect. Same dynamic-import rule as `db()` above.
+ */
+export const loadRenamedOrgSlug = cache(async (orgSlug: string): Promise<string | null> => {
+  const { currentSlugForRetired } = await import("@/lib/org-slug");
+  return currentSlugForRetired(orgSlug);
+});
 
 export type PublicOrgProfile = {
   org: PublicOrg;
@@ -254,7 +266,8 @@ export const loadOrgProfile = cache(
 
     const now = new Date();
     const rows = await prisma.event.findMany({
-      where: { status: "PUBLISHED", org: { slug: orgSlug } },
+      // Unlisted events stay off the profile too, or it becomes the side channel to them.
+      where: { status: "PUBLISHED", hiddenFromPublic: false, org: { slug: orgSlug } },
       orderBy: [{ startsAt: "desc" }],
       take: 60,
       include: {

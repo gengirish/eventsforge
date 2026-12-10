@@ -227,8 +227,10 @@ const REQUIRED_DEEP_LINKS: Partial<Record<HelpArticleId, readonly string[]>> = {
   "attendees/getting-a-refund": ["src/components/public/refund-vpa-form.tsx"],
 
   "door/install-the-scanner-and-sign-in": ["src/components/scan/scanner-login.tsx"],
-  "door/entry-vs-food-mode": ["src/components/scan/scan-mode-bar.tsx"],
-  "door/what-each-verdict-means": ["src/components/scan/scanner-screen.tsx"],
+  // Both moved into the sync sheet in the 2026-12 scanner redesign: the brief removed the mode
+  // bar's "About these two modes" link to keep the door screen to one explanatory line.
+  "door/entry-vs-food-mode": ["src/components/scan/scanner-top-bar.tsx"],
+  "door/what-each-verdict-means": ["src/components/scan/scanner-top-bar.tsx"],
 };
 
 describe("in-product deep links", () => {

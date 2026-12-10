@@ -20,12 +20,13 @@ under `src/`:
 |---|---|
 | Inventory, checkout, promo, fees | `src/lib/{inventory,checkout,promo}.ts` |
 | Payment surface | `api/checkout/{hold,confirm}`, `api/webhooks/razorpay` |
+| Checkout review + consent | `order-summary.tsx`, the `review` step in `checkout-form.tsx`, `api/checkout/release` → `releaseCheckoutHold()` — itemised server-side charges and an unticked consent box before Razorpay opens; a quantity change releases the old order (binding: `orderId` **and** `razorpayOrderId`) and re-holds, never re-prices in the browser |
 | Direct UPI rail | `src/lib/upi.ts`, `api/checkout/claim`, `api/orders/[id]/{verify,reject}-payment`, `upi-checkout-panel.tsx`, `upi-verify-panel.tsx` |
 | Org / event / tier / field CRUD | `api/org/*`, `api/events/*` |
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
 | Labelled QR image | `src/lib/qr-label/`, `scripts/build-label-fonts.mjs`, `assets/fonts/` |
 | Check-in API | `api/scan/[eventId]/auth`, `api/tickets/[id]/checkin`, `api/events/[id]/scanner-pin` |
-| Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/scanner-store.ts` |
+| Door scanner PWA | `manifest.ts`, `public/sw.js`, `/scan`, `/scan/[eventId]`, `src/lib/{scanner-store,scan-resolve}.ts`, `src/components/scan/*` — see `docs/scanner/HANDOVER.md` |
 | Refund engine | `src/lib/refunds.ts`, `api/refunds/*`, `api/cron/drain-refunds`, `refund.*` webhook events |
 | Offline refund destination | `api/refunds/[id]/{request-vpa,payout}`, `api/refund-claim`, `/refund/[token]`, `refund-vpa-form.tsx` |
 | Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
@@ -56,7 +57,13 @@ under `src/`:
 | Event composer | `/dashboard/events/new`, `event-composer.tsx`, `composer-parts.tsx`, `use-map-pin.ts` |
 | Help centre | `/help/*`, `src/content/help/**`, `src/lib/help/{registry,links,verdicts}.ts`, `src/components/help/**` |
 | Discovery metadata | `src/app/sitemap.ts`, `src/app/robots.ts` |
-| Organization plans | `Organization.plan` (`OrgPlan`), `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/plan`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
+| Organization plans | `Organization.plan` (`OrgPlan`), `Organization.planOverrides`, `src/lib/{plan-limits,plans}.ts`, `api/admin/orgs/{plan,limits}`, `src/app/api/_plan.ts`, plan card on `/dashboard/billing` — see below |
+| Unlisted events | `Event.hiddenFromPublic` — off `/` and `/o/[orgSlug]`, `noindex` on `/e/[slug]`, **still sells by link**; `listing-toggle.tsx` |
+| Org slug rename | `OrgSlugHistory`, `src/lib/org-slug.ts`, `PUT /api/org/slug` (OWNER), `org-slug-card.tsx`; `/o/<old>` 308s to the current slug, a retired slug is **never reused, by anyone** (a cached 308 back to it would loop); bootstrap checks it too |
+| Platform fee config | `PlatformSetting`, nullable `Organization.platformFee*` overrides, `src/lib/platform-fees.ts`, `api/admin/fees`, `gateway-fee-text.ts` — see below |
+| Operator console | `/admin`, `src/components/admin/*`, `src/lib/{operators,operator-log,admin-console}.ts`, `OperatorAction`, `api/admin/{orgs,orgs/[id],actions}` — see below |
+| GST | `PlatformSetting.{ticketGstBps,feeGstBps}`, nullable `Organization.{ticketGstBps,feeGstBps}`, `Order.{ticketGst,feeGst}{Paise,BpsSnapshot}`, `src/lib/{platform-gst,gst-rules}.ts`, `api/admin/gst`, `price-breakdown.tsx`, the GST rows in `order-summary.tsx` / `QuoteSummary`, `gst-panel.tsx` — see below |
+| WhatsApp switches | `PlatformSetting.whatsappEnabled`, `Organization.{whatsappEnabled,whatsappBlocked}`, `src/lib/whatsapp-switch{,-rules}.ts`, `api/admin/whatsapp`, `whatsapp-switch-panel.tsx`, the WhatsApp card in `org-form.tsx` — see below |
 
 Both halves are proven in production, not merely built:
 
@@ -81,27 +88,218 @@ Both halves are proven in production, not merely built:
   scanner compared them with `!==`, so it refused **every genuine ticket**. Its unit test
   passed throughout, because the fixture used the same string on both sides.
 
-### `GATEWAY` is retired for new choices (2026-12-04)
+### `GATEWAY` — retired 2026-12-04, re-opened 2026-12-06, live in production 2026-12-07
 
-The owner's decision: **IntelliForge no longer collects buyer money into its own Razorpay merchant
-account.** New events sell on `UPI_VPA` or `RAZORPAY_CONNECT`. Migration
+Three rails are live choices for a new event: `UPI_VPA`, `GATEWAY` (IntelliForge's own Razorpay
+merchant account, labelled **IntelliForge Razorpay** — `GATEWAY_LABELS` in `src/lib/constants.ts`)
+and `RAZORPAY_CONNECT`. Every plan may choose `GATEWAY`.
+
+For two days it was not. The owner retired it on 2026-12-04 (migration
 `20261204120000_retire_gateway_rail` moved every `GATEWAY` event and org default to `UPI_VPA`, except
-a published, not-ended event whose org had no usable collection VPA: that one stays on `GATEWAY` and
-keeps selling (a "straggler"), because moving it would leave a live page that refuses every cart.
-`node --env-file=.env.local scripts/retire-gateway.mjs` lists the stragglers and the legacy gateway
-back-office still open; `--execute` moves each straggler once its org has a VPA.
+published "stragglers" whose org had no collection VPA), and every write path answered 409
+`GATEWAY_RETIRED`. On 2026-12-06 the owner re-opened it; the refusals, the code and the
+edit-form "retired" alert are gone, and a duplicated `GATEWAY` event now stays on `GATEWAY`. **The
+data migration was not reversed**: events and org defaults it moved stay on `UPI_VPA` until an
+organizer switches them back. `scripts/retire-gateway.mjs` is history; do not run `--execute`.
 
-- **The refusal is at the write boundary, never at checkout.** `GATEWAY_RETIRED` (409) on create,
-  on switching onto it, on publishing a non-published one, and on an org default. Echoing an unchanged
-  `GATEWAY` on a straggler PATCH is accepted (the edit form sends its whole field set). `/hold` is
-  untouched so stragglers sell, and every legacy path — platform webhook, confirm, refunds, settlement,
-  reconcile — stays, because money for older orders is still in IntelliForge's account.
-- A duplicated straggler lands on `UPI_VPA` (`event-duplicate.ts`).
-- Moving an **already-published** event onto UPI now requires a collection VPA, like publishing one
-  (`enteringUpiRail`). It used to be unchecked, and it is the exact switch a straggler is told to make.
-- **No rail charges a platform fee any more** — only `GATEWAY` ever did. The fee fields are gone from
-  the settings form; `PUT /api/org` still accepts them and they still snapshot onto any straggler order.
-- The enum value, `Order.paymentModeSnapshot`'s `GATEWAY` default and every historical order keep it.
+**Production rollout, 2026-12-07.** The re-open first merged into `fix/qa-2026-12-05` (PR #14),
+which never reached `master`, so it was not live until it was ported as PR #21 (`53d9549`). The order
+was **deploy first, migrate second**: the deploy went Ready at 11:38 UTC and
+`20261207120000_platform_fee_settings` was applied right after it, at 11:38:25. The reverse order
+breaks every paid checkout, because the old code throws on a NULL `platformFeeBps`. State after it:
+
+- `PlatformSetting` = 300 bps + 300 paise. 14 of 17 orgs inherit it. Three kept self-set overrides
+  from the OWNER-editable days: `aquila` 0/0 (its gateway events pay **no** platform fee),
+  `federal-bank-gunners` 0 bps + ₹1, `outskill-hyderabad` 200 bps + ₹3. Clear one with
+  `POST /api/admin/fees {scope:"ORG",orgSlug,inherit:true}` if it should not stand.
+- The events the retirement migration moved stay on `UPI_VPA` (not reversed); new events have
+  chosen `GATEWAY` since.
+- **The Razorpay dashboard webhook must name `https://www.eventsforge.app/api/webhooks/razorpay`.**
+  `eventsforge.intelliforge.tech` now 308s to `www`, and Razorpay does not follow redirects. A
+  webhook pointing at the old host fails every delivery, leaving only `/confirm` and the **daily**
+  `recoverPayments()` sweep. That is up to 24 hours paid-with-no-ticket.
+- **Re-proven with money, 2026-12-07 → 12-09.** First real purchase after the re-open:
+  `EF-7QFYQQ` / `pay_U9EUdruYGEOjyA`, 2026-12-07 17:05 UTC. By 2026-12-09, six paid gateway orders
+  across two orgs, every one delivered. Every `payment.captured` / `payment.failed` webhook landed
+  on the `www` host and processed in ≤ 11 s. The new fee resolver charged the inherited 300 bps +
+  ₹3 (e.g. `EF-8MR28Z`: ₹10 net → ₹13.30 total). The webhook host and the fee path are proven, not
+  merely built.
+- **An `ACKNOWLEDGED: ORDER_NOT_FOUND` row on this account is usually bootcamp, not us.**
+  The merchant account is shared with intelliforge-bootcamp, so its payments reach this webhook too.
+  On 2026-12-07 04:01 UTC, a ₹4,999 capture (`pay_U918jNgTKNTM5f`, = `SPRINT_PRICE_IN_PAISE`) was
+  acknowledged with no order. That is the designed outcome ("A payment we can never match is
+  acknowledged") and needs no refund from here.
+
+**A stale local Prisma client fakes a migration failure.** Run against production from the main
+checkout, `verify-constraints.mjs` reported "a new org inherits the platform rate — 300/300". The
+database had no default; the checkout's `node_modules/.prisma/client` was still generated from the
+old `@default(300)` schema, and Prisma writes client-side defaults into the INSERT. Run
+`npx prisma generate` after switching to a branch with schema changes, *before* reading a check
+like that as a production fault. Vercel builds generate their own client, so this never reaches
+production.
+
+What carried through the retirement unchanged, and still must: `/hold` never refused the rail, and
+every gateway path — platform webhook, confirm, refunds, settlement, reconcile — kept running.
+Moving an **already-published** event onto UPI requires a collection VPA, like publishing one
+(`enteringUpiRail`); that check was added during the retirement and stays.
+
+### The platform fee — operator-set, platform rate plus org override (2026-12-06)
+
+**Only `GATEWAY` charges a platform fee** (`computeOrderMoney()`'s allowlist of one, below). Its rate
+is configured at two levels, by the platform operator only:
+
+```
+PlatformSetting.gatewayFeeBps / gatewayFeeFlatPaise    the platform rate — ONE row, id = 'default'
+Organization.platformFeeBps / platformFeeFlatPaise     nullable OVERRIDE; NULL = use the platform rate
+```
+
+`src/lib/platform-fees.ts` is **the one definition of the effective rate**: `feeRateForOrder()` prices
+checkout (and reads the platform row only for a `GATEWAY` order on an inheriting org, so UPI and
+Connect checkouts cost no extra query), `resolveGatewayFee()` / `loadGatewayFee()` feed the OWNER-only
+`OrgFinanceDto.gatewayFee` that Settings and Billing render read-only through
+`gateway-fee-text.ts`. Do not read the raw columns anywhere else — they are nullable now, and a
+second resolver is how Billing ends up quoting a rate checkout does not charge.
+
+- **Written through `POST /api/admin/fees` only** (`requireOperator()` — the secret or an allowlisted
+  operator, from curl or `/admin`), bodies
+  `{scope:"PLATFORM",bps,flatPaise}`, `{scope:"ORG",orgSlug|orgId,bps,flatPaise}` and
+  `{scope:"ORG",…,inherit:true}`; `GET /api/admin/fees[?orgSlug=]` reads. `PUT /api/org` refuses any
+  body naming either fee field with 403 `FEE_OPERATOR_ONLY` and writes nothing — refused out loud,
+  not stripped, because a 200 would read as "saved". `feeBearer` stays the OWNER's choice.
+- **An override is a pair.** `Organization_fee_override_complete` CHECKs both-NULL-or-both-set, and
+  `resolveGatewayFee()` treats a half-set row as inheriting rather than inventing a mixed rate.
+- **Bounds are in SQL and Zod alike**: 0..2500 bps, 0..10000 paise (`PlatformSetting_fee_bounds`,
+  `Organization_fee_override_bounds`, `feeSetSchema`). `MAX_FEE_*` live in `validations.ts` so that
+  client-safe module never imports the Prisma-backed one.
+- **The migration moved no effective rate.** It seeded the platform row at 300/300 and cleared only
+  orgs sitting on exactly 300/300 to NULL; any other pair (0/0 included) became an override.
+- **A missing singleton row falls back to `SEEDED_PLATFORM_FEE` and logs**, rather than refusing a
+  sale. The admin POST upserts, so it also repairs the row.
+- `verify-constraints.mjs` asserts all four CHECKs, the singleton, and a new org inheriting.
+- Help articles never quote a rate (the existing rule) — they point at the Billing page.
+
+### The operator console — `/admin` (2026-12-10)
+
+The platform operator's screen for what used to be curl-only: org plans and limit overrides, the
+platform rate and org fee overrides, the settlement queue (cut + mark paid), and a read-only view of
+WhatsApp notifications across every org. Every `/api/admin/*` write route is shared by the console
+and curl; nothing the console does has a second implementation.
+
+- **Two ways in, one guard — `requireOperator(req)`** (`src/lib/operators.ts`). A request carrying an
+  `Authorization` header is judged by `requireAdminSecret()` alone and **never falls through to the
+  cookie**, so a wrong secret is a 401 even from a signed-in operator's browser. Otherwise the Clerk
+  user must be on `OPERATOR_CLERK_USER_IDS` — empty or unset refuses everyone (fails closed, like
+  `ADMIN_SECRET`). This is a **platform** allowlist, not an `AdminRole`: an OWNER of any org is
+  refused (403 `NOT_OPERATOR`), for the reason `requireAdminSecret()` exists at all. Cookie writes
+  also pass `originAllowed()`, because a cookie is what a cross-site form would ride on.
+- **`/admin` decides on the server.** Signed out → `/sign-in`; signed in but not listed → a dead
+  end showing the Clerk id to add; listed → the client console. The page is `noindex`, disallowed in
+  `robots.ts`, and protected in middleware — but authorization is still the guard on every route.
+- **Every write asks why and is logged.** A Clerk caller must give a `reason` (≥ 5 chars); the
+  secret may omit it (curl users predate the field). `OperatorAction` records kind, actor
+  (`CLERK` + user id + email, or `ADMIN_SECRET` with no person — `OperatorAction_actor_complete`
+  CHECKs it), org, reason and the before/after values. **No row for a no-op** (restating a rate,
+  an empty patch). `orgId` is `ON DELETE SET NULL` with `orgSlug` snapshotted, so deleting an org
+  keeps its history readable.
+- **The log row is in the write's transaction — except settlements.** Plan, limits and fee writes
+  commit their log row atomically. A settlement cut logs **after** its commit, because the cut
+  transaction is the D3 claim sequence ("Settlement" above) and widening it is not worth an audit
+  row; a crash between the two loses a log line, never a batch.
+- **State is the URL** (`?tab=&q=&plan=&custom=&page=&org=`), so a view can be pasted to another
+  operator. The org panel is a sheet below `xl`.
+
+Rollout order matters: **migrate `20261210120000_operator_actions` before the deploy** (the
+routes insert into `OperatorAction`; the old code never reads it), then set
+`OPERATOR_CLERK_USER_IDS` in Vercel and redeploy. Tests: `tests/unit/operator-console.test.ts`,
+`admin-format.test.ts`, `tests/e2e/admin-console.spec.ts`; the e2e server's allowlist is
+`E2E_OPERATOR_CLERK_ID` in `playwright.config.ts`.
+
+### GST — two taxes, platform rates plus org overrides (2026-12-09)
+
+Owner's decision: GST is **added on top** of the price, as **two separate taxes with two owners**,
+and the buyer sees the itemised total before any seat is held.
+
+```
+ticketGst = roundHalfUp((subtotal − discount) × ticketGstBps / 10000)   the ORGANIZER's tax
+feeGst    = roundHalfUp(platformFee × feeGstBps / 10000)                 IntelliForge's tax
+total     = net + ticketGst + (feeBearer === BUYER ? platformFee + feeGst : 0)
+```
+
+- **Ticket GST is charged on every rail** and always paid by the buyer. On `GATEWAY` it is paid out
+  to the organizer inside settlement gross (`organizerNetPaise()` does not subtract it); on
+  `UPI_VPA` / `RAZORPAY_CONNECT` the buyer pays it straight to the organizer.
+- **Fee GST travels with the fee.** No fee (any non-`GATEWAY` rail) means no fee GST. Under
+  `ORGANIZER` bearing it is deducted from the organizer's net beside the fee
+  (`Settlement.feeGstPaise`). A refund returns it with the fee — `Refund.feePortionPaise` and
+  `fee.chargedPaise` mean "fee **plus its GST**"; ticket GST is allocated across tickets pro rata.
+- **`FeeSettings.ticketGstBps` / `feeGstBps` are required, with no default** — the `paymentMode`
+  lesson. A mocked org row that omits them makes `computeOrderMoney()` throw rather than price
+  without tax, which is how `upi-hold-ttl.test.ts` surfaced it. Fixtures state both.
+- **`src/lib/platform-gst.ts` + `gst-rules.ts` are the one definition of the effective rates.**
+  The two override columns are **independent** (not a pair like the fee override): the realistic
+  override is "not GST-registered: tickets 0" while fee GST keeps following the platform.
+- **Written by the operator only** — `POST /api/admin/gst` (`requireOperator()`), shapes
+  `{scope:"PLATFORM",ticketGstBps,feeGstBps}` and `{scope:"ORG",orgSlug|orgId,ticketGstBps?,feeGstBps?}`
+  (a number overrides, `null` inherits, absent leaves alone). Logged as `PLATFORM_GST_SET` /
+  `ORG_GST_SET`. `PUT /api/org` refuses both fields with 403 `GST_OPERATOR_ONLY`. In `/admin`: the
+  Fees tab (platform rates) and the org panel (overrides).
+- **Snapshotted per order** (`ticketGstPaise`, `ticketGstBpsSnapshot`, `feeGstPaise`,
+  `feeGstBpsSnapshot`); a bps snapshot is 0 where nothing was charged. Change rates between sales.
+- **The live quote and the hold run one function.** `priceCart()` in `checkout.ts` resolves the
+  fee rate and the GST rates together and prices both `createPendingOrder()` and `quoteOrder()`
+  (`POST /api/checkout/quote`, which writes nothing and holds nothing). GST is shown on every
+  buyer-facing summary, each from a server answer and none adding anything up: `PriceBreakdown`
+  under the tier picker, `QuoteSummary` on the checkout form, and `OrderSummary` on the Razorpay
+  review step (the hold's own money). `PRICING_ORG_SELECT` is the org select both callers spread,
+  so a GST column cannot be missing from one of them.
+- Bounds 0..4000 bps (the 40% slab) in SQL (`PlatformSetting_gst_bounds`,
+  `Organization_gst_override_bounds`) and Zod (`MAX_GST_BPS`); `Order_gst_nonnegative`.
+  `verify-constraints.mjs` asserts all three. A missing `PlatformSetting` row reads as **0 / 0**.
+
+Rollout: **migrate `20261212120000_platform_gst` before the deploy** (additive; the new code reads the
+`PlatformSetting` GST columns on every checkout). Both rates are seeded at **0**, so the deploy moves
+no price — GST starts when the operator sets it in `/admin`. Tests: `tests/unit/gst.test.ts`, the
+GST cases in `checkout.test.ts` (DB-gated: quote ≡ hold, snapshot, full refund) and
+`settlements.test.ts`.
+
+### WhatsApp switches — platform, operator block, organizer (2026-12-09)
+
+Whether an Omnly WhatsApp message is sent is four gates, **all** of which must be open.
+`resolveWhatsAppSwitch()` (`src/lib/whatsapp-switch-rules.ts`, pure, client-safe) is the rule and
+`loadWhatsAppSwitch()` (`src/lib/whatsapp-switch.ts`) the only reader — do not read the columns
+anywhere else:
+
+```
+DEPLOYMENT  WHATSAPP_NOTIFICATIONS_ENABLED env     the ceiling; on in production since 2026-12-07
+PLATFORM    PlatformSetting.whatsappEnabled        operator, /admin WhatsApp tab; default true
+BLOCKED     Organization.whatsappBlocked           operator, /admin org panel; default false
+ORGANIZER   Organization.whatsappEnabled           OWNER, Settings → WhatsApp; default FALSE
+```
+
+- **Opt-in per organization** (owner's decision): the migration left every existing org at
+  `whatsappEnabled = false`, so **after the deploy no org sends WhatsApp until its owner ticks the
+  box**. Organizer new-booking alerts obey the same switch. Email is unaffected.
+- **The operator cannot turn an org on** — only block it. `whatsappBlocked` is a separate column so
+  the owner's next save cannot undo it, and lifting the block returns the org to the owner's choice.
+  `PUT /api/org` refuses a body naming `whatsappBlocked` with 403 `WHATSAPP_OPERATOR_ONLY`, out loud
+  like `FEE_OPERATOR_ONLY`.
+- **Checked at enqueue and again per row at dispatch** (the outbox's rule 3, widened from the env
+  flag), so switching any gate off stops what is already queued; a due row found while off is
+  `SKIPPED_DISABLED` with `WHATSAPP_OFF_REASON[gate]` — organizer-readable, never an env var name.
+  The dispatcher memoises the switches per run (`WhatsAppSwitchCache`). `notify()`'s hub path obeys
+  them too, after its `NOT_CONFIGURED` guard.
+- **A missing `PlatformSetting` row reads as off** (and logs) — the opposite of the fee fallback,
+  because a missed WhatsApp costs less than a wrong one. `POST /api/admin/whatsapp` upserts.
+- Operator writes are `POST /api/admin/whatsapp` `{scope:"PLATFORM",enabled}` /
+  `{scope:"ORG",orgSlug|orgId,blocked}`, logged as `WHATSAPP_PLATFORM_SET` / `WHATSAPP_ORG_BLOCK_SET`.
+- Fixtures state it: `seedOrg` defaults `whatsappEnabled: true` (like `plan: "PRO"`), and
+  `whatsapp-outbox.test.ts` creates its org switched on. Tests drive the platform gate through the
+  per-run cache, never by writing the shared `PlatformSetting` row.
+
+Rollout: **migrate `20261211120000_whatsapp_switches` before the deploy** (additive; the new code
+reads the columns on every enqueue). Tests: `whatsapp-switch.test.ts`, the switch cases in
+`whatsapp-outbox.test.ts` / `operator-console.test.ts` / `gateway-rail.test.ts`, and
+`tests/e2e/whatsapp-switches.spec.ts`.
 
 ### The third rail — `RAZORPAY_CONNECT` (built 2026-12-04, unproven)
 
@@ -157,6 +355,21 @@ manual rail below is the WhatsApp path that works today.
 `retry-delivery` deserves a footnote: the *organizer-facing* half of it now exists as
 `POST /api/orders/[id]/resend` (see "Delivery resend" below), so a failed send is recoverable
 from the dashboard. The `ADMIN_SECRET`-gated route the comments name still does not.
+
+### Function region — `sin1`, beside the database (2026-12-08)
+
+`vercel.json` pins every function to **`sin1`** because Neon lives in **`ap-southeast-1`
+(Singapore)**. Until 2026-12-08 there was no `regions` key, so functions ran in Vercel's default
+`iad1` (Washington DC) and **every Prisma round trip crossed ~230 ms of ocean**. Measured from
+India before the fix: a route making no query answered in ~0.35 s, one query ~0.58 s, two ~0.9–1.0 s,
+and a dashboard page issuing a dozen sequential queries took several seconds. `x-vercel-id:
+bom1::iad1::…` on any response is the tell: edge in Mumbai, compute in Virginia.
+
+- **The function region must follow the database.** Move Neon and you move this line in the same
+  change, or every query pays the distance again. `bom1` would sit nearer the buyers but ~60 ms
+  from Singapore *per query*; the database is the chatty hop, so it wins.
+- **Hobby allows exactly one region**, and that is all this needs. Do not add a second without
+  Pro: like the cron schedule, a plan-incompatible `vercel.json` is refused at deploy time.
 
 ### Crons — two handlers, both daily on the same tick
 
@@ -808,8 +1021,8 @@ The rules a later edit must not break, each with a test in `tests/unit/plan-limi
 
 - **No check in `takeHold()`, `createPendingOrder()` or any checkout route.** Capacity is capped
   when a tier is sized, so a FREE event sells out at its ceiling; the live-event cap is checked at
-  publish. A buyer is never refused for the organizer's plan — the same posture as
-  `GATEWAY_RETIRED`.
+  publish. A buyer is never refused for the organizer's plan — the same posture the `GATEWAY`
+  retirement took while it lasted (2026-12-04 to 2026-12-06).
 - **A change that does not move an event further past a limit is always accepted.** `seatRefusal()`
   refuses only when the new total is over the cap *and* above the old one, so an over-cap event
   (every legacy org's, on day one) can still shrink, rename and edit. Echoing an unchanged
@@ -819,7 +1032,24 @@ The rules a later edit must not break, each with a test in `tests/unit/plan-limi
 - **Archived tiers count what they sold** (`committedSeats()`), or archive-and-recreate walks past
   the cap.
 - **The plan is set by the operator only** — `POST /api/admin/orgs/plan` behind
-  `requireAdminSecret()`, `{ orgSlug | orgId, plan }`. Never OWNER: that is a self-granted upgrade.
+  `requireOperator()` (the secret, or `/admin`), `{ orgSlug | orgId, plan }`. Never OWNER: that is a
+  self-granted upgrade.
+- **So are per-org overrides** (2026-12-09) — `POST /api/admin/orgs/limits`,
+  `{ orgSlug | orgId, limits: { maxSeatsPerEvent: 500, fileQuestions: true, … } }` or
+  `{ …, inherit: true }`; `GET` the same path reads one org (`?orgSlug=`) or lists every override.
+  `Organization.planOverrides` is a sparse JSONB `Partial<PlanLimits>`: **an absent key inherits the
+  plan, a present key wins, and `null` on a numeric limit means unlimited** — three states, which is
+  why it is JSON and not nullable columns. In a patch, `"inherit"` removes one key and a key left out
+  is left alone. An override may tighten as well as widen, and survives a plan change.
+- **`resolveOrgLimits(plan, planOverrides)` is the one definition of an org's limits.** Every
+  refusal function takes its `OrgLimits` result, never an `OrgPlan`, so a check that forgets the
+  override is a type error; `loadOrgLimits()` is the DB loader and there is deliberately no loader
+  returning the bare plan. A stored value that fails Zod is ignored **whole** and logged — the org
+  falls back to its plan rather than half-applying a row nobody can vouch for, because a limit check
+  must never widen access. `OrgLimits.overridden` is what lets a refusal say "your organization's
+  custom plan" and Billing mark a row "set for your organization" instead of quoting a plan whose
+  published limits no longer describe the org. Only the pricing strip on `/` reads
+  `PLAN_LIMITS.FREE` directly, because it advertises the plan, not an org.
 - **The checks race, on purpose.** Two concurrent tier creates or publishes can together pass a
   cap; the loss is a FREE org getting slightly more than its plan, never an oversold seat.
 - Every refusal is 409 `code: "PLAN_LIMIT"` with the sentence from `plan-limits.ts`. The Connect
@@ -929,8 +1159,8 @@ It was restored a week ahead of the planned 2026-09-03 revisit, and the reason g
 **`platformFeeBpsSnapshot` freezes the rate per order, so a rate change during a sale window
 charges early and late buyers differently on the same tier.** Change the rate *between* sales,
 never during one. Nothing in the code reads a hardcoded rate — `computeOrderMoney()` takes it as
-an argument and every caller sources it from `Organization` — so the whole restoration was a
-default plus an UPDATE.
+an argument and its one caller sources it from `feeRateForOrder()` (originally straight from
+`Organization`) — so the whole restoration was a default plus an UPDATE.
 
 Razorpay's own cut is unaffected either way and still recorded per order in `gatewayFeePaise`.
 
@@ -938,11 +1168,11 @@ Razorpay's own cut is unaffected either way and still recorded per order in `gat
 "Direct UPI collection" below. So an org's rate is the rate its *gateway* events charge, and
 `/dashboard/billing` showing 3% does not mean a direct-UPI buyer pays it.
 
-Both rates are editable by an `OWNER` through `PUT /api/org` and the settings form, bounded at
-2500 bps and ₹100 — they multiply into every order, and a fat-fingered `30000` would otherwise
-be a silently accepted 300% fee. Note that `OWNER` is the *organizer's* role, not a platform
-superadmin: as built, any organizer can zero their own platform fee. Fine while the platform
-runs one organization; move these two fields behind `ADMIN_SECRET` before onboarding others.
+Both rates are set by the platform operator only, at platform or org level — see "The platform
+fee — operator-set" above. They used to be editable by an `OWNER` through `PUT /api/org`, which let
+any organizer zero their own fee; that moved behind `ADMIN_SECRET` on 2026-12-06. Bounded at 2500
+bps and ₹100, because they multiply into every order and a fat-fingered `30000` would otherwise be
+a silently accepted 300% fee.
 
 **The fee is visible against the order that paid it** — `order-money-card.tsx` on
 `/dashboard/orders/[id]`, the only screen that shows one. It reads `platformFeeBpsSnapshot` /
@@ -1367,10 +1597,14 @@ string comparison. A stolen scanner phone therefore cannot mint a ticket — it 
 recognise ones the server already issued. Keep it that way: moving verification server-side
 breaks the door, and moving the secret client-side breaks the whole scheme.
 
-Its five refusals are deliberately distinct and must stay that way — `WRONG_KEY` (a real
-ticket under a rotated key: re-download) reads very differently at a door from `BAD_SIGNATURE`
-(a forgery), and collapsing them turns an operator mistake into a turned-away attendee.
-`tests/unit/scanner-store.test.ts` pins each one.
+Its five refusals are deliberately distinct and must stay that way — `WRONG_KEY` (a key this
+list does not have: re-download) reads very differently at a door from `BAD_SIGNATURE` (a
+forgery), and collapsing them turns an operator mistake into a turned-away attendee.
+`tests/unit/scanner-store.test.ts` pins each one. **But `WRONG_KEY` is not an admit, and its card
+must never say so.** The key-version check runs *before* the revoked and HMAC checks, so a
+refunded ticket's QR with `v1.` rewritten to `v2.` lands there with nothing checked. Until
+2026-12-09 that card told volunteers the code was "probably fine — do not turn anyone away"; it
+is now **Can't verify**, admits nobody, and offers Search by name, which runs the normal checks.
 
 **Record before send, always.** `useCheckinQueue` writes every scan to IndexedDB *before* any
 request, even when online — the post-then-fallback ordering loses the record whenever the tab
@@ -1388,6 +1622,51 @@ default CDN so the first scan of the evening does not need the internet.
 must render from cache with no network. The credential is the PIN token in the client's own
 storage, and `requireScannerAccess()` checks it on the manifest and on every check-in — the
 page alone is a viewfinder that can neither download a list nor record anything.
+
+#### The scanner screen — verdicts, sync and the camera gates (2026-12-09)
+
+The phone-first redesign (PR #28; `docs/scanner/HANDOVER.md` is the full record) moved every
+decision out of the screen. Rules a later edit must not break, each with a test:
+
+- **Every verdict comes from `src/lib/scan-resolve.ts`**, which is pure — no clock, no network,
+  no IndexedDB. The screen performs at most one side effect per scan (record-then-send, or a
+  lookup) and passes the outcome back in through `resolveServerAnswer()` /
+  `resolveLookupAnswer()`. Card wording is `verdict-copy.ts`, also pure; `verdict-card.tsx` is
+  layout only. Nothing in a component decides that a ticket is admitted.
+- **A refusal the server already gave this phone is remembered.** `refusedOnPhone()` reads failed
+  queue entries carrying a `rejectedReason` and is consulted on every path — QR, typed code, the
+  order picker, both meal paths, search badges and the progress count (`revokedIds()`). Without
+  it a rescan before the next delta reads green on a ticket the server just refused. A failed
+  entry with **no** reason (an abandoned lookup) says nothing about the ticket and must not be
+  treated as a refusal.
+- **A live send owns its queue entry.** `recordThenSend()` adds the entry id to
+  `SyncDeps.inFlight` right after the IndexedDB write and removes it only once the outcome is
+  written; `drainQueue()` skips claimed ids. Without it a drain sends the same entry, commits
+  first, and the live scan reads amber "Already in" against its own check-in.
+  `checkin-queue-flush.test.ts` was mutation-checked against this.
+- **A lookup the phone gave up on may still have committed.** `resolveLookupAnswer()` turns that
+  409 into a green admit marked `recovered` only when an abandoned try for that code exists, the
+  operator label matches `answer.by`, and it is within 10 minutes. Anything else stays amber.
+- **The delta has a cursor.** The phone stores `deltaSince` (the last cut's `issuedAt`) and asks
+  from `nextDeltaSince()`, 60 s (`MANIFEST_DELTA_OVERLAP_MS`) before it. Both manifest routes take
+  `issuedAt` **before** their queries, so a check-in committing mid-query is inside the next
+  window rather than lost between two. A delta list that comes back at `MANIFEST_DELTA_LIMIT`
+  (10,000) is treated as truncated (`deltaTruncated()`) and triggers a full download — never
+  applied as if complete.
+- **The camera is gated, not just hidden.** A QR sighting is dropped while a card is showing,
+  while any `ScanSheet` is open (`scanSheetOpen()`, a module-level count), while a scan is in
+  flight (`busyRef` is a **count**, not a boolean) or while an order-picker batch runs. A camera
+  that keeps decoding behind a sheet checks people in with the card rendered underneath, unseen
+  and unannounced.
+- **The "Scanned by" label never falls back to an email.** `checkedInByLabel()` ships to every PIN
+  phone; a missing name reads "an organizer", capped at `CHECKED_IN_BY_MAX` (60).
+
+Known gaps, deliberately not fixed: USB/Bluetooth scanners that type into the page (focus sits on
+"Back to scanning", so their Enter dismisses a card); key rotation (the manifest carries one
+`keyVersion`, so old-key tickets read Can't verify for the whole rotation); every poll still
+rewrites the whole cached manifest record. Undo and Allow re-entry are designed in
+`docs/scanner/PROPOSAL-undo-reentry.md` and need a migration — not built. **No real two-phone check
+at a real door has been done yet**; the e2e suite runs in headless Chromium, which has no camera.
 
 ### Multi-tenant isolation
 
@@ -1820,7 +2099,7 @@ Postgres 17 container. This is not a hypothetical: 33 of 34 organizations were o
 | Attendee list / export | none | **`attendees.spec.ts` (11)** † |
 | Tier groups, deadline, transfer switch | `event-deadline.test.ts` (16) | none |
 | Age floors, approximate option caps | `eligibility.test.ts` (28) | none |
-| Settlement ledger | `settlements.test.ts` (19; 16 DB-gated) | none |
+| Settlement ledger | `settlements.test.ts` (19; 16 DB-gated) | **`admin-settlements.spec.ts` (3)** — the `/admin` Settlements tab: cut, refusal, one-UTR payout |
 | Comp invites | `invites.test.ts` (20, DB-gated) | **`invites.spec.ts` (11)** |
 
 **† These two specs were finally executed on 2026-08-31, and both failed.** They had been written
@@ -2001,8 +2280,9 @@ diagnosis.
   cannot. An article may still name an admin route in its `Sources:` comment —
   `when-you-get-paid` documents the settlement ledger and does exactly that. And **never a
   specific platform-fee
-  rate**: it is per-organization and OWNER-editable, so any number quoted in an article is wrong
-  for somebody whatever the current default is. `/dashboard/billing` renders the org's real
+  rate**: the operator sets a platform rate and may override it per organization (some orgs
+  already carry overrides), so any number quoted in an article is wrong for somebody whatever the
+  current default is. `/dashboard/billing` renders the org's real
   figures; that is where a rate belongs. WhatsApp articles describe
   the manual `wa.me` forward only, because hub sends still answer `NOT_CONFIGURED`.
   `tests/unit/help-registry.test.ts` greps the bodies for each of those claims.

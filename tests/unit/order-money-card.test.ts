@@ -29,6 +29,10 @@ function order(status: OrderStatus, paymentMode: PaymentMode, over: Partial<Orde
     gatewayFeePaise: 0,
     platformFeeBpsSnapshot: 0,
     feeBearerSnapshot: "BUYER",
+    ticketGstPaise: 0,
+    ticketGstBpsSnapshot: 0,
+    feeGstPaise: 0,
+    feeGstBpsSnapshot: 0,
     totalPaise: 200_000,
     refundedPaise: 0,
     paidAt: null,
@@ -48,6 +52,10 @@ function order(status: OrderStatus, paymentMode: PaymentMode, over: Partial<Orde
     gatewayRefundable: paymentMode === "GATEWAY",
     refundExecutor:
       paymentMode === "UPI_VPA" ? "OFFLINE" : paymentMode === "RAZORPAY_CONNECT" ? "CONNECTED" : "PLATFORM",
+    whatsapp: null,
+    whatsappOptIn: false,
+    whatsappOptInAt: null,
+    whatsappMessages: [],
   } as OrderDetail;
   return { ...base, ...over };
 }
