@@ -4,6 +4,7 @@ import { Minus, Plus } from "lucide-react";
 import type { FeeBearer } from "@prisma/client";
 import { Button } from "@/components/ui/button";
 import { formatPaise } from "@/components/format";
+import { gstPercentText } from "@/lib/gst-rules";
 
 /**
  * The money half of `/api/checkout/hold`'s response — `OrderMoney` from `src/lib/checkout.ts`,
@@ -20,6 +21,12 @@ export type HoldMoney = {
   /** The flat component actually charged on this order — already multiplied by the ticket count. */
   platformFeeFlatPaise: number;
   paidTicketCount: number;
+  /** GST on the tickets, at `ticketGstBpsSnapshot` — always inside `totalPaise`. */
+  ticketGstPaise: number;
+  ticketGstBpsSnapshot: number;
+  /** GST on the platform fee — inside `totalPaise` only when the buyer bears the fee. */
+  feeGstPaise: number;
+  feeGstBpsSnapshot: number;
 };
 
 /**
@@ -38,6 +45,10 @@ export type HoldMoney = {
  * rate *this order* was charged (`platformFeeBpsSnapshot` and the flat part actually applied),
  * which is a fact about the order, not a published rate — the help articles' no-rate rule is
  * about prose that outlives any one order.
+ *
+ * **GST is two lines, each shown only when it was charged.** Ticket GST is always in the buyer's
+ * total. GST on the booking fee follows the fee: under `ORGANIZER` bearing it leaves with the fee,
+ * so the rows above "Total to pay" always add up to it.
  *
  * Razorpay's own processing cut is never shown: it is taken from the organizer's side, not added
  * to the buyer's total, and it is unknown until capture anyway.
@@ -97,6 +108,34 @@ export function OrderSummary({
             </>
           }
           value={`+ ${formatPaise(money.platformFeePaise)}`}
+        />
+      ) : null}
+
+      {buyerPaysFee && money.feeGstPaise > 0 ? (
+        <Row
+          term={
+            <>
+              <span className="text-[var(--ink)]">GST on booking fee</span>
+              <span className="block text-xs text-[var(--ink-muted)]">
+                {gstPercentText(money.feeGstBpsSnapshot)}
+              </span>
+            </>
+          }
+          value={`+ ${formatPaise(money.feeGstPaise)}`}
+        />
+      ) : null}
+
+      {money.ticketGstPaise > 0 ? (
+        <Row
+          term={
+            <>
+              <span className="text-[var(--ink)]">GST on tickets</span>
+              <span className="block text-xs text-[var(--ink-muted)]">
+                {gstPercentText(money.ticketGstBpsSnapshot)}
+              </span>
+            </>
+          }
+          value={`+ ${formatPaise(money.ticketGstPaise)}`}
         />
       ) : null}
 

@@ -267,6 +267,7 @@ export type AdminSettlementRow = {
   eventTitle: string;
   grossPaise: number;
   platformFeePaise: number;
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise: number;
   netPaise: number;
@@ -292,6 +293,7 @@ const SETTLEMENT_SELECT = {
   eventId: true,
   grossPaise: true,
   platformFeePaise: true,
+  feeGstPaise: true,
   gatewayFeePaise: true,
   refundedPaise: true,
   netPaise: true,
@@ -318,6 +320,7 @@ function toSettlementRow(s: SettlementRow): AdminSettlementRow {
     eventTitle: s.event.title,
     grossPaise: s.grossPaise,
     platformFeePaise: s.platformFeePaise,
+    feeGstPaise: s.feeGstPaise,
     gatewayFeePaise: s.gatewayFeePaise,
     refundedPaise: s.refundedPaise,
     netPaise: s.netPaise,

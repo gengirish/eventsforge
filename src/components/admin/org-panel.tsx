@@ -31,6 +31,7 @@ import {
   type LimitsDraft,
 } from "./admin-format";
 import { HistoryList, IST, LoadError, ReasonField, reasonError, useAdminResource } from "./bits";
+import { OrgGstForm } from "./gst-panel";
 
 /**
  * One organization: what it is on, what it uses, and the four things an operator changes —
@@ -77,6 +78,7 @@ export function OrgPanel({ orgId, onClose, onChanged }: { orgId: string; onClose
             <PlanForm key={`plan-${result.data.org.plan}`} d={result.data} onSaved={saved} />
             <LimitsForm key={`limits-${result.data.limits.overridesUpdatedAt}`} d={result.data} onSaved={saved} />
             <FeeForm key={`fee-${JSON.stringify(result.data.fee.override)}`} d={result.data} onSaved={saved} />
+            <OrgGstForm orgId={result.data.org.id} orgSlug={result.data.org.slug} onSaved={saved} />
             <WhatsAppForm key={`whatsapp-${result.data.whatsapp.orgBlocked}`} d={result.data} onSaved={saved} />
             <section aria-labelledby="org-history" className="space-y-3">
               <h3 id="org-history" className="text-sm font-semibold">Change log</h3>

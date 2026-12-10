@@ -100,6 +100,8 @@ describe("feeRateForOrder", () => {
       platformFeeFlatPaise: gw.flatPaise,
       feeBearer: "BUYER",
       paymentMode: "GATEWAY",
+      ticketGstBps: 0,
+      feeGstBps: 0,
     });
     expect(gateway.platformFeePaise).toBe(1_500 + 300);
     const upi = await feeRateForOrder(INHERIT, "UPI_VPA");
@@ -108,6 +110,8 @@ describe("feeRateForOrder", () => {
       platformFeeFlatPaise: upi.flatPaise,
       feeBearer: "BUYER",
       paymentMode: "UPI_VPA",
+      ticketGstBps: 0,
+      feeGstBps: 0,
     });
     expect(direct.platformFeePaise).toBe(0);
   });

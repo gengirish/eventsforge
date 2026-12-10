@@ -26,6 +26,7 @@ export type SettlementCutDto = {
   status: string;
   grossPaise: number;
   platformFeePaise: number;
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise: number;
   netPaise: number;
@@ -108,6 +109,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
       status: settlement.status,
       grossPaise: settlement.grossPaise,
       platformFeePaise: settlement.platformFeePaise,
+      feeGstPaise: settlement.feeGstPaise,
       gatewayFeePaise: settlement.gatewayFeePaise,
       refundedPaise: settlement.refundedPaise,
       netPaise: settlement.netPaise,

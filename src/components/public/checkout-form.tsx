@@ -16,6 +16,7 @@ import { OrderSummary, QuantityStepper, type HoldMoney } from "@/components/publ
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
 import type { QuoteDto } from "@/app/api/checkout/quote/route";
+import { gstPercentText } from "@/lib/gst-rules";
 import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
 import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout-panel";
 
@@ -1520,7 +1521,8 @@ export function CheckoutForm({
  * What the buyer is about to pay for, line by line, before submitting (live test 2026-12-09, U2).
  * Every number is the quote's — this renders, it never adds. The fee line appears only when the
  * fee is part of what the buyer pays (`feeBearerSnapshot === "BUYER"`); under ORGANIZER bearing it
- * comes out of the organizer's payout and is not on the buyer's bill at all.
+ * comes out of the organizer's payout and is not on the buyer's bill at all. GST on the fee follows
+ * the fee; GST on the tickets is always on the bill. Each line appears only when non-zero.
  *
  * Not `OrderSummary` (`order-summary.tsx`), which renders a *hold's* money on the review step. The
  * two read different server answers at different moments, and the hold's is the one charged.
@@ -1586,6 +1588,23 @@ function QuoteSummary({
             <div className="flex justify-between gap-3">
               <dt className="text-[var(--ink-muted)]">Booking fee</dt>
               <dd className="numeric">{formatPaise(quote.money.platformFeePaise)}</dd>
+            </div>
+          ) : null}
+          {/* GST: the fee's follows the fee onto the buyer's bill; the tickets' is always on it. */}
+          {quote.money.feeBearerSnapshot === "BUYER" && quote.money.feeGstPaise > 0 ? (
+            <div className="flex justify-between gap-3">
+              <dt className="text-[var(--ink-muted)]">
+                GST on booking fee ({gstPercentText(quote.money.feeGstBpsSnapshot)})
+              </dt>
+              <dd className="numeric">{formatPaise(quote.money.feeGstPaise)}</dd>
+            </div>
+          ) : null}
+          {quote.money.ticketGstPaise > 0 ? (
+            <div className="flex justify-between gap-3">
+              <dt className="text-[var(--ink-muted)]">
+                GST on tickets ({gstPercentText(quote.money.ticketGstBpsSnapshot)})
+              </dt>
+              <dd className="numeric">{formatPaise(quote.money.ticketGstPaise)}</dd>
             </div>
           ) : null}
           <div className="flex justify-between gap-3 border-t border-[var(--line)] pt-2 font-bold">

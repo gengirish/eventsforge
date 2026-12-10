@@ -56,6 +56,8 @@ import {
 } from "@/lib/razorpay-connect";
 import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 import { feeRateForOrder } from "@/lib/platform-fees";
+import { gstRatesForOrder } from "@/lib/platform-gst";
+import type { GstOverride } from "@/lib/gst-rules";
 
 /**
  * Checkout — the money path. BLUEPRINT.md §4.2, §4.6, §4.7, §5.1;
@@ -230,6 +232,16 @@ export type FeeSettings = {
    * e2e helpers — state anything a product default might later move under you.
    */
   paymentMode: PaymentMode;
+  /**
+   * GST in basis points, effective rates from `gstRatesForOrder()` (an org override or the
+   * platform rate). **Required, with no default** — the `paymentMode` lesson again: a caller that
+   * forgets must not silently price a cart without the tax. Pass 0 to charge none.
+   *
+   * `ticketGstBps` is charged on the ticket value on every rail. `feeGstBps` is charged on the
+   * platform fee, so it is effectively GATEWAY-only without a rail check of its own.
+   */
+  ticketGstBps: number;
+  feeGstBps: number;
 };
 
 export type CartLine = {
@@ -249,6 +261,14 @@ export type OrderMoney = {
   totalPaise: number;
   feeBearerSnapshot: FeeBearer;
   platformFeeBpsSnapshot: number;
+  /** GST on the ticket value (subtotal − discount). Always inside `totalPaise`. */
+  ticketGstPaise: number;
+  /** The ticket GST rate actually charged; 0 when nothing was. */
+  ticketGstBpsSnapshot: number;
+  /** GST on `platformFeePaise`. Inside `totalPaise` only under BUYER bearing, like the fee. */
+  feeGstPaise: number;
+  /** The fee GST rate actually charged; 0 when no fee was. */
+  feeGstBpsSnapshot: number;
   /**
    * The flat component actually charged. **Not persisted** — `Order` has no column for it
    * (see ASSUMPTIONS in the phase 5 handoff). `platformFeePaise` is the authoritative stored
@@ -289,8 +309,16 @@ function requireNonNegativeInt(value: number, what: string): number {
  *   discount   = clamp(promo, 0, subtotal)
  *   net        = subtotal − discount
  *   platformFee= net === 0 ? 0 : roundHalfUp(net × bps / 10000) + flat × paidTickets
- *   total      = feeBearer === BUYER ? net + platformFee : net
+ *   ticketGst  = roundHalfUp(net × ticketGstBps / 10000)
+ *   feeGst     = roundHalfUp(platformFee × feeGstBps / 10000)
+ *   total      = net + ticketGst + (feeBearer === BUYER ? platformFee + feeGst : 0)
  * ```
+ *
+ * **GST is added on top, as two taxes with two owners** (owner's decision, 2026-12-09). GST on
+ * tickets is the organizer's: it is charged on every rail, the buyer always pays it, and it passes
+ * through to the organizer. GST on the fee is IntelliForge's and travels with the fee — who bears
+ * the fee bears its GST, and a rail that charges no fee charges no fee GST. Both are computed on
+ * the discounted value, so a 100% promo still produces a ₹0 total and skips the gateway.
  *
  * Four decisions in there are worth stating rather than leaving to be reverse-engineered:
  *
@@ -374,7 +402,17 @@ export function computeOrderMoney(
   const platformFeePaise =
     netPaise === 0 ? 0 : roundHalfUp(netPaise * bps, 10_000) + platformFeeFlatPaise;
 
-  const totalPaise = fees.feeBearer === "BUYER" ? netPaise + platformFeePaise : netPaise;
+  // GST, validated with the other inputs and computed on the discounted amounts. Each snapshot is
+  // what was actually charged: a rate on a zero base charged nothing and records 0.
+  const ticketGstBps = requireNonNegativeInt(fees.ticketGstBps, "ticketGstBps");
+  const feeGstBps = requireNonNegativeInt(fees.feeGstBps, "feeGstBps");
+  const ticketGstPaise = roundHalfUp(netPaise * ticketGstBps, 10_000);
+  const feeGstPaise = roundHalfUp(platformFeePaise * feeGstBps, 10_000);
+
+  const totalPaise =
+    netPaise +
+    ticketGstPaise +
+    (fees.feeBearer === "BUYER" ? platformFeePaise + feeGstPaise : 0);
 
   return {
     subtotalPaise,
@@ -386,6 +424,10 @@ export function computeOrderMoney(
     totalPaise: Math.max(0, totalPaise),
     feeBearerSnapshot: fees.feeBearer,
     platformFeeBpsSnapshot: bps,
+    ticketGstPaise,
+    ticketGstBpsSnapshot: netPaise > 0 ? ticketGstBps : 0,
+    feeGstPaise,
+    feeGstBpsSnapshot: platformFeePaise > 0 ? feeGstBps : 0,
     platformFeeFlatPaise,
     paidTicketCount,
     ticketCount,
@@ -430,15 +472,20 @@ export function splitPlatformFee(order: {
 export function organizerNetPaise(order: {
   totalPaise: number;
   platformFeePaise: number;
+  /** Required, not optional: a caller that forgot it would pay IntelliForge's GST to the organizer. */
+  feeGstPaise: number;
   gatewayFeePaise: number;
   refundedPaise?: number;
   feeBearerSnapshot?: FeeBearer;
 }): number {
   // Under BUYER bearing the platform fee is *inside* totalPaise; under ORGANIZER it was never
-  // charged to the buyer and still has to come out of the settlement. Both subtract it.
+  // charged to the buyer and still has to come out of the settlement. Both subtract it — and its
+  // GST, which travels with it. GST on *tickets* is not subtracted: it is the organizer's tax,
+  // collected on their behalf, and it is paid out to them with the ticket money.
   return (
     order.totalPaise -
     order.platformFeePaise -
+    order.feeGstPaise -
     order.gatewayFeePaise -
     (order.refundedPaise ?? 0)
   );
@@ -835,7 +882,19 @@ type PricedCart =
   | { ok: false; reason: "PROMO_INVALID"; message: string; promoReason: PromoFailureReason };
 
 /**
- * Fee rate, promo quote and `computeOrderMoney()` — the whole of how a cart is priced.
+ * The org columns `priceCart()` reads: the fee override, the fee bearer and the GST overrides.
+ * Spread into both `createPendingOrder()`'s and `quoteOrder()`'s selects so the two cannot drift.
+ */
+const PRICING_ORG_SELECT = {
+  platformFeeBps: true,
+  platformFeeFlatPaise: true,
+  feeBearer: true,
+  ticketGstBps: true,
+  feeGstBps: true,
+} as const;
+
+/**
+ * Fee rate, GST rates, promo quote and `computeOrderMoney()` — the whole of how a cart is priced.
  *
  * **Reads only.** `validatePromoCode()` checks a code against its cap without claiming a
  * redemption; the claim is `redeemPromoCode()`'s conditional UPDATE inside
@@ -846,7 +905,7 @@ type PricedCart =
 async function priceCart(args: {
   orgId: string;
   eventId: string;
-  org: Parameters<typeof feeRateForOrder>[0] & { feeBearer: FeeBearer };
+  org: Parameters<typeof feeRateForOrder>[0] & GstOverride & { feeBearer: FeeBearer };
   paymentMode: PaymentMode;
   lines: readonly CartLine[];
   promoCode?: string | null;
@@ -857,7 +916,12 @@ async function priceCart(args: {
   // The org's override when it has one, else the platform rate — and the platform row is read
   // only for a GATEWAY order that needs it. `feeRateForOrder()` is the one definition; see
   // src/lib/platform-fees.ts. Read before any transaction opens, like every other input here.
-  const rate = await feeRateForOrder(args.org, args.paymentMode);
+  // GST likewise: the org's overrides, else the platform rates (src/lib/platform-gst.ts), read
+  // beside the fee rate rather than after it.
+  const [rate, gst] = await Promise.all([
+    feeRateForOrder(args.org, args.paymentMode),
+    gstRatesForOrder(args.org),
+  ]);
   const fees: FeeSettings = {
     platformFeeBps: rate.bps,
     platformFeeFlatPaise: rate.flatPaise,
@@ -865,6 +929,8 @@ async function priceCart(args: {
     // The event's rail, not the org's default. `Organization.defaultPaymentMode` only seeds new
     // events; the live rail is per event and is what `paymentModeSnapshot` records.
     paymentMode: args.paymentMode,
+    ticketGstBps: gst.ticketGstBps,
+    feeGstBps: gst.feeGstBps,
   };
 
   const gross = computeOrderMoney(lines, fees, 0);
@@ -973,7 +1039,7 @@ export async function quoteOrder(input: {
       orgId: true,
       status: true,
       paymentMode: true,
-      org: { select: { platformFeeBps: true, platformFeeFlatPaise: true, feeBearer: true } },
+      org: { select: PRICING_ORG_SELECT },
       ticketTypes: {
         select: { id: true, name: true, pricePaise: true, archivedAt: true, inviteOnly: true },
       },
@@ -1053,9 +1119,7 @@ export async function createPendingOrder(
       paymentMode: true,
       org: {
         select: {
-          platformFeeBps: true,
-          platformFeeFlatPaise: true,
-          feeBearer: true,
+          ...PRICING_ORG_SELECT,
           collectionVpa: true,
         },
       },
@@ -1311,6 +1375,10 @@ export async function createPendingOrder(
               totalPaise: money.totalPaise,
               feeBearerSnapshot: money.feeBearerSnapshot,
               platformFeeBpsSnapshot: money.platformFeeBpsSnapshot,
+              ticketGstPaise: money.ticketGstPaise,
+              ticketGstBpsSnapshot: money.ticketGstBpsSnapshot,
+              feeGstPaise: money.feeGstPaise,
+              feeGstBpsSnapshot: money.feeGstBpsSnapshot,
               // EXPLICIT, never the column default. The default is `GATEWAY` and that is the
               // *backfill* value for rows written before the rail existed (see the schema note
               // and the upi_vpa_collection migration) — leaning on it would silently record

@@ -601,6 +601,33 @@ try {
     UPDATE "Organization" SET "platformFeeBps" = 0, "platformFeeFlatPaise" = 0 WHERE id = ${feeOrg.id}`;
   check("a complete zero override is allowed", true, "0/0 accepted");
 
+  // ── GST (migration 20261212120000_platform_gst) ───────────────────────────────────────
+  //
+  // Platform GST rates seeded at 0 (shipping GST moved no price), independent nullable per-org
+  // overrides, all bounded 0..4000 bps, and order GST columns that can never go negative.
+  const gstChecks = await prisma.$queryRaw`
+    SELECT conname FROM pg_constraint
+    WHERE conname IN ('PlatformSetting_gst_bounds', 'Organization_gst_override_bounds', 'Order_gst_nonnegative')`;
+  check("GST CHECKs exist", gstChecks.length === 3, `${gstChecks.length}/3 found`);
+  check("a new org inherits both GST rates (NULL overrides)",
+    feeOrg.ticketGstBps === null && feeOrg.feeGstBps === null,
+    `${feeOrg.ticketGstBps}/${feeOrg.feeGstBps}`);
+  try {
+    await prisma.$executeRaw`UPDATE "PlatformSetting" SET "ticketGstBps" = 4001 WHERE id = 'default'`;
+    check("a platform GST rate over 40% is rejected", false, "UPDATE succeeded");
+  } catch (e) {
+    check("a platform GST rate over 40% is rejected", /PlatformSetting_gst_bounds/.test(e.message), errDetail(e));
+  }
+  try {
+    await prisma.$executeRaw`UPDATE "Organization" SET "feeGstBps" = -1 WHERE id = ${feeOrg.id}`;
+    check("a negative org GST override is rejected", false, "UPDATE succeeded");
+  } catch (e) {
+    check("a negative org GST override is rejected", /Organization_gst_override_bounds/.test(e.message), errDetail(e));
+  }
+  await prisma.$executeRaw`
+    UPDATE "Organization" SET "ticketGstBps" = 0, "feeGstBps" = NULL WHERE id = ${feeOrg.id}`;
+  check("one GST override set and the other inherited is allowed", true, "0/NULL accepted");
+
   // ── Plan-limit overrides (migration 20261209120000_org_plan_overrides) ────────────────
   //
   // resolveOrgLimits() validates the shape with Zod and ignores anything that does not parse;
