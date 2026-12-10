@@ -978,6 +978,18 @@ export const checkoutClaimSchema = z.object({
 export type CheckoutClaimInput = z.infer<typeof checkoutClaimSchema>;
 
 /**
+ * `POST /api/checkout/release` — the buyer abandons an unpaid Razorpay-rail order from the review
+ * step so a corrected cart can take its seats. Both ids are required: the pair is the binding
+ * (see `releaseCheckoutHold()`), and the Razorpay id is the half nobody else can know.
+ */
+export const checkoutReleaseSchema = z.object({
+  orderId: z.string().trim().min(1, "Order is required").max(64),
+  razorpayOrderId: z.string().trim().min(1, "Order is required").max(200),
+});
+
+export type CheckoutReleaseInput = z.infer<typeof checkoutReleaseSchema>;
+
+/**
  * `POST /api/orders/[id]/verify-payment` and `.../reject-payment` — both take an optional free
  * text note and nothing else. The body may be entirely absent; both routes default a missing or
  * unparseable body to `{}` before this parses it, so "no note" never 400s.
