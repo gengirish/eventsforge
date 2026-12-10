@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { HeaderAccount } from "@/components/public/header-account";
 import { Wordmark } from "@/components/public/wordmark";
-import { ThemeSwitcher } from "@/components/theme-switcher";
+import { ThemeSwitcher, ThemeToggle } from "@/components/theme-switcher";
 import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
 /**
@@ -81,6 +81,9 @@ export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) 
           >
             Got a ticket?
           </Link>
+          {/* The compact theme toggle (2026-12-09): one 44px icon button that cycles. The
+              footer keeps the full three-button switcher. */}
+          <ThemeToggle />
           <HeaderAccount quietCta={quietCta} />
         </nav>
       </div>
@@ -127,9 +130,10 @@ export function PublicFooter() {
         </div>
 
         {/*
-          The theme switcher lives here on the public surface, not in the header: the header is
-          two elements on purpose (see `PublicHeader`), and the footer is on every public page.
-          The dashboard and the operator console carry it in their own headers.
+          The full theme switcher: three labelled buttons, every state visible. The header carries
+          the compact `ThemeToggle` (one icon that cycles), because three buttons do not fit a
+          phone header. The dashboard and the operator console carry the full switcher in their
+          own headers.
         */}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">

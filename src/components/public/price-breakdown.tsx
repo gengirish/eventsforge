@@ -81,10 +81,10 @@ export function PriceBreakdown({ eventId, ticketTypeId, quantity, promoCode }: P
             <Row label={`Tickets (${m.ticketCount})`} paise={m.subtotalPaise} />
             {m.discountPaise > 0 ? <Row label="Promo discount" paise={m.discountPaise} sign="−" /> : null}
             {buyerBearsFee && m.platformFeePaise > 0 ? (
-              <Row label="Platform fee" paise={m.platformFeePaise} sign="+" />
+              <Row label="Booking fee" paise={m.platformFeePaise} sign="+" />
             ) : null}
             {buyerBearsFee && m.feeGstPaise > 0 ? (
-              <Row label={`GST on platform fee (${gstPercentText(m.feeGstBpsSnapshot)})`} paise={m.feeGstPaise} sign="+" />
+              <Row label={`GST on booking fee (${gstPercentText(m.feeGstBpsSnapshot)})`} paise={m.feeGstPaise} sign="+" />
             ) : null}
             {m.ticketGstPaise > 0 ? (
               <Row label={`GST on tickets (${gstPercentText(m.ticketGstBpsSnapshot)})`} paise={m.ticketGstPaise} sign="+" />

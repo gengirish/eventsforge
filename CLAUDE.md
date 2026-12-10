@@ -20,6 +20,7 @@ under `src/`:
 |---|---|
 | Inventory, checkout, promo, fees | `src/lib/{inventory,checkout,promo}.ts` |
 | Payment surface | `api/checkout/{hold,confirm}`, `api/webhooks/razorpay` |
+| Checkout review + consent | `order-summary.tsx`, the `review` step in `checkout-form.tsx`, `api/checkout/release` → `releaseCheckoutHold()` — itemised server-side charges and an unticked consent box before Razorpay opens; a quantity change releases the old order (binding: `orderId` **and** `razorpayOrderId`) and re-holds, never re-prices in the browser |
 | Direct UPI rail | `src/lib/upi.ts`, `api/checkout/claim`, `api/orders/[id]/{verify,reject}-payment`, `upi-checkout-panel.tsx`, `upi-verify-panel.tsx` |
 | Org / event / tier / field CRUD | `api/org/*`, `api/events/*` |
 | Tickets & delivery | `src/lib/{tickets,ticket-delivery,notifications,agentmail}.ts`, `/t/[token]` |
