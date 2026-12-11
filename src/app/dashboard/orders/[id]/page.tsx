@@ -12,6 +12,7 @@ import { DeliveryPanel } from "@/components/dashboard/delivery-panel";
 import { WhatsAppPanel } from "@/components/dashboard/whatsapp-panel";
 import { TicketTransfer } from "@/components/dashboard/ticket-transfer";
 import { RefundPanel } from "@/components/dashboard/refund-panel";
+import { formatAttribution } from "@/lib/attribution";
 import { isAwaitingStale } from "@/lib/order-staleness";
 import { OrderMoneyCard } from "@/components/dashboard/order-money-card";
 import { UpiVerifyPanel } from "@/components/dashboard/upi-verify-panel";
@@ -90,6 +91,9 @@ export default async function OrderDetailPage({ params }: Props) {
   const offlineRefunds = isOwner ? await loadOfflineRefundState(state.session, id) : {};
   const answersState = await loadOrderRegistrationAnswers(state.session, id);
   const verificationHistory = await loadOrderVerificationHistory(state.session, id);
+  // Null (a comp invite, an import, an untagged visit) renders nothing at all — never a
+  // made-up "direct" or "invite" that would read as link data.
+  const cameFrom = formatAttribution(order.attribution);
 
   return (
     <OrderLiveProvider>
@@ -138,6 +142,12 @@ export default async function OrderDetailPage({ params }: Props) {
               <dt className="text-[var(--ink-muted)]">Total</dt>
               <dd className="numeric font-medium">{formatPaise(order.totalPaise)}</dd>
             </div>
+            {cameFrom ? (
+              <div className="sm:col-span-2 lg:col-span-4">
+                <dt className="text-[var(--ink-muted)]">Came from</dt>
+                <dd className="break-words">{cameFrom}</dd>
+              </div>
+            ) : null}
           </dl>
         </CardContent>
       </Card>

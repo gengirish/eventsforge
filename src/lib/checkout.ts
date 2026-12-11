@@ -62,6 +62,7 @@ import { isTestModeRefusedHere } from "@/lib/razorpay-oauth";
 import { feeRateForOrder } from "@/lib/platform-fees";
 import { gstRatesForOrder } from "@/lib/platform-gst";
 import type { GstOverride } from "@/lib/gst-rules";
+import { attributionColumns, type Attribution } from "@/lib/attribution";
 
 /**
  * Checkout — the money path. BLUEPRINT.md §4.2, §4.6, §4.7, §5.1;
@@ -626,6 +627,13 @@ export type CreatePendingOrderInput = {
   ttlMinutes?: number;
   ipAddress?: string | null;
   userAgent?: string | null;
+  /**
+   * Which link brought this booking — advisory, from the buyer's browser (PLAN-ORDER-ATTRIBUTION.md).
+   * Re-normalised by `attributionColumns()` before the write; never read by pricing or any gate.
+   * Only public checkout sets it: comp invites and imports leave it unset, so the columns stay
+   * NULL ("no link data") rather than carrying a source somebody made up.
+   */
+  attribution?: Attribution | null;
   now?: Date;
   /**
    * Passed straight through to `takeHold()`, plus the one gate this function checks itself
@@ -1397,6 +1405,9 @@ export async function createPendingOrder(
               promoCodeId: promo?.id ?? null,
               ipAddress: input.ipAddress ?? null,
               userAgent: input.userAgent ?? null,
+              // Advisory marketing data. This is the hold transaction, not the four-statement
+              // payment transaction, so it costs no time inside any tier lock.
+              ...attributionColumns(input.attribution),
               items: {
                 create: lines.map((l) => ({
                   ticketTypeId: l.ticketTypeId,

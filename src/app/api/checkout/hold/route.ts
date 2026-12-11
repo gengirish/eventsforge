@@ -183,6 +183,7 @@ export const POST = withApiErrors(async (req: NextRequest): Promise<Response> =>
     form: input.form,
     attendees: input.attendees,
     promoCode: input.promoCode,
+    attribution: input.attribution,
     ipAddress: ip === "unknown" ? null : ip,
     userAgent: req.headers.get("user-agent"),
   });

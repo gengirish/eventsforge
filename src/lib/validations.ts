@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { attributionSchema } from "@/lib/attribution";
 import { MAX_LIVE_EVENTS_OVERRIDE, MAX_SEATS_PER_EVENT_OVERRIDE } from "@/lib/plan-limits";
 import { isValidVpa } from "@/lib/upi";
 import {
@@ -926,6 +927,12 @@ export const checkoutHoldSchema = z.object({
    * present. Ignored when there is no phone. Written by `recordCheckoutWhatsAppConsent()`.
    */
   whatsappOptIn: z.boolean().default(false),
+  /**
+   * Which link brought this booking (UTM tags + referrer host), captured in the browser. Advisory
+   * only: `attributionSchema` never fails, so a malformed value becomes `null` and the hold goes
+   * ahead — attribution must never 400 a checkout (PLAN-ORDER-ATTRIBUTION D2).
+   */
+  attribution: attributionSchema,
 });
 
 export type CheckoutHoldInput = z.infer<typeof checkoutHoldSchema>;

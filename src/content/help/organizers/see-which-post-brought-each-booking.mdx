@@ -1,0 +1,56 @@
+{/* Sources: src/lib/attribution.ts, src/components/public/attribution-capture.tsx, src/components/public/checkout-form.tsx, src/lib/attribution-report.ts, src/components/dashboard/source-breakdown-card.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/data.ts, src/app/dashboard/orders/[id]/page.tsx, src/app/api/orders/export/route.ts, src/app/api/events/[id]/attendees/export/route.ts */}
+
+If you promote an event with several posts or ads, the platforms tell you how many people
+*clicked* each one. They cannot tell you how many people *booked*. Tag each link and EventsForge
+keeps the tag on the booking, so you can count bookings per post.
+
+## Tag a link
+
+Add four labels to the end of your event's public address, `/e/<your-event>`, and use that
+address as the link on the post:
+
+```
+/e/<your-event>?utm_source=instagram&utm_medium=social&utm_campaign=launch&utm_content=IMG-07
+```
+
+- **utm_source** — where the link is posted: `instagram`, `whatsapp`, `newsletter`.
+- **utm_medium** — the kind of placement: `social`, `paid`, `email`.
+- **utm_campaign** — the push this belongs to: `launch`, `last-call`.
+- **utm_content** — one code for each image or post. This is the one that tells two posts on the
+  same platform apart. Print the same code on the image if you like, so you can match them up.
+
+Make **one link per post or image**. Only `utm_source` is needed to start; the rest are for your
+own sorting. Capitals are kept as you type them, but `Instagram` and `instagram` are counted as
+one source.
+
+## Where it shows up
+
+- **On each order** — a **Came from** line on the order page, such as
+  `instagram · social · launch · IMG-07`. If the order has no link data, the line is not shown.
+- **Bookings by source** — a card on the event page. It lists paid bookings per source and image
+  code, with orders, tickets and the amount collected. Click a tagged row to see exactly the paid orders it counts. A link tagged with only a medium or a campaign, and no source or image code, is counted as Untagged.
+  The card appears once the event has a paid booking.
+- **The orders list** — the same filter, from the card's links. It appears as a **From** label
+  you can remove with its cross.
+- **Both spreadsheets** — the orders export and the attendee export each carry the link columns,
+  so you can set them beside the answer to a question like "Where did you see this event?".
+
+## What it cannot see
+
+<Callout tone="note" title="A booking with no tag is not an error">
+The tag travels with the visitor's browser while they browse. Bookings without it are listed as
+**Untagged**.
+</Callout>
+
+- A guest who types the address by hand, or opens the link on one device and books on another,
+  or switches browsers in between, has no tag.
+- Links shared onward lose their tag if the app they pass through rewrites the address.
+- Orders placed before this existed, tickets you invited people to, and anything imported show
+  **No link data**. They are never labelled with a guess.
+- A tag says which link a guest *arrived* on last. It does not say why they booked.
+
+Treat the numbers as a good approximation, not an exact count.
+
+## Who can see it
+
+Managers and owners, like the rest of the orders and attendee views.

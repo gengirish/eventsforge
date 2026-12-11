@@ -2,6 +2,7 @@ import "server-only";
 import { allocatePaidPerTicket } from "@/lib/attendee-price";
 import type { Prisma, TicketStatus } from "@prisma/client";
 import { registrationPathnameFromUrl } from "@/lib/blob";
+import type { Attribution } from "@/lib/attribution";
 import { prisma } from "@/lib/prisma";
 import { clampPage } from "@/lib/pagination";
 import {
@@ -111,6 +112,8 @@ export type AttendeeRow = {
   buyerName: string;
   buyerEmail: string;
   createdAt: Date;
+  /** Which link brought the ticket's order; every key `null` when untagged. */
+  attribution: Attribution;
   /** `true` once a `CLAIMED` transfer exists — the holder is not the buyer. */
   transferred: boolean;
   /** Keyed by `fieldId`, already rendered to display strings. Missing key = unanswered. */
@@ -188,6 +191,12 @@ const ROW_SELECT = {
       buyerName: true,
       buyerEmail: true,
       formSnapshot: true,
+      utmSource: true,
+      utmMedium: true,
+      utmCampaign: true,
+      utmContent: true,
+      utmTerm: true,
+      referrerHost: true,
       // Price paid per ticket derives from the order's own snapshots (attendee-price.ts).
       subtotalPaise: true,
       discountPaise: true,
@@ -326,6 +335,14 @@ function toRow(raw: RawRow, paidPaise: number | null): AttendeeRow {
     buyerName: raw.order.buyerName,
     buyerEmail: raw.order.buyerEmail,
     createdAt: raw.createdAt,
+    attribution: {
+      utmSource: raw.order.utmSource,
+      utmMedium: raw.order.utmMedium,
+      utmCampaign: raw.order.utmCampaign,
+      utmContent: raw.order.utmContent,
+      utmTerm: raw.order.utmTerm,
+      referrerHost: raw.order.referrerHost,
+    },
     transferred: raw.transfers.length > 0,
     answers,
     answersUnreadable,

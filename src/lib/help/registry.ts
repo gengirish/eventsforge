@@ -302,6 +302,16 @@ export const HELP_ARTICLES = [
     order: 20,
     updatedAt: "2026-08-27",
   },
+  {
+    id: "organizers/see-which-post-brought-each-booking",
+    section: "organizers",
+    slug: "see-which-post-brought-each-booking",
+    title: "See which post brought each booking",
+    description:
+      "Tag the links in your posts and ads, then see bookings per post on each order, in your spreadsheets and in a per-event summary.",
+    order: 21,
+    updatedAt: "2026-12-11",
+  },
 
   // ── For attendees ───────────────────────────────────────────────────────────
   {

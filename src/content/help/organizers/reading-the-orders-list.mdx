@@ -1,4 +1,4 @@
-{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/orders-pager.tsx, src/lib/pagination.ts, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/app/api/orders/export/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/lib/whatsapp-forward.ts, src/components/dashboard/data.ts */}
+{/* Sources: src/app/dashboard/orders/page.tsx, src/components/dashboard/order-filters.tsx, src/components/dashboard/orders-pager.tsx, src/lib/pagination.ts, src/components/dashboard/order-stats-panel.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/app/api/orders/export/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/lib/whatsapp-forward.ts, src/components/dashboard/data.ts, src/lib/attribution.ts, src/components/dashboard/source-breakdown-card.tsx */}
 
 The orders page is the money view. Most of it is self-explanatory; three parts are not.
 
@@ -56,6 +56,8 @@ old bookmark still lands somewhere useful.
 
 The **Not yet refunded** filter shows paid and partly refunded orders on which no refund has been started for the full amount — the list to work through after cancelling an event. An order drops out as soon as you start its refund, so check each refund through to the end on the order itself.
 
+If you tag the links in your posts, the **Bookings by source** card on an event page links here: a **From** label shows the source and image code you are looking at, and its cross removes it.
+
 A delivery filter implies **Paid**, since an unpaid order has no ticket email. Where an order has
 both a failure and a success, "failed" wins — matching what the table shows.
 
@@ -80,4 +82,5 @@ to before the claim is verified. Detail:
 
 Two CSVs at the bottom of the stats panel: **leads** and **paid orders**. Both render from the
 form as it was at the time of the order, not from your current settings — so an export of a
-six-month-old event still shows the questions that event actually asked.
+six-month-old event still shows the questions that event actually asked. The paid-orders file also
+has columns for the link each order came from; they are blank where there is no link data.

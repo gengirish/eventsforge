@@ -56,6 +56,7 @@ function order(status: OrderStatus, paymentMode: PaymentMode, over: Partial<Orde
     whatsappOptIn: false,
     whatsappOptInAt: null,
     whatsappMessages: [],
+    attribution: null,
   } as OrderDetail;
   return { ...base, ...over };
 }

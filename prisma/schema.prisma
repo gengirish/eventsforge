@@ -1090,6 +1090,26 @@ model Order {
 
   ipAddress String?
   userAgent String?
+
+  // ── Attribution — which link brought this booking (PLAN-ORDER-ATTRIBUTION.md) ──────────
+  //
+  // The link's UTM tags at checkout, last touch in the buyer's browser session, captured in the
+  // browser and sent with the hold. ADVISORY: never validated against anything, never read by
+  // pricing, never a reason to refuse a sale — a malformed value is dropped, not a 400.
+  // Normalised by `normalizeAttributionValue()` in src/lib/attribution.ts (trimmed, control
+  // characters stripped, case KEPT so an organizer's printed image code matches; reports group
+  // on lower()). NULL = no link data: comp invites, imports and untagged visits all leave these
+  // NULL, and nothing may invent a source for them. No backfill: orders before 2026-12-11 are NULL.
+  // Click ids (fbclid, gclid, …) are deliberately not stored — see the plan, D5.
+  utmSource    String? @db.VarChar(100)
+  utmMedium    String? @db.VarChar(100)
+  utmCampaign  String? @db.VarChar(100)
+  utmContent   String? @db.VarChar(100)
+  utmTerm      String? @db.VarChar(100)
+  /// The referring site's HOST only (`l.instagram.com`), never the full `document.referrer`,
+  /// which can carry another site's query string. NULL for same-origin and direct visits.
+  referrerHost String? @db.VarChar(255)
+
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
@@ -1111,6 +1131,8 @@ model Order {
   /// The paged order list's access path: /dashboard/orders, one org, newest first. Offset
   /// pagination means a deep page sorts the org's entire order table without this.
   @@index([orgId, createdAt])
+  /// The per-event "Bookings by source" breakdown (src/lib/attribution-report.ts).
+  @@index([eventId, utmContent])
 }
 
 model OrderItem {
