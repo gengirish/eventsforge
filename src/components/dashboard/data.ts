@@ -15,6 +15,12 @@ import { refundExecutorFor, type RefundExecutor } from "@/lib/refunds";
 import { getConnectionStatus } from "@/lib/razorpay-connect";
 import { DEFAULT_ORDER_PAGE_SIZE, type OrderDeliveryFilter } from "@/lib/validations";
 import { clampPage } from "@/lib/pagination";
+import {
+  ATTRIBUTION_FILTER_NONE,
+  escapeIlike,
+  parseAttribution,
+  type Attribution,
+} from "@/lib/attribution";
 import { loadBookingWhatsApp, loadNotificationList, type NotificationListItem } from "@/lib/whatsapp-dashboard";
 import type { BookingWhatsApp } from "@/lib/whatsapp-status";
 import { readEnvelope } from "@/lib/checkout";
@@ -626,6 +632,9 @@ export type OrderDetail = {
   feeGstBpsSnapshot: number;
   totalPaise: number;
   refundedPaise: number;
+  /** The link this order came from, or null for "no link data" (invites, imports, untagged
+   * visits). Advisory only — see PLAN-ORDER-ATTRIBUTION.md. */
+  attribution: Attribution | null;
   paidAt: string | null;
   createdAt: string;
   /** When the ticket email last went out. Null means it never has — including for an order whose
@@ -747,12 +756,27 @@ export async function loadOrders(
     awaitingPayment?: boolean;
     /** `?refund=outstanding` — paid orders not yet fully refunded. */
     refundOutstanding?: boolean;
+    /** `?source=` / `?content=` — the link an order came from (`utmSource` / `utmContent`),
+     * matched exactly but case-insensitively, the way the "Bookings by source" card groups. A
+     * blank value narrows nothing. */
+    source?: string;
+    content?: string;
+    /** `?paid=1` — PAID and PARTIALLY_REFUNDED only: exactly the set the "Bookings by source"
+     * card counts, so its drill-down link lists the orders it counted and nothing else. */
+    paidOnly?: boolean;
     /** 1-based, clamped against the real match count — see the note above. */
     page?: number;
     pageSize?: number;
   }
 ): Promise<OrderListResult> {
   const q = opts?.q?.trim();
+  const source = opts?.source?.trim();
+  const content = opts?.content?.trim();
+  // Clauses that must intersect with `status` rather than replace it. One list, one `AND` key,
+  // so a later spread can never silently drop an earlier clause.
+  const and: Prisma.OrderWhereInput[] = [];
+  if (opts?.refundOutstanding) and.push(refundOutstandingWhere());
+  if (opts?.paidOnly) and.push({ status: { in: ["PAID", "PARTIALLY_REFUNDED"] } });
 
   const where: Prisma.OrderWhereInput = {
     // Tenant isolation, explicit as always — never from the request.
@@ -766,7 +790,13 @@ export async function loadOrders(
     // Intersects with every filter above rather than replacing its `status`: under `AND`, a
     // `status=PENDING&refund=outstanding` URL matches nothing (true — a pending order owes no
     // refund) instead of silently dropping the status the organizer picked.
-    ...(opts?.refundOutstanding ? { AND: [refundOutstandingWhere()] } : {}),
+    ...(and.length ? { AND: and } : {}),
+    // Exact, not `contains`: the breakdown card links here with the value it grouped on, and a
+    // substring match would put "IMG-1" orders under "IMG-10". `ATTRIBUTION_FILTER_NONE` means
+    // "empty", because the card groups on the empty side too. Prisma runs insensitive `equals`
+    // as ILIKE, so the value is escaped or `IMG_07` would also match `IMGx07`.
+    ...(source ? { utmSource: linkFilter(source) } : {}),
+    ...(content ? { utmContent: linkFilter(content) } : {}),
     ...(q
       ? {
           OR: [
@@ -914,6 +944,15 @@ export async function loadOrder(
     feeGstBpsSnapshot: order.feeGstBpsSnapshot,
     totalPaise: order.totalPaise,
     refundedPaise: order.refundedPaise,
+    // `parseAttribution` re-normalises and yields null when every column is NULL.
+    attribution: parseAttribution({
+      utmSource: order.utmSource,
+      utmMedium: order.utmMedium,
+      utmCampaign: order.utmCampaign,
+      utmContent: order.utmContent,
+      utmTerm: order.utmTerm,
+      referrerHost: order.referrerHost,
+    }),
     paidAt: order.paidAt ? order.paidAt.toISOString() : null,
     createdAt: order.createdAt.toISOString(),
     deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null,
@@ -1284,4 +1323,10 @@ async function renderSubmittedAnswers(
     source: "submitted",
     attendees: attendees.filter((a) => a.answers.length > 0),
   };
+}
+
+/** One `?source=` / `?content=` value as a Prisma filter — see `loadOrders()`. */
+function linkFilter(value: string): Prisma.StringNullableFilter<"Order"> | null {
+  if (value === ATTRIBUTION_FILTER_NONE) return null;
+  return { equals: escapeIlike(value), mode: "insensitive" };
 }

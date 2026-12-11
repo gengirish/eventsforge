@@ -1,6 +1,6 @@
 # PLAN — Order attribution: which link brought each booking
 
-Status: **proposed, 2026-12-11.** Nothing below is built.
+Status: **phases 1–2 built, 2026-12-11** (branch `feat/order-attribution`). Phase 3 (link builder) is not.
 
 ## 0. The gap
 
@@ -113,12 +113,15 @@ shows two rows for one code. This is the same "one definition" argument as `seat
 **Phase 2 (the payoff):**
 
 4. **"Bookings by source" card on `/dashboard/events/[id]`**: PAID + PARTIALLY_REFUNDED orders
-   grouped by `lower(utmSource), lower(utmContent)`. Shows orders, tickets and net revenue, plus
-   an "Untagged" row so the totals reconcile with the event's own numbers. One `groupBy` in
+   grouped by `lower(utmSource), lower(utmContent)`. Shows orders, tickets and amount collected, plus
+   an "Untagged" row so the totals reconcile with the event's own numbers. "Collected" is `totalPaise − refundedPaise`: what buyers actually paid, so it includes GST and a buyer-borne fee, and is not the organizer's net. An order with no source and no image code is Untagged, even if it carries a medium or campaign. One `groupBy` in
    `src/lib/attribution-report.ts` (`orgId`-scoped, MANAGER+). The original casing shown is the
    most common spelling in each group.
-5. **Order search filter**: `/dashboard/orders?source=&content=`, through `loadOrders()` like
-   every other filter. Any filter change drops `page` (the `setParam()` rule).
+5. **Order search filter**: `/dashboard/orders?source=&content=&paid=1`, through `loadOrders()` like
+   every other filter. A card row links to exactly the group it counts: both sides are always sent,
+   an empty side as `~` (`ATTRIBUTION_FILTER_NONE`), and `paid=1` restricts to the same
+   PAID / PARTIALLY_REFUNDED set. Prisma runs insensitive `equals` as `ILIKE`, so the value goes
+   through `escapeIlike()` or `IMG_07` matches `IMGx07`. Any filter change drops `page`.
 
 **Phase 3 (optional):**
 

@@ -24,6 +24,7 @@ import AskingForAFileUpload from "./organizers/asking-for-a-file-upload.mdx";
 import RegistrationQuestions from "./organizers/registration-questions.mdx";
 import PromoCodes from "./organizers/promo-codes.mdx";
 import TheAttendeeList from "./organizers/the-attendee-list.mdx";
+import SeeWhichPostBroughtEachBooking from "./organizers/see-which-post-brought-each-booking.mdx";
 
 // ── For attendees ─────────────────────────────────────────────────────────────
 import BuyingATicket from "./attendees/buying-a-ticket.mdx";
@@ -75,6 +76,7 @@ export const HELP_BODIES: Record<HelpArticleId, MdxBody> = {
   "organizers/registration-questions": RegistrationQuestions,
   "organizers/promo-codes": PromoCodes,
   "organizers/the-attendee-list": TheAttendeeList,
+  "organizers/see-which-post-brought-each-booking": SeeWhichPostBroughtEachBooking,
 
   "attendees/buying-a-ticket": BuyingATicket,
   "attendees/paying-by-upi-and-what-the-utr-is": PayingByUpiAndWhatTheUtrIs,

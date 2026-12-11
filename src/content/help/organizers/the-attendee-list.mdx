@@ -1,4 +1,4 @@
-{/* Sources: src/lib/attendees.ts, src/app/dashboard/events/[id]/attendees/page.tsx, src/components/dashboard/attendee-table.tsx, src/components/dashboard/attendee-filters.tsx, src/app/api/events/[id]/attendees/export/route.ts, src/lib/csv.ts */}
+{/* Sources: src/lib/attendees.ts, src/app/dashboard/events/[id]/attendees/page.tsx, src/components/dashboard/attendee-table.tsx, src/components/dashboard/attendee-filters.tsx, src/app/api/events/[id]/attendees/export/route.ts, src/lib/csv.ts, src/lib/attribution.ts */}
 
 The orders list answers "who paid". The attendee list answers "who is coming" — and for anything
 bigger than a small meetup those are different questions. One order for four tickets is four
@@ -58,6 +58,10 @@ A few details that matter in practice:
   file into the same spreadsheet.
 - **An archived question keeps its column**, marked `(archived)`. Answers you collected are still
   yours.
+- **Link columns say which post they came from.** If you tagged the link the guest used, the
+  file carries its source, medium, campaign, content and term, plus the site they arrived from.
+  They are blank for guests with no link data. See
+  <HelpLink to="organizers/see-which-post-brought-each-booking" label="See which post brought each booking" />.
 - **Uploaded files are a link, not the file.** The column holds an address that opens the
   document once you are signed in — so passing the spreadsheet around does not pass the documents
   around with it.

@@ -51,6 +51,7 @@ export const HELP_ARTICLE_TITLES: Record<HelpArticleId, string> = {
   "organizers/registration-questions": "Registration questions",
   "organizers/promo-codes": "Promo codes",
   "organizers/the-attendee-list": "The attendee list",
+  "organizers/see-which-post-brought-each-booking": "See which post brought each booking",
 
   "attendees/buying-a-ticket": "Buying a ticket",
   "attendees/paying-by-upi-and-what-the-utr-is": "Paying by UPI, and what a UTR is",

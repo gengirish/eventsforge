@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import type { TicketStatus } from "@prisma/client";
 import { apiError, requireRole, withApiErrors } from "@/lib/auth";
 import { attendeeColumns, walkAttendees, type AttendeeFilters } from "@/lib/attendees";
+import { ATTRIBUTION_CSV_HEADER, attributionCsvValues } from "@/lib/attribution";
 import { csvRow } from "@/lib/csv";
 import { prisma } from "@/lib/prisma";
 import { attendeeQuerySchema, firstIssueMessage } from "@/lib/validations";
@@ -63,6 +64,7 @@ const FIXED_HEADER = [
   "Buyer name",
   "Buyer email",
   "Ordered (ISO)",
+  ...ATTRIBUTION_CSV_HEADER,
 ];
 
 export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Response> => {
@@ -116,6 +118,7 @@ export const GET = withApiErrors(async (req: NextRequest, ctx: Ctx): Promise<Res
               row.buyerName,
               row.buyerEmail,
               row.createdAt.toISOString(),
+              ...attributionCsvValues(row.attribution),
               ...columns.map((c) => row.answers[c.fieldId] ?? ""),
             ];
             controller.enqueue(encoder.encode(csvRow(cells)));

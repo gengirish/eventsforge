@@ -16,6 +16,7 @@ import { OrderSummary, QuantityStepper, type HoldMoney } from "@/components/publ
 import { WhatsappShareLink } from "@/components/whatsapp-share-link";
 import type { ConfirmTicketDto } from "@/app/api/checkout/confirm/route";
 import type { QuoteDto } from "@/app/api/checkout/quote/route";
+import { readCheckoutAttribution } from "@/components/public/attribution-capture";
 import { gstPercentText } from "@/lib/gst-rules";
 import { firstIssueMessage, optionalPhoneSchema } from "@/lib/validations";
 import { UpiCheckoutPanel, type UpiHold } from "@/components/public/upi-checkout-panel";
@@ -589,6 +590,9 @@ export function CheckoutForm({
   ): Promise<
     { ok: true; data: HoldResponse } | { ok: false; message: string; reason: string | null }
   > {
+    // Read here, in the submit path — there is no `window` during SSR. Advisory data: the server
+    // drops anything malformed rather than refusing the hold.
+    const attribution = readCheckoutAttribution();
     const holdRes = await fetch("/api/checkout/hold", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -613,6 +617,9 @@ export function CheckoutForm({
         // consent to, so nothing is sent.
         whatsappOptIn: whatsappOptIn && Boolean(phone),
         items: [{ ticketTypeId, quantity: qty }],
+        // TOP-LEVEL, never inside `buyer`: see the `marketingOptIn` note above for why a nested
+        // field is silently stripped. Omitted when the visitor came from no known link.
+        ...(attribution ? { attribution } : {}),
         // Omitted entirely when blank, rather than sent as "". The schema takes an optional
         // nullable string and `createPendingOrder` only looks it up when it is non-empty, so an
         // empty box must not turn into a lookup that fails. Only an applied code is sent — the

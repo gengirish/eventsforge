@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
 import { BadgeCheck } from "lucide-react";
 import { brandStyle } from "@/components/brand";
+import { AttributionCapture } from "@/components/public/attribution-capture";
 import { loadOrgProfile, loadRenamedOrgSlug } from "@/components/public/data";
 import { EventGrid } from "@/components/public/event-card";
 import { jsonLdScript, organizerJsonLd } from "@/components/public/jsonld";
@@ -90,6 +91,7 @@ export default async function OrgPage({ params }: Props) {
 
   return (
     <PublicShell>
+      <AttributionCapture />
       {/* Organizer name/about are user-controlled: `jsonLdScript()` escapes them. */}
       <script
         type="application/ld+json"

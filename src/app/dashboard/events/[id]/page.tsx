@@ -22,6 +22,8 @@ import { InvitePanel } from "@/components/dashboard/invite-panel";
 import { PromoEditor } from "@/components/dashboard/promo-editor";
 import { PublishToggle } from "@/components/dashboard/publish-toggle";
 import { ListingToggle } from "@/components/dashboard/listing-toggle";
+import { SourceBreakdownCard } from "@/components/dashboard/source-breakdown-card";
+import { loadSourceBreakdown } from "@/lib/attribution-report";
 import { SetupNotice } from "@/components/dashboard/setup-notice";
 import { parseSetupKind } from "@/components/dashboard/setup-kind";
 import { ScannerPinCard } from "@/components/dashboard/scanner-pin-card";
@@ -93,11 +95,12 @@ export default async function EventPage({ params, searchParams }: Props) {
    */
   const event = found;
 
-  const [promos, form, statsMap, expiredHeldByTier] = await Promise.all([
+  const [promos, form, statsMap, expiredHeldByTier, sourceBreakdown] = await Promise.all([
     loadEventPromos(state.session, event.id),
     loadEventFields(state.session, event.id),
     loadEventSeatStats(state.session.orgId, [event.id]),
     loadExpiredHeldByTier(state.session.orgId, event.id),
+    loadSourceBreakdown(state.session.orgId, event.id),
   ]);
 
   // An enum, never text: any other value is ignored (see setup-notice.tsx).
@@ -198,6 +201,9 @@ export default async function EventPage({ params, searchParams }: Props) {
           </div>
         </CardContent>
       </Card>
+
+      {/* Renders nothing until the event has a paid booking. */}
+      <SourceBreakdownCard eventId={event.id} breakdown={sourceBreakdown} />
 
       <TierEditor
         event={event}

@@ -72,9 +72,15 @@ export default async function OrdersPage({ searchParams }: Props) {
   const awaitingPayment = first(raw.payment) === "awaiting";
   // Same posture as `payment`: any other value narrows nothing.
   const refundOutstanding = first(raw.refund) === "outstanding";
+  // Link filters (`?source=&content=`): read directly like `payment`, because
+  // `orderListQuerySchema` belongs to ef-api. Blank narrows nothing; the cap matches the column.
+  const source = first(raw.source)?.trim().slice(0, 100) || undefined;
+  const content = first(raw.content)?.trim().slice(0, 100) || undefined;
+  // `?paid=1` — set by the "Bookings by source" card so its link lists what it counted.
+  const paidOnly = first(raw.paid) === "1";
 
   const [{ items, total, page, pageSize }, events, awaitingCount] = await Promise.all([
-    loadOrders(state.session, { ...filters, awaitingPayment, refundOutstanding }),
+    loadOrders(state.session, { ...filters, awaitingPayment, refundOutstanding, source, content, paidOnly }),
     loadEvents(state.session),
     countOrdersAwaitingPayment(state.session),
   ]);
@@ -82,7 +88,7 @@ export default async function OrdersPage({ searchParams }: Props) {
   // Only the real filters count here — a page number is not one. Including it would render
   // "No orders match those filters" for a page that is merely past the end.
   const filtered = Boolean(
-    filters.q || filters.status || filters.eventId || filters.delivery || awaitingPayment || refundOutstanding
+    filters.q || filters.status || filters.eventId || filters.delivery || awaitingPayment || refundOutstanding || source || content || paidOnly
   );
   const { from, to } = pageRange(page, pageSize, total);
 

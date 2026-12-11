@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Loader2, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ATTRIBUTION_FILTER_NONE } from "@/lib/attribution";
 import {
   Select,
   SelectContent,
@@ -118,8 +119,14 @@ export function OrderFilters({
   const delivery = params.get("delivery") ?? ALL;
   const payment = params.get("payment") ?? ALL;
   const refund = params.get("refund") ?? ALL;
+  // `?source=&content=` have no input of their own — they arrive from the "Bookings by source"
+  // card — so they are shown as a removable chip rather than a control to type into.
+  const source = params.get("source")?.trim() ?? "";
+  const content = params.get("content")?.trim() ?? "";
   const active = Boolean(
     q ||
+    source ||
+    content ||
     params.get("status") ||
     params.get("eventId") ||
     params.get("delivery") ||
@@ -241,6 +248,36 @@ export function OrderFilters({
             ))}
           </SelectContent>
         </Select>
+      ) : null}
+
+      {source || content ? (
+        <span className="inline-flex items-center gap-1 rounded-[var(--radius-pill)] border border-[var(--line-strong)] bg-[var(--surface-raised)] py-1 pr-1 pl-3 text-sm">
+          <span>
+            From: {[
+              source && (source === ATTRIBUTION_FILTER_NONE ? "no source" : source),
+              content && (content === ATTRIBUTION_FILTER_NONE ? "no image code" : content),
+              params.get("paid") === "1" ? "paid" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+          <button
+            type="button"
+            aria-label="Remove the link filter"
+            className="inline-flex size-6 items-center justify-center rounded-full text-[var(--ink-muted)] hover:text-[var(--ink)] focus-visible:ring-3 focus-visible:ring-[var(--violet-glow)] focus-visible:outline-none"
+            onClick={() => {
+              const next = new URLSearchParams(params.toString());
+              next.delete("source");
+              next.delete("content");
+              next.delete("paid");
+              // Same rule as `setParam()`: a filter change drops the page position.
+              next.delete("page");
+              push(next);
+            }}
+          >
+            <X aria-hidden="true" className="size-3.5" />
+          </button>
+        </span>
       ) : null}
 
       {active ? (

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BadgeCheck, CalendarDays, Clock, MapPin, Video } from "lucide-react";
 import { brandStyle } from "@/components/brand";
+import { AttributionCapture } from "@/components/public/attribution-capture";
 import { formatEventWindow, zoneLabel } from "@/components/format";
 import { hasUnavailableFileField, loadEventFormFields } from "@/components/public/checkout-data";
 import { loadPublicEvent } from "@/components/public/data";
@@ -203,6 +204,7 @@ export default async function EventPage({ params }: Props) {
 
   return (
     <PublicShell>
+      <AttributionCapture />
       {/*
         Structured data. `jsonLdScript` escapes `<`, `>` and `&` into their JSON unicode
         escapes, so an organizer whose event title contains `</script>` cannot break out of

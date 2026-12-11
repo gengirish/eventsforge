@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import type { OrderStatus } from "@prisma/client";
 import { apiError, requireRole, withApiErrors } from "@/lib/auth";
+import { ATTRIBUTION_CSV_HEADER, attributionCsvValues } from "@/lib/attribution";
 import { csvCell } from "@/lib/csv";
 import { prisma } from "@/lib/prisma";
 import { firstIssueMessage, orderExportQuerySchema } from "@/lib/validations";
@@ -43,6 +44,7 @@ const HEADER = [
   "Created (ISO)",
   "Amount (INR)",
   "Marketing opt-in",
+  ...ATTRIBUTION_CSV_HEADER,
 ];
 
 const BATCH_SELECT = {
@@ -54,6 +56,12 @@ const BATCH_SELECT = {
   status: true,
   totalPaise: true,
   createdAt: true,
+  utmSource: true,
+  utmMedium: true,
+  utmCampaign: true,
+  utmContent: true,
+  utmTerm: true,
+  referrerHost: true,
   event: { select: { title: true } },
 } as const;
 
@@ -66,6 +74,12 @@ type BatchRow = {
   status: OrderStatus;
   totalPaise: number;
   createdAt: Date;
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+  utmContent: string | null;
+  utmTerm: string | null;
+  referrerHost: string | null;
   event: { title: string };
 };
 
@@ -131,6 +145,8 @@ export const GET = withApiErrors(async (req: NextRequest): Promise<Response> => 
               order.createdAt.toISOString(),
               (order.totalPaise / 100).toFixed(2),
               optedIn(order.buyerEmail, order.buyerPhone) ? "yes" : "no",
+              // Attacker-typeable (anyone can craft a link): every cell goes through csvCell below.
+              ...attributionCsvValues(order),
             ];
             controller.enqueue(encoder.encode(row.map(csvCell).join(",") + "\r\n"));
           }

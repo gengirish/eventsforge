@@ -64,7 +64,10 @@ export const EMPTY_ATTRIBUTION: Attribution = {
 export function normalizeAttributionValue(raw: unknown, max: number = UTM_VALUE_MAX): string | null {
   if (typeof raw !== "string" || raw.length > RAW_VALUE_LIMIT) return null;
   const cleaned = raw
-    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    // \p{Cs} under the `u` flag matches only a LONE surrogate (a well-formed pair is one code
+    // point). A lone one survives JSON.stringify as `\ud800`, which the database driver can
+    // refuse — the one input that could otherwise turn attribution into a failed hold (D2).
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) return null;
@@ -191,6 +194,24 @@ export function formatAttribution(a: Partial<Attribution> | null | undefined): s
   const parts = UTM_KEYS.map((k) => a[k]).filter((v): v is string => Boolean(v));
   if (parts.length) return parts.join(" · ");
   return a.referrerHost ? `via ${a.referrerHost}` : null;
+}
+
+/**
+ * The orders-list filter value meaning "this column is empty" (`?content=~`). The "Bookings by
+ * source" card groups on (source, content) INCLUDING the empty side, so a row with a source and
+ * no image code must drill down to exactly those orders, not to every order with that source.
+ * A tag value of exactly `~` is not something anyone types; if one ever arrives it is simply
+ * unfilterable from the card, never wrongly filtered.
+ */
+export const ATTRIBUTION_FILTER_NONE = "~";
+
+/**
+ * Escapes a value for a Prisma `{ equals, mode: "insensitive" }` filter, which Postgres runs as
+ * `ILIKE $1` — so an unescaped `_` or `%` in an image code (`IMG_07`) is a wildcard and matches
+ * `IMGx07` too. Backslash is ILIKE's default escape character.
+ */
+export function escapeIlike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 /** CSV header cells, in column order. Both exports use these so the files agree. */
