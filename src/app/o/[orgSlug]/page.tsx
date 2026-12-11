@@ -4,6 +4,7 @@ import { BadgeCheck } from "lucide-react";
 import { brandStyle } from "@/components/brand";
 import { loadOrgProfile, loadRenamedOrgSlug } from "@/components/public/data";
 import { EventGrid } from "@/components/public/event-card";
+import { jsonLdScript, organizerJsonLd } from "@/components/public/jsonld";
 import { absoluteUrl } from "@/components/public/model";
 import { OrgMark } from "@/components/public/org-mark";
 import { PublicShell } from "@/components/public/site-chrome";
@@ -89,6 +90,13 @@ export default async function OrgPage({ params }: Props) {
 
   return (
     <PublicShell>
+      {/* Organizer name/about are user-controlled: `jsonLdScript()` escapes them. */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: jsonLdScript(organizerJsonLd(org, absoluteUrl(`/o/${org.slug}`))),
+        }}
+      />
       {/*
         The organizer's accent colour, as a custom property on this wrapper — never a Tailwind
         class built from data (`src/components/brand.ts`). Everything below that wants it reads
