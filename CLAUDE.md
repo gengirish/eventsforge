@@ -64,6 +64,7 @@ under `src/`:
 | Operator console | `/admin`, `src/components/admin/*`, `src/lib/{operators,operator-log,admin-console}.ts`, `OperatorAction`, `api/admin/{orgs,orgs/[id],actions}` — see below |
 | GST | `PlatformSetting.{ticketGstBps,feeGstBps}`, nullable `Organization.{ticketGstBps,feeGstBps}`, `Order.{ticketGst,feeGst}{Paise,BpsSnapshot}`, `src/lib/{platform-gst,gst-rules}.ts`, `api/admin/gst`, `price-breakdown.tsx`, the GST rows in `order-summary.tsx` / `QuoteSummary`, `gst-panel.tsx` — see below |
 | WhatsApp switches | `PlatformSetting.whatsappEnabled`, `Organization.{whatsappEnabled,whatsappBlocked}`, `src/lib/whatsapp-switch{,-rules}.ts`, `api/admin/whatsapp`, `whatsapp-switch-panel.tsx`, the WhatsApp card in `org-form.tsx` — see below |
+| Order attribution | `Order.{utmSource,utmMedium,utmCampaign,utmContent,utmTerm,referrerHost}`, `src/lib/{attribution,attribution-report}.ts`, `attribution-capture.tsx` (on `/e/[slug]` and `/o/[orgSlug]` only), `source-breakdown-card.tsx`, `/dashboard/orders?source=&content=&paid=1` — captured **in the browser** (never `searchParams`: `/e/[slug]` is ISR), advisory (a malformed value is dropped, never a 400), NULL on invites/imports. **Migrate `20261213120000_order_attribution` before the deploy.** [PLAN-ORDER-ATTRIBUTION.md](PLAN-ORDER-ATTRIBUTION.md) |
 
 Both halves are proven in production, not merely built:
 
