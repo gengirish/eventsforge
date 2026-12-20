@@ -19,7 +19,7 @@ import { siteUrl } from "@/lib/site-url";
  * unless it uses a Dynamic API or dynamic config option"; .../route.mdx: `export const
  * revalidate` applies to route handlers).
  *
- * Nothing under `/t/`, `/refund/`, `/transfer/` or `/scan` appears, and nothing ever should —
+ * Nothing under `/t/`, `/receipt/`, `/refund/`, `/transfer/` or `/scan` appears, and nothing ever should —
  * those are bearer-token and staff surfaces. `robots.ts` disallows them a step earlier.
  */
 export const revalidate = 3600;

@@ -281,6 +281,16 @@ Shows the QR, the event details, a map and directions, the ticket code for manua
 whether it has been checked in. It works offline once opened.
 → [Help: where your ticket is](https://www.eventsforge.app/help/attendees/where-your-ticket-is)
 
+### The payment receipt
+
+**Route**: `/receipt/<token>`
+
+An itemised, printable receipt for a paid order: tickets, discount, booking fee, GST, total, payment
+reference, and anything refunded since. The link is in the buyer's ticket email and has its own
+token, so whoever a ticket is handed on to never sees what the buyer paid. It is a payment receipt,
+**not a GST tax invoice**.
+→ [Help: buying a ticket](https://www.eventsforge.app/help/attendees/buying-a-ticket)
+
 ---
 
 ## 13. WhatsApp Forwarding

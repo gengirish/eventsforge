@@ -31,6 +31,7 @@ under `src/`:
 | Offline refund destination | `api/refunds/[id]/{request-vpa,payout}`, `api/refund-claim`, `/refund/[token]`, `refund-vpa-form.tsx` |
 | Refund + order UI | `/dashboard/orders`, `/dashboard/orders/[id]`, `refund-panel.tsx` |
 | Ticket transfer | `src/lib/transfers.ts`, `api/transfers/*`, `api/tickets/[id]/transfer`, `/transfer/[claimToken]`, `transfer-panel.tsx`, `ticket-transfer.tsx` |
+| Payment receipt | `src/lib/receipts.ts`, `/receipt/[token]`, `Order.receiptToken`, `print-button.tsx` — see "Payment receipt" |
 | Delivery resend | `api/orders/[id]/resend`, `delivery-panel.tsx`, `resend-button.tsx` |
 | Manual WhatsApp forward | `src/lib/{whatsapp-share,whatsapp-forward}.ts`, `api/orders/[id]/whatsapp-forward`, `whatsapp-share-link.tsx`, `whatsapp-forward-button.tsx` |
 | Order search | `/dashboard/orders?q=&status=&delivery=&eventId=`, `order-filters.tsx` |
@@ -1989,6 +1990,28 @@ mailing a live bearer token to the wrong person.
 manifest is cut, so `manifest/delta` now carries **renames** as well as revocations and the
 scanner folds them in on every reconnect. A scanner with *no* signal since before the claim
 still shows the previous holder's name. The ticket scans green either way.
+
+### Payment receipt — `/receipt/[token]` (2026-12-20)
+
+An itemised, printable receipt, linked from the **buyer's** copy of the ticket email.
+
+- **Its own token, never `Ticket.token`.** A ticket can be handed on and its new holder must not see
+  what the buyer paid. `deliverOrder()` puts the link in the `isBuyer` group only.
+- **Minted at delivery, not at payment.** `ensureReceiptToken()` runs after the commit, so the payment
+  transaction is still four statements. It never throws: a failed mint costs the link, not the
+  tickets. Orders from before the column get a token on their next ticket email, which is also how an
+  organizer gets a buyer a receipt: resend. A free order never has one.
+- **Snapshots only**, and only what the buyer was charged: an `ORGANIZER`-borne fee is absent, a
+  synthesized `manual_…` id is never printed as a payment reference, and no ticket token, attendee,
+  email or phone is on the page.
+- **`Order.refundedPaise` moves when a refund is queued**, so `splitRefunds()` separates money sent
+  (`PROCESSED`, or `payoutMarkedAt` set) from money still on its way.
+- **Not a GST tax invoice, and the page says so.** No GSTIN, legal name or invoice number is stored.
+- `.print-sheet` (globals.css) re-points the tokens for paper; without it the dark theme prints
+  near-white text on white.
+
+Rollout: **migrate `20261220120000_order_receipt_token` before the deploy**. Tests:
+`receipts.test.ts`, the receipt cases in `ticket-delivery.test.ts`, `receipt.spec.ts`.
 
 ### Delivery resend
 

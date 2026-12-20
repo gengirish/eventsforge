@@ -8,7 +8,7 @@
  * registry is the single source of truth for `/help/…` URLs. The same content rules as the help
  * articles apply to this prose (CLAUDE.md "Conventions"): no platform-fee or GST rate, nothing
  * on the "Not built at all" list, no `/api/admin/*`, and WhatsApp means the manual forward only.
- * Private surfaces (`/t/`, `/refund/`, `/transfer/`, `/scan`, `/dashboard`, `/admin`, `/api`)
+ * Private surfaces (`/t/`, `/receipt/`, `/refund/`, `/transfer/`, `/scan`, `/dashboard`, `/admin`, `/api`)
  * are never listed — they are disallowed in `robots.ts`.
  */
 

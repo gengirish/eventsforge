@@ -25,6 +25,7 @@ export default function robots(): MetadataRoute.Robots {
       allow: "/",
       disallow: [
         "/t/", // ticket wallet — the path is the bearer credential
+        "/receipt/", // payment receipt — the path is the bearer credential
         "/refund/", // refund destination claim links
         "/transfer/", // ticket transfer claim links
         "/scan", // door scanner, staff only

@@ -31,7 +31,7 @@ describe("buildLlmsTxt", () => {
   });
 
   it("never lists a private path", () => {
-    for (const p of ["/t/", "/refund/", "/transfer/", "/scan", "/dashboard", "/admin", "/api/"]) {
+    for (const p of ["/t/", "/receipt/", "/refund/", "/transfer/", "/scan", "/dashboard", "/admin", "/api/"]) {
       expect(out.includes(`${BASE}${p}`), p).toBe(false);
     }
   });

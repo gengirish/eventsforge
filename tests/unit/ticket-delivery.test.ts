@@ -93,6 +93,12 @@ function defaultEvent() {
 const whatsapp = vi.hoisted(() => ({ scheduleOrderWhatsApp: vi.fn() }));
 vi.mock("@/lib/whatsapp-outbox", () => whatsapp);
 
+/* Minting is receipts.test.ts's subject. Here: which email carries the link, and which never does. */
+const receipts = vi.hoisted(() => ({
+  ensureReceiptToken: vi.fn(async (): Promise<string | null> => "rcpt_token_abcdef"),
+}));
+vi.mock("@/lib/receipts", () => receipts);
+
 vi.mock("@/lib/notifications", () => ({
   notify: vi.fn(
     async (
@@ -754,5 +760,72 @@ describe("deliverOrder — the WhatsApp hand-off", () => {
     const outcome = await deliverOrder(ctx(null));
     expect(outcome.ok).toBe(false);
     expect(whatsapp.scheduleOrderWhatsApp).not.toHaveBeenCalled();
+  });
+});
+
+describe("deliverOrder — the payment receipt link", () => {
+  const RECEIPT_URL = "https://eventsforge.example.com/receipt/rcpt_token_abcdef";
+  const mine = {
+    id: "tkt_1",
+    token: "tok_mine",
+    code: "EF-1-01",
+    attendeeName: "Asha Menon",
+    attendeeEmail: "asha@example.com",
+    ticketType: { name: "GA" },
+    transfers: [] as { id: string }[],
+  };
+  const handedOn = {
+    ...mine,
+    id: "tkt_2",
+    token: "tok_rotated",
+    code: "EF-1-02",
+    attendeeName: "Rahul Iyer",
+    attendeeEmail: "rahul@example.com",
+    transfers: [{ id: "x" }],
+  };
+
+  beforeEach(() => {
+    state.captured = [];
+    state.event = defaultEvent();
+    state.tickets = [mine];
+    receipts.ensureReceiptToken.mockClear();
+    process.env.NEXT_PUBLIC_APP_URL = "https://eventsforge.example.com";
+  });
+
+  it("puts the link in both halves of the buyer's email", async () => {
+    const sent = await deliver(null);
+    expect(sent.text).toContain(`Payment receipt: ${RECEIPT_URL}`);
+    expect(sent.html).toContain(`href="${RECEIPT_URL}"`);
+  });
+
+  it("never sends it to somebody a ticket was handed on to", async () => {
+    // The reason the receipt has its own token: a new holder must not learn what the buyer paid.
+    state.tickets = [mine, handedOn];
+    const { sent } = await deliverAll(null);
+    const toNewHolder = sent.find((m) => m.to === "rahul@example.com")!;
+    expect(toNewHolder.text).not.toContain("/receipt/");
+    expect(toNewHolder.html).not.toContain("/receipt/");
+    expect(sent.find((m) => m.to === "asha@example.com")!.text).toContain(RECEIPT_URL);
+  });
+
+  it("does not mint one when the buyer is not being emailed at all", async () => {
+    state.tickets = [handedOn];
+    await deliverAll(null);
+    expect(receipts.ensureReceiptToken).not.toHaveBeenCalled();
+  });
+
+  it("leaves it out of a free order's email", async () => {
+    const { deliverOrder } = await import("@/lib/ticket-delivery");
+    await deliverOrder({ ...ctx(null), totalPaise: 0 });
+    expect(receipts.ensureReceiptToken).not.toHaveBeenCalled();
+    expect(state.captured[0].text).not.toContain("/receipt/");
+  });
+
+  it("still sends the tickets when no receipt link could be issued", async () => {
+    receipts.ensureReceiptToken.mockResolvedValueOnce(null);
+    const sent = await deliver(null);
+    expect(sent.text).toContain("/t/tok_mine");
+    expect(sent.text).not.toContain("/receipt/");
+    expect(sent.html).not.toContain("/receipt/");
   });
 });

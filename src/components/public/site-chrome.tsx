@@ -22,7 +22,7 @@ import { HELP_ROOT, HELP_SECTIONS, helpSectionHref } from "@/lib/help/registry";
 
 export function PublicHeader({ quietCta = false }: { quietCta?: boolean } = {}) {
   return (
-    <header className="border-b border-[var(--line)] bg-[var(--canvas)]">
+    <header className="border-b border-[var(--line)] bg-[var(--canvas)] print:hidden">
       <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 sm:gap-4 sm:px-8 sm:py-4">
         {/*
           The wordmark, built the way intelliforge.tech builds theirs: one word, the second
@@ -118,7 +118,7 @@ const FOOTER_LINKS = [
 
 export function PublicFooter() {
   return (
-    <footer className="mt-24 border-t border-[var(--line)] bg-[var(--canvas)]">
+    <footer className="mt-24 border-t border-[var(--line)] bg-[var(--canvas)] print:hidden">
       <div className="mx-auto flex max-w-[1200px] flex-col gap-6 px-5 py-8 sm:px-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-lg">

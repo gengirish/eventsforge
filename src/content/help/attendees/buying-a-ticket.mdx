@@ -1,4 +1,4 @@
-{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/components/public/order-summary.tsx, src/components/public/price-breakdown.tsx, src/app/api/checkout/quote/route.ts, src/app/api/checkout/release/route.ts, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts */}
+{/* Sources: src/components/public/tier-picker.tsx, src/components/public/checkout-form.tsx, src/components/public/order-summary.tsx, src/components/public/price-breakdown.tsx, src/app/api/checkout/quote/route.ts, src/app/api/checkout/release/route.ts, src/app/e/[slug]/page.tsx, src/components/public/registration-fields.tsx, src/lib/validations.ts, src/lib/receipts.ts, src/app/receipt/[token]/page.tsx */}
 
 Pick a ticket, fill in your details, pay. Your ticket arrives by email as a link.
 
@@ -103,5 +103,17 @@ A free ticket skips payment entirely.
 
 You get an email with a link to your ticket. If it has not arrived after a few minutes, check
 spam, then contact the organizer with the order reference from the confirmation screen.
+
+### Your payment receipt
+
+If you paid for your booking, the same email has a **View receipt** link next to the amount. The
+receipt lists what you paid line by line — tickets, any discount, any booking fee, any GST, and the
+total — with the payment date and reference. Press **Print receipt** for a paper copy. If some of
+your money is refunded later, the same page shows that too.
+
+It is a payment receipt, not a GST tax invoice. If you need a tax invoice, ask the organizer.
+
+Only the person who paid gets this link. If you pass a ticket on, its new holder does not see what
+you paid. Anyone you send the receipt link to can open it, so share it only with people who need it.
 
 Next: <HelpLink to="attendees/where-your-ticket-is" label="Where your ticket is, and how to keep it" />.
