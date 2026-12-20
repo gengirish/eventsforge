@@ -239,6 +239,26 @@ describe.skipIf(!RAW_DATABASE_URL)("GET /api/orders/export (real Postgres)", () 
     return line;
   }
 
+  /** Splits one record into cells, honouring quotes: a buyer name may contain commas. */
+  function cells(line: string): string[] {
+    return [...line.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^,]*))/g)].map((m) =>
+      m[1] !== undefined ? m[1].replaceAll('""', '"') : m[2]
+    );
+  }
+
+  /**
+   * The consent cell, found by its header rather than by position. It used to be read as "the last
+   * cell", which broke when the attribution columns were appended after it.
+   */
+  function consentFor(body: string, reference: string): string {
+    const header = cells(body.split("\r\n")[0]);
+    const row = cells(rowFor(body, reference));
+    expect(row).toHaveLength(header.length);
+    const column = header.indexOf("Marketing opt-in");
+    expect(column).toBeGreaterThanOrEqual(0);
+    return row[column];
+  }
+
   // -------------------------------------------------------------------------
   // Shape
   // -------------------------------------------------------------------------
@@ -260,6 +280,12 @@ describe.skipIf(!RAW_DATABASE_URL)("GET /api/orders/export (real Postgres)", () 
       "Created (ISO)",
       "Amount (INR)",
       "Marketing opt-in",
+      "UTM source",
+      "UTM medium",
+      "UTM campaign",
+      "UTM content",
+      "UTM term",
+      "Referrer",
     ]);
     // Named explicitly: an export of people who did not buy, with no consent column, is the
     // thing this header exists to make impossible to ship by accident.
@@ -340,19 +366,19 @@ describe.skipIf(!RAW_DATABASE_URL)("GET /api/orders/export (real Postgres)", () 
     const body = (await csv("leads")).body;
 
     // Consent by email.
-    expect(rowFor(body, "EF-LEAD01").endsWith(",yes")).toBe(true);
+    expect(consentFor(body, "EF-LEAD01")).toBe("yes");
     // Consent by phone, for an order whose email has no row at all.
-    expect(rowFor(body, "EF-LEAD02").endsWith(",yes")).toBe(true);
+    expect(consentFor(body, "EF-LEAD02")).toBe("yes");
     // A row that exists and says no.
-    expect(rowFor(body, "EF-LEAD03").endsWith(",no")).toBe(true);
+    expect(consentFor(body, "EF-LEAD03")).toBe("no");
     // No row at all — placing an order is not consent to be marketed to.
-    expect(rowFor(body, "EF-LEAD04").endsWith(",no")).toBe(true);
-    expect(rowFor(body, "EF-LEAD05").endsWith(",no")).toBe(true);
+    expect(consentFor(body, "EF-LEAD04")).toBe("no");
+    expect(consentFor(body, "EF-LEAD05")).toBe("no");
   }, 60_000);
 
   it("does not grant consent to a buyer who merely shares an event with somebody who gave it", async () => {
     const body = (await csv("paid")).body;
-    expect(rowFor(body, "EF-PAID01").endsWith(",no")).toBe(true);
+    expect(consentFor(body, "EF-PAID01")).toBe("no");
   }, 60_000);
 
   // -------------------------------------------------------------------------
