@@ -220,7 +220,7 @@ export const HELP_ARTICLES = [
     description:
       "How a ticket reaches its buyer, what to do when it does not arrive, and who a resend actually reaches.",
     order: 12,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-20",
   },
   {
     id: "organizers/transferring-a-ticket",
@@ -322,7 +322,7 @@ export const HELP_ARTICLES = [
     description:
       "Pick a ticket type, enter your details, and pay. Your seats are held while you do it, and the total is worked out for you.",
     order: 1,
-    updatedAt: "2026-08-19",
+    updatedAt: "2026-12-20",
   },
   {
     id: "attendees/paying-by-upi-and-what-the-utr-is",

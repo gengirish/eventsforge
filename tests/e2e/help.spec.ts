@@ -148,6 +148,7 @@ test.describe("discovery", () => {
     // A meta noindex on /t/<token> is only read by a crawler that already fetched the URL, and
     // there the fetch *is* the exposure. This is the guard that acts a step earlier.
     expect(body).toContain("Disallow: /t/");
+    expect(body).toContain("Disallow: /receipt/");
     expect(body).toContain("Disallow: /refund/");
     expect(body).toContain("Disallow: /transfer/");
     expect(body).toContain("Sitemap:");

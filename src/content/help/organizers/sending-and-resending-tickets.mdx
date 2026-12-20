@@ -1,4 +1,4 @@
-{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/event-form.tsx, src/app/t/[token]/page.tsx, src/lib/whatsapp-switch.ts, src/lib/whatsapp-switch-rules.ts, src/components/dashboard/org-form.tsx, src/components/dashboard/whatsapp-button.tsx */}
+{/* Sources: src/lib/ticket-delivery.ts, src/lib/delivery-recipients.ts, src/lib/whatsapp-forward.ts, src/app/api/orders/[id]/resend/route.ts, src/app/api/orders/[id]/whatsapp-forward/route.ts, src/components/dashboard/delivery-panel.tsx, src/components/dashboard/whatsapp-forward-button.tsx, src/components/dashboard/order-table.tsx, src/components/dashboard/event-form.tsx, src/app/t/[token]/page.tsx, src/lib/whatsapp-switch.ts, src/lib/whatsapp-switch-rules.ts, src/components/dashboard/org-form.tsx, src/components/dashboard/whatsapp-button.tsx, src/lib/receipts.ts */}
 
 A ticket is delivered by email as soon as an order is paid. When that does not land, the delivery
 card on the order page is where you fix it.
@@ -14,6 +14,10 @@ problem — the ticket exists, and its link works.
 ## Resend
 
 **Send ticket email** does the whole order again. It is safe to press twice.
+
+For a paid order, the buyer's copy also has a **View receipt** link to an itemised payment receipt.
+If a buyer asks you for a receipt, resending their ticket email is how to get them one. It works for
+older orders too, as long as the buyer still holds at least one of the tickets.
 
 <Callout tone="note" title="Two clicks a second apart collapse; two a minute apart both send">
 The email carries a "resent on" stamp accurate to the second, which is what makes a genuine

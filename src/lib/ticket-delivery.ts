@@ -11,6 +11,7 @@ import { notify } from "@/lib/notifications";
 import type { EmailAttachment } from "@/lib/agentmail";
 import { prisma } from "@/lib/prisma";
 import { renderLabelledQrPng, type TicketLabel } from "@/lib/qr-label";
+import { ensureReceiptToken } from "@/lib/receipts";
 import { siteUrl, unusableBaseUrl } from "@/lib/site-url";
 import { isTicketSigningConfigured, signTicketQr } from "@/lib/tickets";
 import { scheduleOrderWhatsApp } from "@/lib/whatsapp-outbox";
@@ -241,6 +242,18 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
       { name: ctx.buyerName, email: ctx.buyerEmail }
     );
 
+    /*
+     * The payment receipt, for the buyer's copy only. Never a new holder's: the receipt says what
+     * the buyer paid, which is why it has its own token instead of reusing `Ticket.token`.
+     * `ensureReceiptToken()` never throws — a null here costs the link, not the email — and the
+     * token is stable once minted, so a retry composes the same body and keeps its idempotency key.
+     */
+    const receiptToken =
+      ctx.totalPaise > 0 && groups.some((g) => g.isBuyer)
+        ? await ensureReceiptToken(ctx.orderId)
+        : null;
+    const receiptUrl = receiptToken ? `${base}/receipt/${receiptToken}` : null;
+
     const failures: string[] = [];
     const recipients: string[] = [];
 
@@ -335,6 +348,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         // Only the buyer paid. Quoting the order total to somebody who was handed a ticket tells
         // them what a stranger spent, and invites "but I paid nothing" on a refund request.
         ...(group.isBuyer ? [ctx.totalPaise > 0 ? `Paid: ${formatPaise(ctx.totalPaise)}` : `Free event`] : []),
+        ...(group.isBuyer && receiptUrl ? [`Payment receipt: ${receiptUrl}`] : []),
         ``,
         mine.length === 1 ? `Your ticket:` : `Your tickets:`,
         ...links.map((l) =>
@@ -350,7 +364,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
           ? [``, `Join the attendees' group for updates:`, `  ${event.attendeeGroupUrl}`]
           : []),
         ``,
-        `Keep these links private; each one is a ticket.`,
+        `Keep your ticket links private; each one is a ticket.`,
         ...(resendNotice ? [``, resendNotice] : []),
         org?.supportEmail ? `\nQuestions? ${org.supportEmail}` : ``,
         ``,
@@ -366,6 +380,7 @@ async function deliverOrder(ctx: OrderDeliveryContext): Promise<DeliveryOutcome>
         groupUrl: event.attendeeGroupUrl,
         reference: ctx.reference,
         totalPaise: group.isBuyer ? ctx.totalPaise : 0,
+        receiptUrl: group.isBuyer ? receiptUrl : null,
         links,
         hasQr: attachments.length > 0,
         hasMeal,
@@ -691,6 +706,8 @@ function renderHtml(v: {
   groupUrl: string | null;
   reference: string;
   totalPaise: number;
+  /** The buyer's receipt, or null — always null in a new holder's copy. */
+  receiptUrl: string | null;
   links: {
     url: string;
     label: string;
@@ -824,7 +841,11 @@ function renderHtml(v: {
             : ""
         }</td></tr>
         <tr><td style="padding:2px 0;color:#a8b0c0;">Order</td><td>${esc(v.reference)}</td></tr>
-        ${v.totalPaise > 0 ? `<tr><td style="padding:2px 0;color:#a8b0c0;">Paid</td><td>${esc(formatPaise(v.totalPaise))}</td></tr>` : ""}
+        ${v.totalPaise > 0 ? `<tr><td style="padding:2px 0;color:#a8b0c0;">Paid</td><td>${esc(formatPaise(v.totalPaise))}${
+          v.receiptUrl
+            ? ` — <a href="${esc(v.receiptUrl)}" style="color:#a685ff;">View receipt</a>`
+            : ""
+        }</td></tr>` : ""}
       </table>
       <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:20px;">${ticketBlocks}</table>
       <p style="margin:20px 0 0;font:400 13px/1.6 ${FONT};color:#a8b0c0;">

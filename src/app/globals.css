@@ -724,3 +724,32 @@
     transform: scaleX(0);
   }
 }
+
+/*
+ * ── Printing ────────────────────────────────────────────────────────────────────────────
+ * A page holding a `.print-sheet` prints as dark ink on white whatever theme is on screen.
+ * Browsers drop backgrounds when printing, so the dark theme's near-white ink would otherwise land
+ * on white paper and disappear. The tokens are re-pointed at the root, not on the sheet, so the
+ * shadcn bridge and <body> follow. `!important` is only for `color-scheme`, which next-themes sets
+ * inline on <html>.
+ */
+@media print {
+  :root:has(.print-sheet) {
+    color-scheme: light !important;
+
+    --canvas: #ffffff;
+    --surface: #ffffff;
+    --surface-sunk: #ffffff;
+    --ink: #111827;
+    --ink-muted: #4b5263;
+    --ink-faint: #5f6678;
+    --line: #d5d7de;
+    --line-strong: #6b7280;
+    --grid-line: transparent;
+  }
+
+  :root:has(.print-sheet) :is(.min-h-dvh, main) {
+    min-height: 0;
+    padding: 0;
+  }
+}

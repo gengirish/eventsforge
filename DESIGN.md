@@ -233,6 +233,12 @@ with its measured contrast; **nothing outside `src/components/scan/` uses them.*
 - **Mode is a segmented control, not a band.** Entry is indigo, Food coupon is `--brand` amber,
   and the active segment is filled — shape, word and colour, so it survives greyscale.
 
+### Print sheet
+
+`.print-sheet` marks a page meant for paper (today: `/receipt/[token]`). In print it re-points the
+colour tokens to dark ink on white; `print:hidden` removes the site header, the footer and the print
+button. On screen it is an ordinary card and follows the visitor's theme.
+
 ## 5. Layout Principles
 
 - Spacing scale: `4 · 8 · 12 · 16 · 24 · 32 · 48 · 64 · 96`. Nothing between.

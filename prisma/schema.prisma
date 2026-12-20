@@ -1014,6 +1014,14 @@ model Order {
   paidAt        DateTime? @db.Timestamptz(3)
   paymentMethod String?
 
+  /// Bearer credential for `/receipt/[token]` — 32 random bytes, like `Ticket.token`, and
+  /// deliberately NOT `Ticket.token`: a ticket can be handed on, and its new holder must not see
+  /// what the buyer paid. Emailed to the buyer only. Minted by `ensureReceiptToken()`
+  /// (src/lib/receipts.ts) after the payment commits, never inside the payment transaction. NULL
+  /// until then, and for ever on a free order, which has nothing to receipt. Setting it back to
+  /// NULL revokes the link; the next ticket email mints a new one.
+  receiptToken String? @unique
+
   // ── Direct UPI collection ───────────────────────────────────────────────────────────
   //
   // The gateway rail proves a payment with an HMAC over a payload Razorpay signed. This rail
