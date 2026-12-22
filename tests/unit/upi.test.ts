@@ -51,7 +51,7 @@
 import type { PaymentMode, PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { buildUpiIntentUri, formatUpiAmount, isValidVpa, normalizeUtr } from "@/lib/upi";
+import { buildUpiIntentUri, formatUpiAmount, isValidVpa, normalizeUtr, upiTapLink } from "@/lib/upi";
 
 const RAW_DATABASE_URL = process.env.DATABASE_URL;
 const TAG = `upi-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -561,6 +561,33 @@ describe("buildUpiIntentUri", () => {
     for (const key of ["pa", "pn", "am", "cu", "tn", "tr"]) {
       expect(p.getAll(key), `${key} must appear once`).toHaveLength(1);
     }
+  });
+});
+
+describe("upiTapLink", () => {
+  it("drops tr and keeps every other parameter byte-identical", () => {
+    const full = buildUpiIntentUri({ ...BASE_INTENT, payeeName: "A&B=C Events" })!;
+    const tap = upiTapLink(full);
+    expect(tap.startsWith("upi://pay?")).toBe(true);
+    const p = parseIntent(tap);
+    expect(p.has("tr"), "tr marks a merchant transaction and gets P2P links refused").toBe(false);
+    const q = parseIntent(full);
+    for (const key of ["pa", "pn", "am", "cu", "tn"]) {
+      expect(p.get(key), key).toBe(q.get(key));
+    }
+    // The order reference still reaches the payer's app, through the note.
+    expect(p.get("tn")).toContain(BASE_INTENT.reference);
+  });
+
+  it("does not touch a parameter whose value merely contains tr=", () => {
+    const tap = upiTapLink(buildUpiIntentUri({ ...BASE_INTENT, note: "x tr=1" })!);
+    expect(parseIntent(tap).get("tn")).toBe("x tr=1");
+  });
+
+  it("leaves the QR's URI alone — the caller decides which one it shows", () => {
+    const full = buildUpiIntentUri(BASE_INTENT)!;
+    upiTapLink(full);
+    expect(parseIntent(full).get("tr")).toBe(BASE_INTENT.reference);
   });
 });
 

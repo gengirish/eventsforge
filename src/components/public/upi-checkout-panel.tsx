@@ -2,14 +2,14 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { AlertTriangle, ExternalLink, Loader2 } from "lucide-react";
+import { AlertTriangle, Download, ExternalLink, Loader2 } from "lucide-react";
 import { formatDateTime, formatPaise, formatTime12, zoneLabel } from "@/components/format";
 import { Labelled } from "@/components/public/registration-fields";
 import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { useErrorFocus } from "@/components/use-error-focus";
 import { Input } from "@/components/ui/input";
-import { describeUtrInput, normalizeUtr } from "@/lib/upi";
+import { describeUtrInput, normalizeUtr, upiTapLink } from "@/lib/upi";
 import { HelpLink } from "@/components/help/help-link";
 
 /**
@@ -475,17 +475,31 @@ export function UpiCheckoutPanel({
         </p>
       </div>
 
-      {/* Secondary surface: works on a phone, does nothing on a desktop browser. */}
-      <div className="space-y-1">
-        <Button asChild type="button" variant="outline" size="lg" className="w-full">
-          <a href={upi.intentUri}>
-            <ExternalLink aria-hidden="true" className="size-4" />
-            Open in UPI app
-          </a>
-        </Button>
+      {/* Secondary surfaces for a buyer already on their phone, who cannot point its camera at
+          its own screen. The link is `upiTapLink()` (no `tr`); many UPI apps still refuse a link
+          to a personal UPI id "for security reasons", so the saved QR — scanned from the
+          gallery, which goes through the same path as a camera scan — is the dependable one. */}
+      <div className="space-y-2">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Button asChild type="button" variant="outline" size="lg" className="w-full">
+            <a href={upiTapLink(upi.intentUri)}>
+              <ExternalLink aria-hidden="true" className="size-4" />
+              Open in UPI app
+            </a>
+          </Button>
+          {dataUri ? (
+            <Button asChild type="button" variant="outline" size="lg" className="w-full">
+              <a href={dataUri} download={`upi-${upi.reference}.png`} data-testid="upi-qr-save">
+                <Download aria-hidden="true" className="size-4" />
+                Save QR
+              </a>
+            </Button>
+          ) : null}
+        </div>
         <p className="text-center text-xs text-[var(--ink-faint)]">
-          Only works on a phone with a UPI app installed. On a computer, scan the QR with your
-          phone instead.
+          Paying on this phone? If your UPI app says the payment was blocked for security reasons,
+          save the QR, then in your UPI app choose Scan and pick the image from your gallery. Or
+          pay to the UPI id below.
         </p>
       </div>
 
