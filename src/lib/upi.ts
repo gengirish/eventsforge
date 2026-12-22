@@ -223,6 +223,29 @@ export function buildUpiIntentUri(input: UpiIntentInput): string | null {
     .join("&")}`;
 }
 
+/**
+ * The intent URI for the tappable "Open in UPI app" link: `intentUri` without `tr`.
+ *
+ * The QR keeps the full URI — the only real-money proof of this rail (2026-08-18) scanned it with
+ * `tr` in place. A *link* opened from a browser goes through a different, stricter check: UPI apps
+ * decline many intent links to personal (non-merchant) VPAs "for security reasons", and NPCI's
+ * linking spec defines `tr` as a merchant transaction reference, so its presence makes the app
+ * treat a P2P payment as an unverified merchant one. The order reference still travels in `tn`.
+ *
+ * This lowers the refusal rate; it cannot remove it. Some apps refuse every web-initiated P2P
+ * intent whatever it carries, which is why the panel also offers the QR as a saved image to scan
+ * from the phone's gallery.
+ */
+export function upiTapLink(intentUri: string): string {
+  const q = intentUri.indexOf("?");
+  if (q < 0) return intentUri;
+  const kept = intentUri
+    .slice(q + 1)
+    .split("&")
+    .filter((pair) => pair.split("=", 1)[0] !== "tr");
+  return `${intentUri.slice(0, q)}?${kept.join("&")}`;
+}
+
 /** Trim and collapse internal runs of whitespace. Newlines in a query parameter are noise. */
 function collapse(value: string): string {
   return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
